@@ -13,6 +13,7 @@ pub mod geo;
 pub mod matching;
 pub mod migrations;
 pub mod model;
+mod periods;
 pub mod photo;
 pub mod qw;
 pub mod share;
@@ -361,8 +362,8 @@ impl Service {
     }
 
     /// 计划探测一轮：刷新 LMS 待签列表与 SZU 考勤状态，并运行已开启的自动签到。
-    /// LMS 侧列表自带 30s 缓存，本方法被探测循环与 szu-todos 复用时不会刷接口。
-    pub async fn probe(&self) {
+    /// `force_lms` 为真时绕过 LMS 的 30s 列表缓存（下课窗口使用）。
+    pub async fn probe(&self, force_lms: bool) {
         // scheduler 与 szu-todos 的刷新可能并发触发；只允许一轮，避免重复提交。
         let Ok(_probe_guard) = self.probe_lock.try_lock() else {
             return;
@@ -372,7 +373,7 @@ impl Service {
         let previous_items = self.pending.lock().unwrap().items.clone();
 
         let lms_result = match self.lms_service() {
-            Ok(lms) => lms.rollcall_list(false).await,
+            Ok(lms) => lms.rollcall_list(force_lms).await,
             Err(message) => Err(message),
         };
 
@@ -762,15 +763,15 @@ impl Service {
 
     /// szu-todos 的 refresh 钩子。自动刷新（首页订阅 / 后台轮询）只在
     /// 课表探测窗口内进行——窗外不动网络，避免全时刷新；用户主动刷新
-    /// （`force`，下拉刷新）不受限，始终拉一次。
+    /// （`force`，下拉刷新）不受限，始终拉一次。下课窗口会强制刷新 LMS 列表。
     pub async fn probe_if_due(&self, force: bool) {
-        if !force {
-            let now = chrono::Utc::now().timestamp_millis();
-            if !scheduler::probe_window_active(&self.today_sessions(now), now) {
-                return;
-            }
+        let now = chrono::Utc::now().timestamp_millis();
+        let sessions = self.today_sessions(now);
+        if !force && !scheduler::probe_window_active(&sessions, now) {
+            return;
         }
-        self.probe().await;
+        let dense = scheduler::dismissal_window_active(&sessions, now);
+        self.probe(dense).await;
     }
 
     pub fn lms_service(&self) -> Result<Arc<szu_lms::lms::Service>, String> {

@@ -16,6 +16,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { routeTree } from "../routeTree.gen";
 import { typeInto } from "../ui/testing";
 import { localDateKey, type RollcallItem } from "./types";
+import { resetAutoForceThrottle } from "./auto-refresh-throttle";
+import { LMS_AUTO_REFRESH_MS } from "./LmsPanel";
 
 // 认证/初始化链路在 jsdom 里要走多个 invoke，默认 1s 超时不够。
 configure({ asyncUtilTimeout: 5000 });
@@ -182,6 +184,7 @@ async function mount(initial: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetAutoForceThrottle();
   listeners.clear();
   vi.mocked(listen).mockImplementation((async (event: string, handler: Listener) => {
     listeners.set(event, handler);
@@ -426,12 +429,56 @@ it("top-bar refresh forces a reload of the current tab", async () => {
   const calls = () =>
     vi.mocked(invoke).mock.calls.filter(([command]) => command === "signin_get_lms_rollcalls");
   expect(calls()).toHaveLength(1);
+  // 挂载即强制刷新一次。
+  expect(calls()[0]?.[1]).toEqual({ force: true });
 
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "刷新签到信息" }));
   });
   await waitFor(() => expect(calls().length).toBeGreaterThan(1));
   expect(calls()[1]?.[1]).toEqual({ force: true });
+}, 15000);
+
+it("auto-refreshes the LMS tab on the 10s timer", async () => {
+  const intervalSpy = vi.spyOn(window, "setInterval");
+  try {
+    await mount("/study/signin");
+    await screen.findByText("数据库系统");
+    const calls = () =>
+      vi.mocked(invoke).mock.calls.filter(([command]) => command === "signin_get_lms_rollcalls");
+    const before = calls().length;
+
+    const registration = intervalSpy.mock.calls.find(([, delay]) => delay === LMS_AUTO_REFRESH_MS);
+    expect(registration).toBeTruthy();
+
+    // 校验自动刷新确实绕过了 4s 限流：跨过窗口后触发一次定时 tick。
+    const realNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(realNow + LMS_AUTO_REFRESH_MS);
+    try {
+      await act(async () => {
+        (registration![0] as () => void)();
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    await waitFor(() => expect(calls().length).toBe(before + 1));
+    expect(calls()[calls().length - 1]?.[1]).toEqual({ force: true });
+  } finally {
+    intervalSpy.mockRestore();
+  }
+}, 15000);
+
+it("does not schedule the 10s auto refresh on the SZU tab", async () => {
+  const intervalSpy = vi.spyOn(window, "setInterval");
+  try {
+    await mount("/study/signin?tab=szu");
+    await screen.findByText("概率论与数理统计");
+    const hasTimer = intervalSpy.mock.calls.some(([, delay]) => delay === LMS_AUTO_REFRESH_MS);
+    expect(hasTimer).toBe(false);
+  } finally {
+    intervalSpy.mockRestore();
+  }
 }, 15000);
 
 it("leaves the LMS auto radar switch off and saves it when enabled", async () => {

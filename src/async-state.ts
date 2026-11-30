@@ -68,6 +68,23 @@ export function useLatestRequest<T>(fetch: (signal: { cancelled: boolean }) => P
   }, []);
 
   /**
+   * 静默刷新：不切换 `loading`、失败也不切 `error`，用于页面内的定时后台刷新。
+   * 成功才替换数据；失败保留当前快照，等下一次定时再试。仍遵守「只认最新请求」。
+   */
+  const runSilent = useCallback(async (): Promise<boolean> => {
+    const ticket = ++sequence.current;
+    const signal = { cancelled: false };
+    try {
+      const data = await fetchRef.current(signal);
+      if (signal.cancelled || ticket !== sequence.current) return false;
+      setState({ status: "ready", data });
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  /**
    * 直接写入一份快照（例如后端通过事件推送的新状态）。会作废在途请求，
    * 避免旧响应随后把推送的内容盖回去。
    */
@@ -76,7 +93,7 @@ export function useLatestRequest<T>(fetch: (signal: { cancelled: boolean }) => P
     setState({ status: "ready", data });
   }, []);
 
-  return { state, run, reset, apply };
+  return { state, run, runSilent, reset, apply };
 }
 
 /**

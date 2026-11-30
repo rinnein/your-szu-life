@@ -509,7 +509,7 @@ async fn probe_without_app_keeps_view_incomplete() {
         "http://127.0.0.2:1/".into(),
     )
     .unwrap();
-    service.probe().await;
+    service.probe(false).await;
     let view = service.checkin_view();
     assert!(!view.complete, "无应用句柄时探测应失败并保持不完整");
     assert!(view.items.is_empty());
@@ -681,10 +681,21 @@ fn probe_window_gate_matches_scheduler_windows() {
 
 #[test]
 fn scheduler_probe_covers_windows_and_course_time() {
+    use chrono::NaiveDate;
     let min = 60 * 1000;
-    let start = 9 * 60 * min;
-    let end = 11 * 60 * min;
-    // 窗口内立即探测。
+    let at = |hour: u32, minute: u32| {
+        NaiveDate::from_ymd_opt(2026, 11, 30)
+            .unwrap()
+            .and_hms_opt(hour, minute, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .single()
+            .unwrap()
+            .timestamp_millis()
+    };
+    let start = at(8, 30);
+    let end = at(9, 55);
+    // 开课窗口内立即探测，30s。
     let plan = scheduler::next_probe(&[(start, end)], start).unwrap();
     assert_eq!(plan.cadence_ms, 30 * 1000);
     // 课中 5min。

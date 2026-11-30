@@ -64,3 +64,53 @@ describe("useLatestRequest", () => {
     expect(result.current.state).toEqual({ status: "ready", data: "新结果" });
   });
 });
+
+describe("useLatestRequest runSilent", () => {
+  it("keeps ready state during a silent refresh and replaces data on success", async () => {
+    let resolveSilent!: (value: string) => void;
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce("初始")
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveSilent = resolve;
+          }),
+      );
+    const { result } = renderHook(() => useLatestRequest<string>(load));
+
+    await act(async () => {
+      await result.current.run();
+    });
+    expect(result.current.state).toEqual({ status: "ready", data: "初始" });
+
+    let silent!: Promise<boolean>;
+    act(() => {
+      silent = result.current.runSilent();
+    });
+    // 静默拉取期间保持 ready，不切 loading。
+    expect(result.current.state).toEqual({ status: "ready", data: "初始" });
+
+    resolveSilent("刷新");
+    await act(async () => {
+      await silent;
+    });
+    expect(result.current.state).toEqual({ status: "ready", data: "刷新" });
+  });
+
+  it("keeps previous data when a silent refresh fails", async () => {
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce("初始")
+      .mockRejectedValueOnce("网络错误");
+    const { result } = renderHook(() => useLatestRequest<string>(load));
+
+    await act(async () => {
+      await result.current.run();
+    });
+    await act(async () => {
+      await result.current.runSilent();
+    });
+    expect(result.current.state).toEqual({ status: "ready", data: "初始" });
+  });
+});

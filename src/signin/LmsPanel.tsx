@@ -16,6 +16,7 @@ import { SigninList, SigninRow } from "./SigninList";
 import { LmsRollcallDialog } from "./LmsRollcallDialog";
 import { useShareRoom } from "./use-share-room";
 import { useSigninAutomation } from "./use-signin-automation";
+import { allowAutoForce, recordForce } from "./auto-refresh-throttle";
 import {
   needAnswer,
   ROLLCALL_METHOD_LABEL,
@@ -37,6 +38,9 @@ interface LmsPanelProps {
 const normalizeCourse = (value: string | undefined) =>
   (value ?? "").replace(/\s/g, "").toLowerCase();
 
+/** 页面内待签列表的定时静默刷新间隔。 */
+export const LMS_AUTO_REFRESH_MS = 10_000;
+
 const checkedOf = (event: any): boolean => Boolean(event.detail?.checked ?? event.target?.checked);
 
 export function LmsPanel({
@@ -48,7 +52,7 @@ export function LmsPanel({
   onBusyChange,
 }: LmsPanelProps) {
   const forceRef = useRef(false);
-  const { state, run } = useLatestRequest<RollcallItem[]>(() =>
+  const { state, run, runSilent } = useLatestRequest<RollcallItem[]>(() =>
     tauriCore.invoke<RollcallItem[]>("signin_get_lms_rollcalls", { force: forceRef.current }),
   );
   const [active, setActive] = useState<RollcallItem | null>(null);
@@ -64,12 +68,24 @@ export function LmsPanel({
   );
 
   useEffect(() => {
-    load(false);
+    load(allowAutoForce("lms"));
   }, [load]);
   useEffect(() => {
-    if (refreshNonce > 0) load(true);
+    if (refreshNonce > 0) {
+      recordForce("lms");
+      load(true);
+    }
   }, [refreshNonce, load]);
 
+  // 停留在畅课面板时每 10s 静默强制刷新待签列表（不闪 loading）。
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (!allowAutoForce("lms")) return;
+      forceRef.current = true;
+      void runSilent();
+    }, LMS_AUTO_REFRESH_MS);
+    return () => window.clearInterval(id);
+  }, [runSilent]);
   // 顶栏刷新按钮的进行态；卸载时复位。
   useEffect(() => {
     onBusyChange(state.status === "loading");

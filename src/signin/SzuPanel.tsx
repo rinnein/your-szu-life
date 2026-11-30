@@ -15,6 +15,7 @@ import { useLatestRequest } from "../async-state";
 import { SigninList, SigninRow } from "./SigninList";
 import { SzuSigninDialog } from "./SzuSigninDialog";
 import { useSigninAutomation } from "./use-signin-automation";
+import { allowAutoForce, recordForce } from "./auto-refresh-throttle";
 import {
   formatSessionTime,
   localDateKey,
@@ -80,10 +81,13 @@ export function SzuPanel({
   );
 
   useEffect(() => {
-    load(false);
+    load(allowAutoForce("szu"));
   }, [load]);
   useEffect(() => {
-    if (refreshNonce > 0) load(true);
+    if (refreshNonce > 0) {
+      recordForce("szu");
+      load(true);
+    }
   }, [refreshNonce, load]);
 
   // 顶栏刷新按钮的进行态；卸载时复位。

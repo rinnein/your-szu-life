@@ -1,8 +1,10 @@
 //! 课表驱动的计划探测。
 //!
 //! 探测节奏（按需求约定）：
-//! - 课程开始 / 中点 / 结束三个时刻的 ±3min 窗口内：每 30s 一探；
-//! - 课中（start+3min ~ end-3min）：每 5min 一探；
+//! - 开课时刻 ±3min 窗口：每 30s 一探；
+//! - 每个「下课」时刻（教务作息网格里该课覆盖的节次结束 + 课程自身结束）
+//!   ±3min 窗口：每 15s 一探，并强制刷新 LMS 列表（绕过其 30s 缓存）；
+//! - 窗口之间（课中）：每 5min 一探，节拍夹到下一个窗口开启，避免整段跳窗；
 //! - 无课时段：睡到下一个窗口，探测节拍随 activity 档位变化提前/放宽。
 //!
 //! [`next_probe`] 是纯函数，窗口计算可单测；[`run`] 是常驻循环，
@@ -13,73 +15,124 @@ use std::time::Duration;
 
 use szu_core::activity::{self, ActivityTier};
 
+use super::periods;
 use super::Service;
 
-/// 窗口半宽：课程关键时刻 ±3 分钟。
+/// 窗口半宽：关键时刻 ±3 分钟。
 pub const WINDOW_HALF_MS: i64 = 3 * 60 * 1000;
-/// 窗口内探测间隔。
+/// 开课窗口内探测间隔。
 const WINDOW_CADENCE_MS: i64 = 30 * 1000;
+/// 下课窗口内探测间隔（比开课加密，且强制刷新 LMS）。
+pub const END_WINDOW_CADENCE_MS: i64 = 15 * 1000;
 /// 课中探测间隔。
 const IN_COURSE_CADENCE_MS: i64 = 5 * 60 * 1000;
 /// 开启自动签到后的课中探测间隔：点名可能在课中任意时刻发起，5 分钟会错过。
 pub const AUTO_CHECKIN_CADENCE_MS: i64 = 60 * 1000;
 
-/// 一次探测计划：何时醒、醒来后的节拍。
+/// 一次探测计划：何时醒、醒来后的节拍、是否处于下课窗口。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProbePlan {
     /// 下次探测时间（epoch 毫秒）。
     pub at_ms: i64,
     /// 醒来后到再下次探测的间隔。
     pub cadence_ms: i64,
+    /// 是否处于下课窗口（需要强制刷新 LMS 列表）。
+    pub dense: bool,
 }
 
 /// 依据课次（start/end 毫秒）与当前时间给出下一次探测计划。
-/// 多节课取最早的计划；无课返回 None。
+/// 多节课取最早的计划；时间相同取更密的节拍。无课返回 None。
 pub fn next_probe(sessions: &[(i64, i64)], now_ms: i64) -> Option<ProbePlan> {
     sessions
         .iter()
         .filter_map(|&(start_ms, end_ms)| session_next_probe(start_ms, end_ms, now_ms))
-        .min_by_key(|plan| plan.at_ms)
+        .min_by_key(|plan| (plan.at_ms, plan.cadence_ms))
 }
 
-/// 当前是否处于探测窗口内（三个 ±3min 窗口或课中）。
+/// 当前是否处于探测窗口内（开课/下课窗口或课中）。
 /// 首页 todos 的自动探测用它收敛节拍：窗外完全不动网络。
 pub fn probe_window_active(sessions: &[(i64, i64)], now_ms: i64) -> bool {
     next_probe(sessions, now_ms).is_some_and(|plan| plan.at_ms <= now_ms)
 }
 
+/// 当前是否处于任一下课窗口内（需要强制刷新 LMS 列表）。
+pub fn dismissal_window_active(sessions: &[(i64, i64)], now_ms: i64) -> bool {
+    sessions.iter().any(|&(start_ms, end_ms)| {
+        periods::dismissal_instants(start_ms, end_ms)
+            .iter()
+            .any(|&point| now_ms >= point - WINDOW_HALF_MS && now_ms <= point + WINDOW_HALF_MS)
+    })
+}
+
 fn session_next_probe(start_ms: i64, end_ms: i64, now_ms: i64) -> Option<ProbePlan> {
-    let mid_ms = start_ms + (end_ms - start_ms) / 2;
-    let mut points = [start_ms, mid_ms, end_ms];
-    points.sort_unstable();
-    // 1. 处于某个关键时刻（开始/中点/结束）的 ±3min 窗口内：立即探测，30s 节拍。
-    if points.iter().any(|&point| {
-        now_ms >= point - WINDOW_HALF_MS && now_ms <= point + WINDOW_HALF_MS
-    }) {
+    // 关键时刻：开课（30s）+ 各节次下课/课程结束（15s，强制刷新）。
+    let mut points: Vec<(i64, bool)> = Vec::new();
+    points.push((start_ms, false));
+    for point in periods::dismissal_instants(start_ms, end_ms) {
+        points.push((point, true));
+    }
+    points.sort_unstable_by_key(|&(at, _)| at);
+    let first = points.first().map(|&(at, _)| at)?;
+    let last = points.last().map(|&(at, _)| at).unwrap_or(first);
+
+    // 1. 处于某个关键时刻的 ±3min 窗口内：立即探测，取更密的节拍（下课优先）。
+    let mut matched: Option<ProbePlan> = None;
+    for &(point, dense) in &points {
+        if now_ms >= point - WINDOW_HALF_MS && now_ms <= point + WINDOW_HALF_MS {
+            let plan = ProbePlan {
+                at_ms: now_ms,
+                cadence_ms: if dense {
+                    END_WINDOW_CADENCE_MS
+                } else {
+                    WINDOW_CADENCE_MS
+                },
+                dense,
+            };
+            if matched.is_none_or(|existing| plan.cadence_ms < existing.cadence_ms) {
+                matched = Some(plan);
+            }
+        }
+    }
+    if let Some(plan) = matched {
+        return Some(plan);
+    }
+
+    // 2. 课中（已过开课窗口、未到最后一个下课窗口）：5min 节拍，
+    //    但不越过下一个窗口开启，保证下课窗口总能进入加密节拍。
+    if now_ms > first + WINDOW_HALF_MS && now_ms < last - WINDOW_HALF_MS {
+        let next_open = points
+            .iter()
+            .map(|&(point, _)| point - WINDOW_HALF_MS)
+            .filter(|&open| open > now_ms)
+            .min()
+            .unwrap_or(now_ms + IN_COURSE_CADENCE_MS);
+        let cadence = IN_COURSE_CADENCE_MS.min((next_open - now_ms).max(1));
         return Some(ProbePlan {
             at_ms: now_ms,
-            cadence_ms: WINDOW_CADENCE_MS,
+            cadence_ms: cadence,
+            dense: false,
         });
     }
-    // 2. 课中（已过开始窗口、未到结束窗口）：5min 节拍。
-    if now_ms > points[0] + WINDOW_HALF_MS && now_ms < points[2] - WINDOW_HALF_MS {
-        return Some(ProbePlan {
-            at_ms: now_ms,
-            cadence_ms: IN_COURSE_CADENCE_MS,
-        });
-    }
+
     // 3. 早于第一个窗口：睡到窗口开启。
-    if now_ms < points[0] - WINDOW_HALF_MS {
+    if now_ms < first - WINDOW_HALF_MS {
+        let dense = points[0].1;
         return Some(ProbePlan {
-            at_ms: points[0] - WINDOW_HALF_MS,
-            cadence_ms: WINDOW_CADENCE_MS,
+            at_ms: first - WINDOW_HALF_MS,
+            cadence_ms: if dense {
+                END_WINDOW_CADENCE_MS
+            } else {
+                WINDOW_CADENCE_MS
+            },
+            dense,
         });
     }
+
     // 4. 全部窗口已过。
     None
 }
 
-/// 自动签到开启时收紧探测节拍：30s 窗口保持，课中 5min 压到 60s。
+/// 自动签到开启时收紧探测节拍：下课窗口保持 15s，课中 5min 压到 60s。
 pub fn effective_cadence(cadence_ms: i64, auto_checkin: bool) -> i64 {
     if auto_checkin {
         cadence_ms.min(AUTO_CHECKIN_CADENCE_MS)
@@ -118,13 +171,15 @@ pub async fn run(service: Arc<Service>) {
             .or_else(|| next_probe(&sessions, now));
         match plan {
             Some(plan) if plan.at_ms <= now => {
-                service.probe().await;
+                // 下课窗口强制刷新 LMS 列表，绕过其 30s 缓存。
+                service.probe(plan.dense).await;
                 // 房间生命周期跟随探测节拍：窗口内自动建房、窗外自动回收。
                 service.update_rooms(now).await;
                 let cadence = effective_cadence(plan.cadence_ms, auto);
                 deadline = Some(ProbePlan {
                     at_ms: now + cadence,
                     cadence_ms: cadence,
+                    dense: plan.dense,
                 });
             }
             Some(plan) => {
@@ -159,77 +214,103 @@ mod tests {
 
     const MIN: i64 = 60 * 1000;
 
+    /// 2026-11-30 的本地时刻（与 periods.json 的作息同一时区）。
+    fn at(hour: u32, minute: u32) -> i64 {
+        use chrono::NaiveDate;
+        let day = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        day.and_hms_opt(hour, minute, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .single()
+            .unwrap()
+            .timestamp_millis()
+    }
+
     fn plan_at(sessions: &[(i64, i64)], now: i64) -> Option<ProbePlan> {
         next_probe(sessions, now)
     }
 
     #[test]
-    fn probes_three_windows_per_session() {
-        let start = 9 * 60 * MIN; // 09:00
-        let end = 11 * 60 * MIN; // 11:00
+    fn start_window_is_30s_and_not_dense() {
+        let start = at(8, 30);
+        let end = at(9, 55);
         let sessions = [(start, end)];
         // 开课前 10 分钟：计划在 start-3min。
         let plan = plan_at(&sessions, start - 10 * MIN).unwrap();
         assert_eq!(plan.at_ms, start - WINDOW_HALF_MS);
         assert_eq!(plan.cadence_ms, WINDOW_CADENCE_MS);
-        // 开课窗口内：立即探测，节拍 30s。
+        assert!(!plan.dense);
+        // 开课窗口内：立即探测，30s，非下课。
         let plan = plan_at(&sessions, start).unwrap();
         assert_eq!(plan.at_ms, start);
         assert_eq!(plan.cadence_ms, WINDOW_CADENCE_MS);
-        // 中点窗口内：立即探测。
-        let mid = start + (end - start) / 2;
-        let plan = plan_at(&sessions, mid).unwrap();
-        assert_eq!(plan.at_ms, mid);
-        // 结束窗口内：立即探测。
-        let plan = plan_at(&sessions, end + MIN).unwrap();
-        assert_eq!(plan.at_ms, end + MIN);
+        assert!(!plan.dense);
     }
 
     #[test]
-    fn in_course_probes_every_five_minutes() {
-        let start = 9 * 60 * MIN;
-        let end = 11 * 60 * MIN;
+    fn dismissal_windows_are_15s_and_dense() {
+        let start = at(8, 30);
+        let end = at(9, 55);
         let sessions = [(start, end)];
-        // 开课 10 分钟后（已过 start 窗口、未到中点窗口）：课中节拍。
-        let plan = plan_at(&sessions, start + 10 * MIN).unwrap();
-        assert_eq!(plan.at_ms, start + 10 * MIN);
-        assert_eq!(plan.cadence_ms, IN_COURSE_CADENCE_MS);
+        // 第 1 节下课 9:10 与课程结束 9:55 都加密。
+        let plan = plan_at(&sessions, at(9, 10)).unwrap();
+        assert_eq!(plan.cadence_ms, END_WINDOW_CADENCE_MS);
+        assert!(plan.dense);
+        let plan = plan_at(&sessions, at(9, 55)).unwrap();
+        assert_eq!(plan.cadence_ms, END_WINDOW_CADENCE_MS);
+        assert!(plan.dense);
+        assert!(dismissal_window_active(&sessions, at(9, 10)));
+        assert!(dismissal_window_active(&sessions, at(9, 55)));
+        assert!(!dismissal_window_active(&sessions, at(8, 40)));
     }
 
     #[test]
-    fn no_plan_outside_class() {
-        let start = 9 * 60 * MIN;
-        let end = 11 * 60 * MIN;
+    fn in_course_cadence_clamps_to_next_window() {
+        let start = at(8, 30);
+        let end = at(9, 55);
         let sessions = [(start, end)];
-        assert!(plan_at(&sessions, end + 5 * MIN).is_none());
-        assert!(plan_at(&[(start, end)], start - 10 * MIN).is_some());
-        // 中点窗口过后、未到结束窗口：课中节拍接管（中点±3min 已过）。
-        let mid = start + (end - start) / 2;
-        let plan = plan_at(&sessions, mid + 10 * MIN).unwrap();
+        // 9:05 距第 1 节下课窗口 9:07 只剩 2 分钟：课中节拍夹到 2min。
+        let plan = plan_at(&sessions, at(9, 5)).unwrap();
+        assert_eq!(plan.at_ms, at(9, 5));
+        assert_eq!(plan.cadence_ms, 2 * MIN);
+        assert!(!plan.dense);
+    }
+
+    #[test]
+    fn no_plan_after_last_window() {
+        let start = at(8, 30);
+        let end = at(9, 55);
+        let sessions = [(start, end)];
+        assert!(plan_at(&sessions, end + 10 * MIN).is_none());
+        assert!(plan_at(&[], start).is_none());
+    }
+
+    #[test]
+    fn back_to_back_prefers_dense_cadence() {
+        // 上一节 9:55 下课，下一节 9:55 上课：窗口重叠时取更密的 15s。
+        let a = (at(8, 30), at(9, 55));
+        let b = (at(9, 55), at(11, 20));
+        let plan = plan_at(&[a, b], at(9, 55)).unwrap();
+        assert_eq!(plan.cadence_ms, END_WINDOW_CADENCE_MS);
+        assert!(plan.dense);
+    }
+
+    #[test]
+    fn midpoint_is_no_longer_a_dense_window() {
+        // 单节课 13:30–14:10，中点 13:50 不是网格下课点：课中 5min、非下课。
+        let start = at(13, 30);
+        let end = at(14, 10);
+        let plan = plan_at(&[(start, end)], at(13, 50)).unwrap();
         assert_eq!(plan.cadence_ms, IN_COURSE_CADENCE_MS);
-    }
-
-    #[test]
-    fn earliest_plan_wins_across_sessions() {
-        let first = (8 * 60 * MIN, 9 * 60 * MIN);
-        let second = (14 * 60 * MIN, 16 * 60 * MIN);
-        let plan = plan_at(&[first, second], 6 * 60 * MIN).unwrap();
-        assert_eq!(plan.at_ms, first.0 - WINDOW_HALF_MS);
-    }
-
-    #[test]
-    fn back_to_back_classes_keep_probing() {
-        // 连堂课（上一节结束窗口与下一节开始窗口重叠）不漏探。
-        let a = (9 * 60 * MIN, 10 * 60 * MIN);
-        let b = (10 * 60 * MIN, 11 * 60 * MIN);
-        let plan = plan_at(&[a, b], 10 * 60 * MIN - 2 * MIN).unwrap();
-        assert_eq!(plan.at_ms, 10 * 60 * MIN - 2 * MIN);
-        assert_eq!(plan.cadence_ms, WINDOW_CADENCE_MS);
+        assert!(!plan.dense);
     }
 
     #[test]
     fn auto_checkin_tightens_only_long_cadences() {
-        assert_eq!(effective_cadence(WINDOW_CADENCE_MS, true), WINDOW_CADENCE_MS);
+        assert_eq!(
+            effective_cadence(END_WINDOW_CADENCE_MS, true),
+            END_WINDOW_CADENCE_MS
+        );
         assert_eq!(
             effective_cadence(IN_COURSE_CADENCE_MS, true),
             AUTO_CHECKIN_CADENCE_MS
