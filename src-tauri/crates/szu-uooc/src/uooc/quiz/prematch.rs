@@ -40,15 +40,23 @@ pub async fn prepare_course_bank(
         req = req.header("x-api-key", key);
     }
     let mut tids = Vec::new();
-    if let Ok(resp) = req.send().await {
-        if let Ok(data) = resp.json::<serde_json::Value>().await {
-            if let Some(groups) = data["taskGroups"].as_array() {
-                for g in groups {
-                    if let Some(tid) = g["tid"].as_str() {
-                        tids.push(tid.to_string());
+    match req.send().await {
+        Ok(resp) => match resp.json::<serde_json::Value>().await {
+            Ok(data) => {
+                if let Some(groups) = data["taskGroups"].as_array() {
+                    for g in groups {
+                        if let Some(tid) = g["tid"].as_str() {
+                            tids.push(tid.to_string());
+                        }
                     }
                 }
             }
+            Err(error) => {
+                log::warn!("解析课程 {cid} 题组响应失败: {error}");
+            }
+        },
+        Err(error) => {
+            log::warn!("请求课程 {cid} 题组失败: {error}");
         }
     }
     emit(
@@ -71,59 +79,66 @@ pub async fn prepare_course_bank(
     for (idx, tid) in tids.iter().enumerate() {
         emit(
             "questions",
-            idx,
+            idx + 1,
             tids.len(),
             format!("保存题组 {}/{}", idx + 1, tids.len()),
         );
-        if let Ok(qs) = query_task_answers(server_url, api_key, tid, Some(cid)).await {
-            for q in qs {
-                let Some(qid) = q.question_id else { continue };
-                let stem = q.stem.clone().unwrap_or_default();
-                let opts: Option<Vec<QaUploadOption>> = q.options.as_ref().map(|opts| {
-                    opts.iter()
-                        .map(|o| QaUploadOption {
-                            id: o.id.clone(),
-                            text: o.text.clone(),
-                        })
-                        .collect()
-                });
-                let embedding = match q.stem_embedding {
-                    Some(ref v) if v.len() == EMBEDDING_DIMENSIONS => v.clone(),
-                    _ => compute_local_embedding(&build_embedding_text(
-                        Some(&stem),
-                        opts.as_deref(),
-                    )),
-                };
-                let answers: Vec<String> = q
-                    .answers
-                    .iter()
-                    .filter(|a| a.is_correct)
-                    .flat_map(|a| a.values.clone())
-                    .collect();
-                let images: Vec<BankImage> = q
-                    .images
-                    .iter()
-                    .map(|image| BankImage {
-                        pic_id: image.pic_id.clone(),
-                        url: image.url.clone(),
+        let qs = match query_task_answers(server_url, api_key, tid, Some(cid)).await {
+            Ok(qs) => qs,
+            Err(error) => {
+                log::warn!("拉取课程 {cid} 题组 {tid} 的答案失败，跳过该题组: {error}");
+                Vec::new()
+            }
+        };
+        for q in qs {
+            let Some(qid) = q.question_id else { continue };
+            let stem = q.stem.clone().unwrap_or_default();
+            let opts: Option<Vec<QaUploadOption>> = q.options.as_ref().map(|opts| {
+                opts.iter()
+                    .map(|o| QaUploadOption {
+                        id: o.id.clone(),
+                        text: o.text.clone(),
                     })
-                    .collect();
-                if qa_db
-                    .upsert_server_question(
-                        Some(cid),
-                        tid,
-                        &qid,
-                        q.question_type.as_deref().unwrap_or("single"),
-                        &stem,
-                        opts.as_deref(),
-                        &images,
-                        &answers,
-                        &embedding,
-                    )
-                    .await
-                    .is_ok()
-                {
-                    loaded += 1;
+                    .collect()
+            });
+            let embedding = match q.stem_embedding {
+                Some(ref v) if v.len() == EMBEDDING_DIMENSIONS => v.clone(),
+                _ => compute_local_embedding(&build_embedding_text(
+                    Some(&stem),
+                    opts.as_deref(),
+                )),
+            };
+            let answers: Vec<String> = q
+                .answers
+                .iter()
+                .filter(|a| a.is_correct)
+                .flat_map(|a| a.values.clone())
+                .collect();
+            let images: Vec<BankImage> = q
+                .images
+                .iter()
+                .map(|image| BankImage {
+                    pic_id: image.pic_id.clone(),
+                    url: image.url.clone(),
+                })
+                .collect();
+            match qa_db
+                .upsert_server_question(
+                    Some(cid),
+                    tid,
+                    &qid,
+                    q.question_type.as_deref().unwrap_or("single"),
+                    &stem,
+                    opts.as_deref(),
+                    &images,
+                    &answers,
+                    &embedding,
+                )
+                .await
+            {
+                Ok(()) => loaded += 1,
+                Err(error) => {
+                    log::warn!("保存课程 {cid} 题组 {tid} 的题目 {qid} 失败，跳过该题: {error}");
                 }
             }
         }

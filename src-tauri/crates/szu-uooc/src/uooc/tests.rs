@@ -1981,6 +1981,86 @@ async fn prepare_course_bank_pulls_only_requested_cid_and_reports_stages() {
 }
 
 #[tokio::test]
+async fn prepare_course_bank_skips_failing_task_group_and_keeps_remaining() {
+    use std::sync::Mutex;
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let observed = seen.clone();
+    let server = Server::bytes(move |request| {
+        observed.lock().unwrap().push(request.path.clone());
+        if request.path == "/api/courses/42" {
+            return (
+                200,
+                serde_json::to_vec(&json!({
+                    "course": {"cid": "42"},
+                    "taskGroups": [{"tid": "100"}, {"tid": "101"}]
+                }))
+                .unwrap(),
+                "Content-Type: application/json\r\n".into(),
+            );
+        }
+        // tid 100 fails both the course-scoped endpoint and the generic fallback.
+        if request.path == "/api/courses/42/tasks/100" || request.path == "/api/tasks/100" {
+            return (
+                500,
+                br#"{"error":"boom"}"#.to_vec(),
+                "Content-Type: application/json\r\n".into(),
+            );
+        }
+        if request.path == "/api/courses/42/tasks/101" {
+            return (
+                200,
+                serde_json::to_vec(&json!({"questions": [{
+                    "questionId": "q1", "type": "single", "stem": "题目一",
+                    "options": [{"id":"a","text":"A"}],
+                    "answers": [{"values": ["A"], "isCorrect": true}]
+                }]}))
+                .unwrap(),
+                "Content-Type: application/json\r\n".into(),
+            );
+        }
+        (
+            200,
+            serde_json::to_vec(&json!({"ok": true})).unwrap(),
+            "Content-Type: application/json\r\n".into(),
+        )
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let qa_db = super::quiz::db::QaDatabase::open(&dir.path().join("qa.db"))
+        .await
+        .unwrap();
+    let result = super::quiz::prematch::prepare_course_bank(
+        &qa_db,
+        &server.base,
+        Some("key"),
+        "42",
+        &[super::quiz::model::Question {
+            id: "q1".into(),
+            text: "题目一".into(),
+            kind: super::quiz::model::Kind::Single,
+            options: vec![super::quiz::model::OptionItem {
+                id: "a".into(),
+                text: "A".into(),
+            }],
+            blanks: 0,
+            images: vec![],
+        }],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.stats.task_groups, 2);
+    assert_eq!(result.stats.questions_loaded, 1);
+    assert_eq!(
+        result.answers.get("q1").map(|v| v.as_slice()),
+        Some(&["a".to_string()][..])
+    );
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().any(|path| path == "/api/courses/42/tasks/100"));
+    assert!(seen.iter().any(|path| path == "/api/courses/42/tasks/101"));
+}
+
+#[tokio::test]
 async fn build_local_bank_only_builds_ended_course_when_server_needs_it() {
     use std::sync::Mutex;
 
