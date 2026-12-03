@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  ButtonGroup,
   Checkbox,
   Dialog,
   LoadingIndicator,
@@ -1407,7 +1406,7 @@ export function QuizPanel({
               </Button>
             )}
 
-            <ButtonGroup variant="secondary">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 disabled={disabled || quiz.questions.length === 0 || quiz.stage === "passed"}
                 onClick={() => void handleActionWithModal("matchQa", "题库匹配流程")}
@@ -1420,9 +1419,9 @@ export function QuizPanel({
               >
                 {isExam ? "AI 智能答题" : "AI 答题"}
               </Button>
-            </ButtonGroup>
+            </div>
 
-            <ButtonGroup>
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="tonal"
                 disabled={disabled || quiz.questions.length === 0 || quiz.stage === "passed"}
@@ -1445,7 +1444,7 @@ export function QuizPanel({
               >
                 {isExam ? "提交试卷" : "提交答案"}
               </Button>
-            </ButtonGroup>
+            </div>
 
             <div className="flex items-center gap-1">
               <Button

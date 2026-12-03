@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import "@testing-library/jest-dom/vitest";
-import { typeInto } from "../../ui/testing";
+import { hostOf, typeInto } from "../../ui/testing";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { invoke } from "@tauri-apps/api/core";
@@ -100,6 +100,21 @@ it("submits the edited answers with the newly saved approval revision", async ()
     answers: { q1: ["a"] },
   });
 });
+it("renders the answer-page action buttons as real buttons outside any m-button-group", () => {
+  render(
+    <QuizPanel quiz={quiz()} active={false} dryRun={false} weight={20} onSnapshot={vi.fn()} />,
+  );
+  const labels = ["匹配题库", "AI 答题", "上传草稿", "提交答案"];
+  for (const label of labels) {
+    const button = hostOf(screen.getByRole("button", { name: label }));
+    expect(button, `${label} 应当是一个真实渲染的按钮`).not.toBeNull();
+    expect(
+      button!.closest("m-button-group"),
+      `${label} 不应被放进会丢弃子按钮的 m-button-group`,
+    ).toBeNull();
+  }
+});
+
 it.each([0, null, undefined])("disables answering when quiz weight is %s", (weight) => {
   render(
     <QuizPanel quiz={quiz()} active={false} dryRun={false} weight={weight} onSnapshot={vi.fn()} />,
