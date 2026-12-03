@@ -1,5 +1,6 @@
 pub mod db;
 pub mod model;
+pub mod prematch;
 pub mod qa;
 pub mod protocol;
 pub mod richtext;

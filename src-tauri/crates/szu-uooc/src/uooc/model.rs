@@ -509,6 +509,43 @@ pub struct BankRebuildProgress {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct QaPrepareProgress {
+    /// 阶段：tasks=读取课程题组, questions=保存题目到本地题库, matching=本地匹配
+    pub stage: String,
+    /// 当前已处理数量
+    pub current: usize,
+    /// 总数
+    pub total: usize,
+    /// 阶段说明文字
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QaPrepareStats {
+    /// 分享服务返回的题组数量
+    pub task_groups: usize,
+    /// 写入本地题库的题目数量
+    pub questions_loaded: usize,
+    /// 本地匹配命中的题目数量
+    pub matched: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QaPrepareResult {
+    /// 题号到答案的映射
+    pub answers: BTreeMap<String, Vec<String>>,
+    /// 匹配理由与概率说明
+    pub reviews: Vec<crate::uooc::quiz::model::Review>,
+    /// 题库明确排除的错误选项，供 AI 答题参考
+    pub wrong_options: BTreeMap<String, Vec<String>>,
+    /// 本次预匹配统计
+    pub stats: QaPrepareStats,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum TaskAction {
     Pause,
     Resume,

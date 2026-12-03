@@ -3686,6 +3686,25 @@ pub async fn search_questions_with_local_embedding(
     query: &str,
     limit: usize,
 ) -> Result<Vec<QaSearchResultItem>, String> {
+    search_questions_internal(qa_db, Some((server_url, api_key)), query, limit, true).await
+}
+
+/// 仅用本地题库检索：复用本地向量检索与关键词补充两步，跳过远端 `/api/questions/search`。
+pub async fn search_questions_local_only(
+    qa_db: &super::db::QaDatabase,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<QaSearchResultItem>, String> {
+    search_questions_internal(qa_db, None, query, limit, false).await
+}
+
+async fn search_questions_internal(
+    qa_db: &super::db::QaDatabase,
+    remote: Option<(&str, Option<&str>)>,
+    query: &str,
+    limit: usize,
+    include_remote: bool,
+) -> Result<Vec<QaSearchResultItem>, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(vec![]);
@@ -3800,83 +3819,87 @@ pub async fn search_questions_with_local_embedding(
     }
 
     // 4. 若网络可用，向远程服务端发起检索补充跨课程数据
-    if let Ok(client) = http_client() {
-        let base = server_url.trim_end_matches('/');
-        let url = format!("{base}/api/questions/search");
-        let search_payload = serde_json::json!({
-            "q": trimmed,
-            "embedding": local_vector,
-            "limit": limit.min(20),
-        });
+    if include_remote {
+        if let Some((server_url, api_key)) = remote {
+            if let Ok(client) = http_client() {
+                let base = server_url.trim_end_matches('/');
+                let url = format!("{base}/api/questions/search");
+                let search_payload = serde_json::json!({
+                    "q": trimmed,
+                    "embedding": local_vector,
+                    "limit": limit.min(20),
+                });
 
-        let mut req = client.post(&url).json(&search_payload);
-        if let Some(key) = api_key {
-            let trimmed_key = key.trim();
-            if !trimmed_key.is_empty() {
-                req = req.header("x-api-key", trimmed_key);
-            }
-        }
+                let mut req = client.post(&url).json(&search_payload);
+                if let Some(key) = api_key {
+                    let trimmed_key = key.trim();
+                    if !trimmed_key.is_empty() {
+                        req = req.header("x-api-key", trimmed_key);
+                    }
+                }
 
-        if let Ok(resp) = req.send().await {
-            if resp.status().is_success() {
-                if let Ok(data) = resp.json::<serde_json::Value>().await {
-                    if let Some(list) = data["results"].as_array() {
-                        for row in list {
-                            let qid = row["questionId"]
-                                .as_str()
-                                .or_else(|| row["question_id"].as_str())
-                                .or_else(|| row["id"].as_i64().map(|id| id.to_string().leak() as &str))
-                                .unwrap_or("")
-                                .to_string();
+                if let Ok(resp) = req.send().await {
+                    if resp.status().is_success() {
+                        if let Ok(data) = resp.json::<serde_json::Value>().await {
+                            if let Some(list) = data["results"].as_array() {
+                                for row in list {
+                                    let qid = row["questionId"]
+                                        .as_str()
+                                        .or_else(|| row["question_id"].as_str())
+                                        .or_else(|| row["id"].as_i64().map(|id| id.to_string().leak() as &str))
+                                        .unwrap_or("")
+                                        .to_string();
 
-                            if !qid.is_empty() && !seen_qids.contains(&qid) {
-                                seen_qids.insert(qid.clone());
-                                let sim = row["similarity"].as_f64().unwrap_or(0.85);
-                                let stem = row["stem"].as_str().unwrap_or("").to_string();
-                                let q_type = row["type"].as_str().unwrap_or("single").to_string();
-                                let opts = row["options"].as_array().map(|arr| {
-                                    arr.iter()
-                                        .filter_map(|o| {
-                                            Some(QaUploadOption {
-                                                id: o["id"].as_str()?.to_string(),
-                                                text: o["text"].as_str()?.to_string(),
-                                            })
-                                        })
-                                        .collect()
-                                });
-                                let answers = row["answers"]
-                                    .as_array()
-                                    .map(|arr| {
-                                        arr.iter()
-                                            .filter_map(|v| v.as_str().map(str::to_string))
-                                            .collect()
-                                    })
-                                    .unwrap_or_default();
-                                let images = row["images"]
-                                    .as_array()
-                                    .map(|arr| {
-                                        arr.iter()
-                                            .filter_map(|image| {
-                                                Some(QaImage {
-                                                    pic_id: image["pic_id"].as_str()?.to_string(),
-                                                    url: image["url"].as_str().unwrap_or("").to_string(),
+                                    if !qid.is_empty() && !seen_qids.contains(&qid) {
+                                        seen_qids.insert(qid.clone());
+                                        let sim = row["similarity"].as_f64().unwrap_or(0.85);
+                                        let stem = row["stem"].as_str().unwrap_or("").to_string();
+                                        let q_type = row["type"].as_str().unwrap_or("single").to_string();
+                                        let opts = row["options"].as_array().map(|arr| {
+                                            arr.iter()
+                                                .filter_map(|o| {
+                                                    Some(QaUploadOption {
+                                                        id: o["id"].as_str()?.to_string(),
+                                                        text: o["text"].as_str()?.to_string(),
+                                                    })
                                                 })
+                                                .collect()
+                                        });
+                                        let answers = row["answers"]
+                                            .as_array()
+                                            .map(|arr| {
+                                                arr.iter()
+                                                    .filter_map(|v| v.as_str().map(str::to_string))
+                                                    .collect()
                                             })
-                                            .collect()
-                                    })
-                                    .unwrap_or_default();
-                                results.push(QaSearchResultItem {
-                                    question_id: qid,
-                                    tid: row["tid"].as_str().map(str::to_string),
-                                    cid: row["cid"].as_str().map(str::to_string),
-                                    stem,
-                                    question_type: q_type,
-                                    similarity: sim,
-                                    answers,
-                                    source: "服务端共享题库".into(),
-                                    options: opts,
-                                    images,
-                                });
+                                            .unwrap_or_default();
+                                        let images = row["images"]
+                                            .as_array()
+                                            .map(|arr| {
+                                                arr.iter()
+                                                    .filter_map(|image| {
+                                                        Some(QaImage {
+                                                            pic_id: image["pic_id"].as_str()?.to_string(),
+                                                            url: image["url"].as_str().unwrap_or("").to_string(),
+                                                        })
+                                                    })
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        results.push(QaSearchResultItem {
+                                            question_id: qid,
+                                            tid: row["tid"].as_str().map(str::to_string),
+                                            cid: row["cid"].as_str().map(str::to_string),
+                                            stem,
+                                            question_type: q_type,
+                                            similarity: sim,
+                                            answers,
+                                            source: "服务端共享题库".into(),
+                                            options: opts,
+                                            images,
+                                        });
+                                    }
+                                }
                             }
                         }
                     }
