@@ -183,8 +183,8 @@ export type QuizQuestion = {
 };
 export type QuizAnswers = Record<string, string[]>;
 
-/** 题库预匹配进度阶段：读取题组、保存题目、本地匹配。 */
-export type QaPrepareStage = "tasks" | "questions" | "matching";
+/** 题库预匹配进度阶段：读取题组、保存题目、本地匹配、AI 答题。 */
+export type QaPrepareStage = "tasks" | "questions" | "matching" | "ai";
 /** prepare_uooc_paper_qa 通过 Channel 推送的进度事件。 */
 export interface QaPrepareProgress {
   stage: QaPrepareStage;

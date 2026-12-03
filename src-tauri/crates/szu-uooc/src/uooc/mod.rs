@@ -1715,123 +1715,13 @@ impl Service {
         &self,
         questions: Vec<quiz::model::Question>,
     ) -> Result<(quiz::model::Answers, Vec<quiz::model::Review>), String> {
-        let mut answers = quiz::model::Answers::new();
-        let mut reviews = Vec::new();
-        let (server_url, api_key) = {
-            let r = self.runtime.lock().unwrap();
-            (r.snapshot.settings.qa_server_url.clone(), r.qa_api_key.clone())
-        };
-
-        let qa_db_opt = self.get_qa_db().await.ok();
-        let local_bank = if let Some(qa_db) = qa_db_opt {
-            qa_db.load_all_bank_questions().await.unwrap_or_default()
-        } else {
-            Default::default()
-        };
-
-        for q in &questions {
-            let mut matched_this_q = false;
-
-            // 1. 优先尝试单题 ID 精确匹配
-            if let Some(bank_q) = local_bank.get(&q.id).or_else(|| {
-                local_bank.values().find(|item| item.question_id == q.id)
-            }) {
-                let clean_answers: Vec<String> = if !bank_q.correct_answers.is_empty() {
-                    bank_q.correct_answers.clone()
-                } else {
-                    bank_q
-                        .answers
-                        .iter()
-                        .filter(|a| a.is_correct)
-                        .flat_map(|a| a.values.iter().filter_map(|v| v.as_str().map(String::from)))
-                        .collect()
-                };
-                if !clean_answers.is_empty() {
-                    let mapped_answers: Vec<String> = clean_answers
-                        .iter()
-                        .map(|ans| {
-                            if let Some(opt) = q.options.iter().find(|o| quiz::qa::is_option_match(o, ans)) {
-                                opt.id.clone()
-                            } else {
-                                ans.clone()
-                            }
-                        })
-                        .collect();
-                    if !mapped_answers.is_empty() {
-                        answers.insert(q.id.clone(), mapped_answers.clone());
-                        reviews.push(quiz::model::Review {
-                            question_id: q.id.clone(),
-                            answers: mapped_answers,
-                            probabilities: Default::default(),
-                            message: "题库单题ID精确命中 (来自随堂测验)".into(),
-                        });
-                        matched_this_q = true;
-                    }
-                }
-            }
-
-            // 2. 单题向量特征匹配
-            if !matched_this_q {
-                let opts: Vec<quiz::qa::QaUploadOption> = q
-                    .options
-                    .iter()
-                    .map(|o| quiz::qa::QaUploadOption {
-                        id: o.id.clone(),
-                        text: o.text.clone(),
-                    })
-                    .collect();
-                let query = quiz::qa::build_embedding_text(Some(&q.text), Some(&opts));
-                let matched_res = if let Some(qa_db) = qa_db_opt {
-                    quiz::qa::search_questions_with_local_embedding(
-                        qa_db,
-                        &server_url,
-                        api_key.as_deref(),
-                        &query,
-                        3,
-                    )
-                    .await
-                    .ok()
-                } else {
-                    None
-                };
-                if let Some(matched) = matched_res
-                {
-                    if let Some(top) = matched.first() {
-                        let mapped_answers: Vec<String> = top
-                            .answers
-                            .iter()
-                            .map(|ans| {
-                                if let Some(opt) = q.options.iter().find(|o| quiz::qa::is_option_match(o, ans)) {
-                                    opt.id.clone()
-                                } else {
-                                    ans.clone()
-                                }
-                            })
-                            .collect();
-
-                        if top.similarity > 0.85 || top.question_id == q.id {
-                            if !mapped_answers.is_empty() {
-                                answers.insert(q.id.clone(), mapped_answers.clone());
-                            }
-                            reviews.push(quiz::model::Review {
-                                question_id: q.id.clone(),
-                                answers: mapped_answers,
-                                probabilities: Default::default(),
-                                message: format!("题库单题向量命中 (相似度 {:.0}%)", top.similarity * 100.0),
-                            });
-                        } else if top.similarity > 0.70 {
-                            reviews.push(quiz::model::Review {
-                                question_id: q.id.clone(),
-                                answers: mapped_answers,
-                                probabilities: Default::default(),
-                                message: format!("测验相似考点参考 (相似度 {:.0}%)", top.similarity * 100.0),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
+        let qa_db = self.get_qa_db().await?;
+        let (answers, reviews, _wrong) = crate::uooc::quiz::prematch::match_against_local_bank(
+            &qa_db,
+            &questions,
+            None,
+        )
+        .await;
         Ok((answers, reviews))
     }
 

@@ -652,7 +652,7 @@ impl QaDatabase {
         Ok(store)
     }
 
-    /// 录入服务端拉取的题目与向量特征
+    /// 录入服务端拉取的题目与向量特征；`answers` 只包含正确答案。
     pub async fn upsert_server_question(
         &self,
         cid: Option<&str>,
@@ -665,6 +665,43 @@ impl QaDatabase {
         answers: &[String],
         embedding: &[f32],
     ) -> Result<(), String> {
+        let all_answers: Vec<LocalBankAnswer> = answers
+            .iter()
+            .map(|value| LocalBankAnswer {
+                id: None,
+                values: vec![serde_json::Value::String(value.clone())],
+                is_correct: true,
+                source: "share".into(),
+                confidence: 1.0,
+            })
+            .collect();
+        self.upsert_server_question_with_all_answers(
+            cid,
+            tid,
+            question_id,
+            question_type,
+            stem,
+            options,
+            images,
+            &all_answers,
+            embedding,
+        )
+        .await
+    }
+
+    /// 录入服务端拉取的题目与向量特征，保留全部答案（含错误选项）。
+    pub async fn upsert_server_question_with_all_answers(
+        &self,
+        cid: Option<&str>,
+        tid: &str,
+        question_id: &str,
+        question_type: &str,
+        stem: &str,
+        options: Option<&[QaUploadOption]>,
+        images: &[super::richtext::BankImage],
+        answers: &[LocalBankAnswer],
+        embedding: &[f32],
+    ) -> Result<(), String> {
         let stem_h = hash_stem(stem);
         let options_json = options.map(|opts| serde_json::to_string(opts).unwrap_or_default());
         let images_json = if images.is_empty() {
@@ -672,10 +709,27 @@ impl QaDatabase {
         } else {
             Some(serde_json::to_string(images).unwrap_or_default())
         };
-        let correct_answers_json = if answers.is_empty() {
+        let answers_json = if answers.is_empty() {
             None
         } else {
             Some(serde_json::to_string(answers).unwrap_or_default())
+        };
+        let correct_values: Vec<String> = answers
+            .iter()
+            .filter(|a| a.is_correct)
+            .flat_map(|a| {
+                a.values.iter().map(|v| match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    serde_json::Value::Bool(true) => "A".to_string(),
+                    serde_json::Value::Bool(false) => "B".to_string(),
+                    other => other.to_string(),
+                })
+            })
+            .collect();
+        let correct_answers_json = if correct_values.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&correct_values).unwrap_or_default())
         };
         let embedding_blob = super::qa::vector_to_blob(embedding);
         let now = std::time::SystemTime::now()
@@ -690,6 +744,7 @@ impl QaDatabase {
                 let next_tid = Some(tid.to_string()).or_else(|| existing.tid.clone());
                 let next_correct =
                     correct_answers_json.or_else(|| existing.correct_answers_json.clone());
+                let next_answers = answers_json.unwrap_or_else(|| existing.answers_json.clone());
                 let next_options = options_json.or_else(|| existing.options_json.clone());
                 let next_images = images_json.or_else(|| existing.images_json.clone());
                 toasty::update!(existing {
@@ -701,6 +756,7 @@ impl QaDatabase {
                     options_json: next_options,
                     images_json: next_images,
                     correct_answers_json: next_correct,
+                    answers_json: next_answers,
                     embedding_blob: Some(embedding_blob),
                     updated_at_ms: now,
                 })
@@ -720,7 +776,7 @@ impl QaDatabase {
                     stem_hash: stem_h,
                     options_json,
                     images_json,
-                    answers_json: "[]".to_string(),
+                    answers_json: answers_json.unwrap_or_else(|| "[]".to_string()),
                     correct_answers_json,
                     blanks: 0,
                     uploaded: true,

@@ -573,7 +573,6 @@ async fn generate_uses_local_bank_only_and_never_queries_remote_qa() {
     let root = root();
     let service = service_test(root.clone());
     ready(&service);
-    service.change(|s| s.settings.qa_server_url = "http://127.0.0.1:1".into());
 
     // 本地题库中 q1 已有确定答案，generate 应直接确认而不请求远端题库。
     {
@@ -674,8 +673,37 @@ async fn generate_uses_local_bank_only_and_never_queries_remote_qa() {
         .find(|(path, _, _)| path.ends_with("/chat/completions"))
         .map(|(_, _, body)| body.clone())
         .expect("AI 应当被调用");
-    assert!(!ai_body.contains("\\\"id\\\": \\\"q1\\\""), "q1 不应发给 AI: {ai_body}");
-    assert!(ai_body.contains("\\\"id\\\": \\\"q2\\\""), "q2 应发给 AI: {ai_body}");
+    // 解析 AI 请求体，从消息文本中提取模型输入的 questions 数组进行结构化断言。
+    let request: Value = serde_json::from_str(&ai_body).expect("AI 请求体应为合法 JSON");
+    let content_texts = request["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|m| match &m["content"] {
+            Value::String(s) => vec![s.clone()],
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|p| p["text"].as_str().map(str::to_string))
+                .collect(),
+            _ => vec![],
+        })
+        .collect::<Vec<_>>();
+    let model_input = content_texts
+        .iter()
+        .find_map(|content| {
+            let start = content.find("{\n  \"questions\"")?;
+            serde_json::from_str::<Value>(&content[start..]).ok()
+        })
+        .expect("AI 请求应包含 questions 模型输入");
+    let sent_questions = model_input["questions"]
+        .as_array()
+        .expect("模型输入应包含 questions 数组");
+    let sent_ids: Vec<&str> = sent_questions
+        .iter()
+        .filter_map(|q| q["id"].as_str())
+        .collect();
+    assert!(!sent_ids.contains(&"q1"), "q1 不应发给 AI: {sent_ids:?}");
+    assert!(sent_ids.contains(&"q2"), "q2 应发给 AI: {sent_ids:?}");
     drop(paths);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -685,7 +713,6 @@ async fn match_qa_uses_local_bank_only_and_never_queries_remote_qa() {
     let root = root();
     let service = service_test(root.clone());
     ready(&service);
-    service.change(|s| s.settings.qa_server_url = "http://127.0.0.1:1".into());
 
     // 本地题库中 q1 已有确定答案 a，match_qa 应只用它，不请求远端题库。
     {
@@ -780,5 +807,136 @@ async fn match_qa_uses_local_bank_only_and_never_queries_remote_qa() {
         "match_qa 不应请求远端题库: {paths:?}"
     );
     drop(paths);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn legacy_match_paper_qa_uses_local_bank_only_and_never_queries_remote_qa() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+
+    // 本地题库存有 stem 相同但 question_id 不同的题目（向量命中），
+    // 这样 legacy 匹配必须走向量检索分支，才能覆盖远端查询。
+    {
+        let db = service.get_qa_db().await.unwrap();
+        db.upsert_server_question(
+            Some("42"),
+            "99",
+            "bank-q1",
+            "single",
+            "2+2?",
+            Some(&[
+                crate::uooc::quiz::qa::QaUploadOption { id: "a".into(), text: "4".into() },
+                crate::uooc::quiz::qa::QaUploadOption { id: "b".into(), text: "5".into() },
+            ]),
+            &[],
+            &["a".into()],
+            &crate::uooc::quiz::qa::compute_local_embedding(&crate::uooc::quiz::qa::build_embedding_text(
+                Some("2+2?"),
+                Some(&[
+                    crate::uooc::quiz::qa::QaUploadOption { id: "a".into(), text: "4".into() },
+                    crate::uooc::quiz::qa::QaUploadOption { id: "b".into(), text: "5".into() },
+                ]),
+            )),
+        )
+        .await
+        .unwrap();
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let observed = seen.clone();
+    let server = Server::bytes(move |request| {
+        observed.lock().unwrap().push(request.path.clone());
+        if request.path.starts_with("/api/questions/search") {
+            // 远端返回高相似度陷阱答案 b，若被调用会覆盖本地答案 a。
+            return json_response(json!({"results": [{
+                "questionId": "remote-q1",
+                "stem": "2+2?",
+                "type": "single",
+                "similarity": 0.99,
+                "options": [{"id": "a", "text": "4"}, {"id": "b", "text": "5"}],
+                "answers": ["b"]
+            }]}));
+        }
+        json_response(json!({}))
+    });
+    service.change(|s| s.settings.qa_server_url = server.base.clone());
+
+    let questions = protocol::parse(
+        HTML,
+        &"https://www.uooc.net.cn/exam/99".parse().unwrap(),
+        "99",
+    )
+    .unwrap()
+    .questions;
+    let (answers, _reviews) = service.match_paper_qa(questions).await.unwrap();
+
+    assert_eq!(
+        answers.get("q1").map(Vec::as_slice),
+        Some(&["a".to_string()][..]),
+        "本地题库的正确答案必须胜过远端陷阱答案"
+    );
+    let paths = seen.lock().unwrap();
+    assert!(
+        paths.iter().all(|p| !p.contains("/api/questions/search")),
+        "match_paper_qa 不应查询远端题库: {paths:?}"
+    );
+    drop(paths);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn prepare_course_bank_collects_wrong_options_from_freshly_landed_question() {
+    let root = root();
+    let service = service_test(root.clone());
+    let server = Server::bytes(move |request| {
+        if request.path.starts_with("/api/courses/42/tasks/") {
+            return json_response(json!({"questions": [{
+                "questionId": "fresh-q1",
+                "type": "single",
+                "stem": "Which is correct?",
+                "options": [{"id": "a", "text": "Yes"}, {"id": "b", "text": "No"}],
+                "answers": [
+                    {"values": ["a"], "isCorrect": true},
+                    {"values": ["b"], "isCorrect": false}
+                ]
+            }]}));
+        }
+        if request.path.starts_with("/api/tasks/") {
+            return json_response(json!({"questions": []}));
+        }
+        json_response(json!({"taskGroups": [{"tid": "t1"}]}))
+    });
+    let db = service.get_qa_db().await.unwrap();
+    let questions = vec![Question {
+        id: "fresh-q1".into(),
+        text: "Which is correct?".into(),
+        kind: Kind::Single,
+        options: vec![
+            OptionItem { id: "a".into(), text: "Yes".into() },
+            OptionItem { id: "b".into(), text: "No".into() },
+        ],
+        blanks: 0,
+        images: vec![],
+    }];
+    let result = crate::uooc::quiz::prematch::prepare_course_bank(
+        &db,
+        &server.base,
+        None,
+        "42",
+        &questions,
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.answers.get("fresh-q1").map(Vec::as_slice), Some(&["a".to_string()][..]));
+    assert_eq!(
+        result.wrong_options.get("fresh-q1").map(Vec::as_slice),
+        Some(&["b".to_string()][..]),
+        "刚落库的题目应保留错误选项供 AI 排除: {:?}",
+        result.wrong_options
+    );
     std::fs::remove_dir_all(root).unwrap();
 }

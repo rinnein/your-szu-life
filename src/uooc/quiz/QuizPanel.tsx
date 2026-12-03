@@ -216,7 +216,6 @@ export interface QuizPanelProps {
   onPrepareQa?: (
     questions: QuizQuestion[],
     onProgress: (p: QaPrepareProgress) => void,
-    options?: { bankOnly?: boolean },
   ) => Promise<QaPrepareResult | void>;
   onSolveAi?: (
     questions: QuizQuestion[],
@@ -623,7 +622,7 @@ export function QuizPanel({
       // 预匹配：有 onPrepareQa 时优先落库 + 本地匹配；返回对象表示匹配已完成，
       // 返回 void 表示只落库（课程测验仍走后端 control）。
       if (onPrepareQa && (action === "matchQa" || action === "generate")) {
-        const prepared = await onPrepareQa(quiz.questions, setProgress, { bankOnly: true });
+        const prepared = await onPrepareQa(quiz.questions, setProgress);
         if (prepared && "answers" in prepared) {
           bankResult = {
             answers: prepared.answers,
@@ -727,6 +726,7 @@ export function QuizPanel({
           return;
         }
 
+        setProgress({ stage: "ai", current: 0, total: 0, message: "正在调用 AI 答题…" });
         const result = await onSolveAi(
           questionsForAi,
           (entry) => {
@@ -811,6 +811,9 @@ export function QuizPanel({
           throw e;
         }
       } else {
+        if (usesPrepare && !bankResult) {
+          setProgress({ stage: "ai", current: 0, total: 0, message: "正在调用 AI 答题…" });
+        }
         nextSnapshot = await control(action);
       }
       const updatedQuiz = nextSnapshot
@@ -1567,25 +1570,31 @@ export function QuizPanel({
                 </p>
                 {!isModalFinished && (
                   <>
-                    <Progress
-                      variant="linear"
-                      value={
-                        actionModal?.progress && actionModal.progress.total > 0
-                          ? Math.round(
-                              (actionModal.progress.current / actionModal.progress.total) * 100,
-                            )
-                          : 0
-                      }
-                      max={100}
-                      aria-label="题库匹配进度"
-                    />
+                    {actionModal?.progress?.stage === "ai" ? (
+                      <Progress variant="linear" indeterminate aria-label="题库匹配进度" />
+                    ) : (
+                      <Progress
+                        variant="linear"
+                        value={
+                          actionModal?.progress && actionModal.progress.total > 0
+                            ? Math.round(
+                                (actionModal.progress.current / actionModal.progress.total) * 100,
+                              )
+                            : 0
+                        }
+                        max={100}
+                        aria-label="题库匹配进度"
+                      />
+                    )}
                     <p className="text-xs text-muted">
+                      {actionModal?.progress?.stage === "ai" && "正在调用 AI 答题…"}
                       {actionModal?.progress?.stage === "tasks" &&
                         `正在读取课程题组（${actionModal.progress.current}/${actionModal.progress.total}）`}
                       {actionModal?.progress?.stage === "questions" &&
                         `正在保存课程题目（${actionModal.progress.current}/${actionModal.progress.total}）`}
                       {actionModal?.progress?.stage === "matching" &&
                         `正在本地匹配（${actionModal.progress.current}/${actionModal.progress.total}）`}
+                      {!actionModal?.progress && "正在准备题库…"}
                     </p>
                   </>
                 )}

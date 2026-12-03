@@ -59,12 +59,14 @@ pub async fn prepare_course_bank(
             log::warn!("请求课程 {cid} 题组失败: {error}");
         }
     }
-    emit(
-        "tasks",
-        tids.len(),
-        tids.len(),
-        format!("课程题组 {} 个", tids.len()),
-    );
+    if !tids.is_empty() {
+        emit(
+            "tasks",
+            0,
+            tids.len(),
+            format!("课程题组 {} 个", tids.len()),
+        );
+    }
     for (i, _) in tids.iter().enumerate() {
         emit(
             "tasks",
@@ -103,16 +105,23 @@ pub async fn prepare_course_bank(
             });
             let embedding = match q.stem_embedding {
                 Some(ref v) if v.len() == EMBEDDING_DIMENSIONS => v.clone(),
-                _ => compute_local_embedding(&build_embedding_text(
-                    Some(&stem),
-                    opts.as_deref(),
-                )),
+                _ => compute_local_embedding(&build_embedding_text(Some(&stem), opts.as_deref())),
             };
-            let answers: Vec<String> = q
+            let all_answers: Vec<crate::uooc::quiz::qa::LocalBankAnswer> = q
                 .answers
                 .iter()
-                .filter(|a| a.is_correct)
-                .flat_map(|a| a.values.clone())
+                .map(|a| crate::uooc::quiz::qa::LocalBankAnswer {
+                    id: a.id,
+                    values: a
+                        .values
+                        .iter()
+                        .cloned()
+                        .map(serde_json::Value::String)
+                        .collect(),
+                    is_correct: a.is_correct,
+                    source: "share".into(),
+                    confidence: a.confidence.unwrap_or(1.0),
+                })
                 .collect();
             let images: Vec<BankImage> = q
                 .images
@@ -123,7 +132,7 @@ pub async fn prepare_course_bank(
                 })
                 .collect();
             match qa_db
-                .upsert_server_question(
+                .upsert_server_question_with_all_answers(
                     Some(cid),
                     tid,
                     &qid,
@@ -131,7 +140,7 @@ pub async fn prepare_course_bank(
                     &stem,
                     opts.as_deref(),
                     &images,
-                    &answers,
+                    &all_answers,
                     &embedding,
                 )
                 .await
@@ -264,7 +273,10 @@ pub async fn match_against_local_bank(
                         question_id: q.id.clone(),
                         answers: vec![],
                         probabilities: Default::default(),
-                        message: format!("测验相似考点参考 (相似度 {:.0}%)", top.similarity * 100.0),
+                        message: format!(
+                            "测验相似考点参考 (相似度 {:.0}%)",
+                            top.similarity * 100.0
+                        ),
                     });
                 }
             }
@@ -307,22 +319,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let qa_db = QaDatabase::open(&dir.path().join("qa.db")).await.unwrap();
         let embedding = vec![0.0f32; 512];
-        qa_db.upsert_server_question(
-            Some("42"),
-            "100",
-            "q1",
-            "single",
-            "题目一",
-            Some(&[QaUploadOption {
-                id: "a".into(),
-                text: "选项A".into(),
-            }]),
-            &[],
-            &["A".into()],
-            &embedding,
-        )
-        .await
-        .unwrap();
+        qa_db
+            .upsert_server_question(
+                Some("42"),
+                "100",
+                "q1",
+                "single",
+                "题目一",
+                Some(&[QaUploadOption {
+                    id: "a".into(),
+                    text: "选项A".into(),
+                }]),
+                &[],
+                &["A".into()],
+                &embedding,
+            )
+            .await
+            .unwrap();
 
         let progress = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = progress.clone();
@@ -332,7 +345,10 @@ mod tests {
             Some(&|cur, total| seen.lock().unwrap().push((cur, total))),
         )
         .await;
-        assert_eq!(answers.get("q1").map(|v| v.as_slice()), Some(&["a".to_string()][..]));
+        assert_eq!(
+            answers.get("q1").map(|v| v.as_slice()),
+            Some(&["a".to_string()][..])
+        );
         assert!(reviews.iter().any(|r| r.message.contains("题库")));
         assert_eq!(*progress.lock().unwrap(), vec![(1, 1)]);
     }

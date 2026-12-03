@@ -30,13 +30,10 @@ vi.mock("../quiz/QuizPanel", async (importOriginal) => {
   };
 });
 async function prepareCallback(): Promise<PrepareQa> {
-  for (let i = 0; i < 50 && !prepareQaState.current; i++) {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    });
-  }
-  if (!prepareQaState.current) throw new Error("onPrepareQa was not passed to QuizPanel");
-  return prepareQaState.current;
+  await waitFor(() => {
+    expect(prepareQaState.current).toBeDefined();
+  });
+  return prepareQaState.current!;
 }
 
 afterEach(() => {

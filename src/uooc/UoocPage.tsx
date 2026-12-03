@@ -334,9 +334,11 @@ export default function UoocPage() {
     _questions: QuizQuestion[],
     onProgress: (p: QaPrepareProgress) => void,
   ): Promise<void> => {
+    const cid = activeModalQuiz?.cid;
+    if (!cid) return;
     const channel = createTaskChannel<QaPrepareProgress>(onProgress);
     await invoke<QaPrepareResult>("prepare_uooc_paper_qa", {
-      cid: activeModalQuiz?.cid,
+      cid,
       questions: undefined,
       onProgress: channel,
     });

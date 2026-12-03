@@ -1042,3 +1042,51 @@ it("shows determinate progress from prepare stage callbacks", async () => {
     stats: { taskGroups: 2, questionsLoaded: 2, matched: 0 },
   });
 });
+
+it("shows an indeterminate AI progress stage after local bank prepare", async () => {
+  let resolveAi: (result: {
+    answers: Record<string, string[]>;
+    reviews: never[];
+  }) => void = () => {};
+  let aiStarted: () => void = () => {};
+  const started = new Promise<void>((resolve) => {
+    aiStarted = resolve;
+  });
+  const prepare = vi.fn(
+    async (_qs: unknown, onProgress: (p: QaPrepareProgress) => void): Promise<QaPrepareResult> => {
+      onProgress({ stage: "matching", current: 2, total: 2, message: "本地匹配 2/2" });
+      return {
+        answers: {},
+        reviews: [],
+        wrongOptions: {},
+        stats: { taskGroups: 1, questionsLoaded: 2, matched: 0 },
+      };
+    },
+  );
+  const solveAi = vi.fn(async () => {
+    aiStarted();
+    return new Promise<{ answers: Record<string, string[]>; reviews: never[] }>((resolve) => {
+      resolveAi = resolve;
+    });
+  });
+  render(
+    <QuizPanel
+      quiz={twoQuestionQuiz()}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={prepare}
+      onSolveAi={solveAi}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "AI 答题" }));
+  await started;
+  await act(async () => {});
+  expect(screen.getByText("正在调用 AI 答题…")).toBeInTheDocument();
+  const bar = screen.getByRole("progressbar", { name: "题库匹配进度" });
+  expect(bar).not.toHaveAttribute("aria-valuenow");
+  await act(async () => {
+    resolveAi({ answers: {}, reviews: [] });
+  });
+});
