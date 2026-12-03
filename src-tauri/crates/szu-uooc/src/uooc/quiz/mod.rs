@@ -822,108 +822,55 @@ async fn submit(
 async fn match_qa_action(service: &Arc<Service>, ctx: &Context, cancel: &CancellationToken) {
     update(service, ctx, |q| {
         q.stage = Stage::Preparing;
-        q.message = "正在从题库检索答案并同步本地题目…".into();
+        q.message = "正在从本地题库匹配答案…".into();
     });
     let q = state(service, ctx);
-    let qa_url = service.snapshot().settings.qa_server_url.clone();
-    let qa_key = service.qa_api_key().await;
 
-    // 自动比对后端是否存在缺失题目，并将后端缺失的题目上传
-    if let Ok(qa_db) = service.get_qa_db().await {
-        let _ = qa::sync_missing_to_server(
-            qa_db,
-            &qa_url,
-            qa_key.as_deref(),
-            Some(&ctx.cid),
-            Some(&q.task_id),
-            false,
-            Some(service),
-        )
-        .await;
-    }
-
-    let res = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return,
-        r = qa::query_task_answers(&qa_url, qa_key.as_deref(), &q.task_id, Some(&ctx.cid)) => r,
+    // 只查本地题库，不访问远端题库，也不上传本地题目。
+    let (bank_answers, bank_reviews, wrong) = if let Ok(qa_db) = service.get_qa_db().await {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            r = prematch::match_against_local_bank(qa_db, &q.questions, None) => r,
+        }
+    } else {
+        (Answers::new(), vec![], Answers::new())
     };
     if !current(service, ctx) {
         return;
     }
-
-    // 先检查本地题库是否有确认答案
-    let local_bank = if let Ok(qa_db) = service.get_qa_db().await {
-        qa_db.load_all_bank_questions().await.unwrap_or_default()
-    } else {
-        Default::default()
-    };
-    let mut local_hits = 0;
-    for question in &q.questions {
-        let key = qa::bank_key(&q.task_id, &question.id);
-        if let Some(entry) = local_bank.get(&key) {
-            if !entry.correct_answers.is_empty() {
-                local_hits += 1;
-                let mapped = qa::map_answers_to_option_ids(&entry.correct_answers, &question.options);
-                let final_ans = if !mapped.is_empty() { mapped } else { entry.correct_answers.clone() };
-                update(service, ctx, |state| {
-                    state.answers.insert(question.id.clone(), final_ans.clone());
-                    state.reviews.push(Review {
-                        question_id: question.id.clone(),
-                        answers: final_ans,
-                        probabilities: Default::default(),
-                        message: "本地题库命中已确认答案".into(),
-                    });
-                });
+    let local_hits = bank_answers.len();
+    service.log_debug(
+        "bank",
+        format!("[题库匹配] 本地命中={local_hits}（仅本地题库）"),
+    );
+    update(service, ctx, |state| {
+        state.answers.extend(bank_answers);
+        for r in bank_reviews {
+            if let Some(existing) =
+                state.reviews.iter_mut().find(|ex| ex.question_id == r.question_id)
+            {
+                *existing = r;
+            } else {
+                state.reviews.push(r);
             }
         }
-    }
-
-    match res {
-        Ok(qs) => {
-            let matched = qa::match_answers(&qs, &q.questions);
-            let count = matched.matched_answers.len() + local_hits;
-            service.log_debug(
-                "bank",
-                format!("[题库匹配] 本地命中={local_hits}, 远程题目数={}, 最终合并命中={count}", qs.len()),
-            );
-            update(service, ctx, |q| {
-                q.answers.extend(matched.matched_answers);
-                for r in matched.reviews {
-                    if let Some(existing) =
-                        q.reviews.iter_mut().find(|ex| ex.question_id == r.question_id)
-                    {
-                        *existing = r;
-                    } else {
-                        q.reviews.push(r);
-                    }
-                }
-                q.stage = Stage::AwaitingApproval;
-                q.message = if count > 0 {
-                    if qs.is_empty() {
-                        format!("已从本地题库命中 {local_hits} 道题目答案（远程题库暂未收录该测验）")
-                    } else {
-                        format!("已从题库匹配 {count} 道题目的标准答案")
-                    }
-                } else {
-                    "题库中暂未收录该测验的标准答案".into()
-                };
+        for (qid, opts) in wrong {
+            state.reviews.push(Review {
+                question_id: qid,
+                answers: opts,
+                probabilities: Default::default(),
+                message: "本地题库标记排除选项".into(),
             });
         }
-        Err(e) => {
-            service.log_debug("bank", format!("[题库匹配] 远程题库请求发生网络/服务异常: {e}"));
-            if local_hits > 0 {
-                update(service, ctx, |q| {
-                    q.stage = Stage::AwaitingApproval;
-                    q.message = format!("远程题库连接异常（{e}），已从本地题库命中 {local_hits} 道题目答案");
-                });
-            } else {
-                update(service, ctx, |q| {
-                    q.stage = Stage::AwaitingChoice;
-                    q.message = format!("题库检索失败: {e}");
-                });
-            }
+        if local_hits > 0 {
+            state.stage = Stage::AwaitingApproval;
+            state.message = format!("已从本地题库命中 {local_hits} 道题目的标准答案");
+        } else {
+            state.stage = Stage::AwaitingChoice;
+            state.message = "题库中暂未收录该测验的标准答案".into();
         }
-    }
+    });
 }
 
 #[derive(Clone, Deserialize)]
