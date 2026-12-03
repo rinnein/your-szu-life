@@ -4,8 +4,8 @@ import { useSearch } from "@tanstack/react-router";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createTaskChannel, useChannelSubscription } from "../tauri-channel";
-import { Dialog, LoadingIndicator } from "material/react";
-import { ActionMenu, AdaptiveTabs, Banner, toast } from "../ui";
+import { Dialog, LoadingIndicator, TextField } from "material/react";
+import { ActionMenu, AdaptiveTabs, Banner, bindField, toast } from "../ui";
 import { Button } from "material/react";
 import { LuEllipsisVertical, LuRefreshCw } from "react-icons/lu";
 import { PageShell, SkeletonCard } from "../components";
@@ -96,7 +96,8 @@ export type PageDialog =
   | { kind: "quiz"; quiz: QuizState }
   | { kind: "deleteTask"; task: UoocTask }
   | { kind: "deleteCompleted" }
-  | { kind: "logout"; busy: boolean };
+  | { kind: "logout"; busy: boolean }
+  | { kind: "cookieLogin"; raw: string; busy: boolean };
 
 export default function UoocPage() {
   const navigation = useLogicalNavigation();
@@ -444,14 +445,22 @@ export default function UoocPage() {
           <Banner.Description>
             {snapshot?.message || "登录后才能看到课程、任务与考核。"}
           </Banner.Description>
-          <Button
-            variant="tonal"
-            className="mt-2 self-start"
-            disabled={pending.isPending("session")}
-            onClick={() => void action("session", "open_uooc_login")}
-          >
-            登录 UOOC
-          </Button>
+          <div className="mt-2 flex flex-wrap gap-2 self-start">
+            <Button
+              variant="tonal"
+              disabled={pending.isPending("session")}
+              onClick={() => void action("session", "open_uooc_login")}
+            >
+              登录 UOOC
+            </Button>
+            <Button
+              variant="tonal"
+              disabled={pending.isPending("session")}
+              onClick={() => setDialog({ kind: "cookieLogin", raw: "", busy: false })}
+            >
+              通过 Cookie 登录
+            </Button>
+          </div>
         </Banner>
       )}
 
@@ -623,6 +632,63 @@ export default function UoocPage() {
                 onClick={() => void confirmLogout("global")}
               >
                 全局退出
+              </Button>
+            </div>
+          </Dialog>,
+          document.body,
+        )}
+      {dialog.kind === "cookieLogin" &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <Dialog
+            open
+            role="dialog"
+            headline="通过 Cookie 登录 UOOC"
+            aria-label="通过 Cookie 登录 UOOC"
+            onClose={() => {
+              if (!dialog.busy) setDialog({ kind: "none" });
+            }}
+          >
+            <div className="flex flex-col gap-3">
+              <p className="text-sm text-muted">
+                从浏览器开发者工具复制 UOOC 的 Cookie 请求头（a=1; b=2），或粘贴应用导出的
+                cookie_store JSON / Netscape Cookie 文件。Cookie 只在本机保存，不会上传。
+              </p>
+              <TextField
+                type="multiline"
+                label="Cookie"
+                value={dialog.raw}
+                className="w-full"
+                {...bindField((value) =>
+                  setDialog({ kind: "cookieLogin", raw: value, busy: dialog.busy }),
+                )}
+              />
+              {dialog.busy && <LoadingIndicator />}
+            </div>
+            <div slot="actions">
+              <Button
+                variant="text"
+                disabled={dialog.busy}
+                onClick={() => setDialog({ kind: "none" })}
+              >
+                取消
+              </Button>
+              <Button
+                variant="filled"
+                disabled={dialog.busy || !dialog.raw.trim()}
+                onClick={async () => {
+                  const raw = dialog.raw;
+                  setDialog({ kind: "cookieLogin", raw, busy: true });
+                  const ok = await action("session", "login_uooc_with_cookies", { raw });
+                  if (ok) {
+                    setDialog({ kind: "none" });
+                    toast.success("UOOC 登录成功");
+                  } else {
+                    setDialog({ kind: "cookieLogin", raw, busy: false });
+                  }
+                }}
+              >
+                登录
               </Button>
             </div>
           </Dialog>,

@@ -265,6 +265,24 @@ it("uses native Android back and reaches login through the session banner when s
   await waitFor(() => expect(router.state.location.pathname).toBe("/study"));
 });
 
+it("logs in by pasted cookies from the session banner", async () => {
+  snapshot.session = "loginRequired";
+  snapshot.user = null;
+  snapshot.courses = [];
+  mount();
+  const cookieLogin = await screen.findByRole("button", { name: "通过 Cookie 登录" });
+  fireEvent.click(cookieLogin);
+  const dialog = await screen.findByRole("dialog", { name: "通过 Cookie 登录 UOOC" });
+  const input = within(dialog).getByRole("textbox", { name: /Cookie/i });
+  typeInto(input, "uooc_auth=abc; JSESSID=def");
+  fireEvent.click(within(dialog).getByRole("button", { name: "登录" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("login_uooc_with_cookies", {
+      raw: "uooc_auth=abc; JSESSID=def",
+    }),
+  );
+});
+
 it("shows the session banner instead of a dead account card when login is required", async () => {
   snapshot.session = "networkError";
   snapshot.user = null;

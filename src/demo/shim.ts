@@ -239,6 +239,7 @@ const mockHandlers: Record<string, MockHandler> = {
   cancel_uooc_checkin: () => mockUoocSnapshot,
   refresh_uooc_session: () => mockUoocSnapshot,
   open_uooc_login: () => unavailable("open_uooc_login"),
+  login_uooc_with_cookies: () => unavailable("login_uooc_with_cookies"),
   logout_uooc: () => undefined,
   get_sync_status: () => ({ enabled: false, items: [] }),
   subscribe_uooc_assessments: (args) => {

@@ -361,6 +361,7 @@ pub(crate) fn run() {
             uooc::commands::start_uooc_discussion,
             uooc::commands::refresh_uooc_session,
             uooc::commands::open_uooc_login,
+            uooc::commands::login_uooc_with_cookies,
             uooc::commands::logout_uooc,
             uooc::commands::save_uooc_settings,
             uooc::commands::start_uooc_courses,

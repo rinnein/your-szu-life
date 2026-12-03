@@ -352,6 +352,7 @@ fn main() {
             "start_uooc_discussion",
             "refresh_uooc_session",
             "open_uooc_login",
+            "login_uooc_with_cookies",
             "logout_uooc",
             "save_uooc_settings",
             "start_uooc_courses",

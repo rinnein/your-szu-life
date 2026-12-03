@@ -137,6 +137,15 @@ pub async fn open_uooc_login(
 }
 
 #[tauri::command]
+pub async fn login_uooc_with_cookies(
+    raw: String,
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<Snapshot, String> {
+    login::login_with_cookies(super::service(&app)?, window, raw).await
+}
+
+#[tauri::command]
 pub async fn logout_uooc(
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,

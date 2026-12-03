@@ -107,6 +107,7 @@ permissions = [
   "allow-start-uooc-discussion",
   "allow-refresh-uooc-session",
   "allow-open-uooc-login",
+  "allow-login-uooc-with-cookies",
   "allow-logout-uooc",
   "allow-save-uooc-settings",
   "allow-start-uooc-courses",
