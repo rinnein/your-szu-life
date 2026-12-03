@@ -1,11 +1,11 @@
 /** @vitest-environment jsdom */
 import "@testing-library/jest-dom/vitest";
 import { hostOf, typeInto } from "../../ui/testing";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { invoke } from "@tauri-apps/api/core";
 import { QuizPanel, getQuizCacheKey, loadQuizCache, saveQuizCache, stripHtml } from "./QuizPanel";
-import type { QuizState, UoocSnapshot } from "../state/types";
+import type { QaPrepareProgress, QaPrepareResult, QuizState, UoocSnapshot } from "../state/types";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 beforeEach(() => {
@@ -56,6 +56,29 @@ function quiz(): QuizState {
     passed: [],
   };
 }
+function twoQuestionQuiz(): QuizState {
+  return {
+    ...quiz(),
+    questions: [
+      ...quiz().questions,
+      {
+        id: "q2",
+        text: "3+3?",
+        kind: "single",
+        options: [
+          { id: "a", text: "6" },
+          { id: "b", text: "7" },
+        ],
+        blanks: 0,
+        images: [],
+      },
+    ],
+    answers: {},
+    reviews: [],
+    message: "",
+  };
+}
+
 function response(q: QuizState): UoocSnapshot {
   return {
     revision: 20,
@@ -849,4 +872,173 @@ it("supports toggling HTML tag visibility via the switch in modal header and mat
   fireEvent.click(htmlTagSwitch);
   expect(htmlTagSwitch).toBeChecked();
   expect(container.querySelectorAll("[data-dimmed-tag='true']").length).toBeGreaterThan(0);
+});
+
+// --- Task 5: prematch + AI prefilter + progress UI ---
+
+it("prepares local bank before AI and only sends unconfirmed questions", async () => {
+  const prepare = vi.fn(
+    async (_qs: unknown, onProgress: (p: QaPrepareProgress) => void): Promise<QaPrepareResult> => {
+      onProgress({ stage: "tasks", current: 1, total: 1, message: "题组" });
+      return {
+        answers: { q1: ["a"] },
+        reviews: [
+          {
+            questionId: "q1",
+            answers: ["a"],
+            probabilities: {},
+            message: "题库命中",
+          },
+        ],
+        wrongOptions: {},
+        stats: { taskGroups: 1, questionsLoaded: 2, matched: 1 },
+      };
+    },
+  );
+  const solveAi = vi.fn(async () => ({ answers: { q2: ["b"] }, reviews: [] }));
+  render(
+    <QuizPanel
+      quiz={twoQuestionQuiz()}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={prepare}
+      onSolveAi={solveAi}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "AI 答题" }));
+  await waitFor(() => {
+    expect(prepare).toHaveBeenCalled();
+    expect(solveAi).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ id: "q2" })]),
+      expect.any(Function),
+      expect.any(Object),
+    );
+    expect(solveAi.mock.calls[0][0]).not.toContainEqual(expect.objectContaining({ id: "q1" }));
+  });
+});
+
+it("prepares local bank when clicking 匹配题库 and merges matches into answers", async () => {
+  const prepare = vi.fn(
+    async (
+      _qs: unknown,
+      _onProgress: (p: QaPrepareProgress) => void,
+    ): Promise<QaPrepareResult> => ({
+      answers: { q1: ["a"] },
+      reviews: [
+        {
+          questionId: "q1",
+          answers: ["a"],
+          probabilities: {},
+          message: "题库单题精确命中 (来自本地题库)",
+        },
+      ],
+      wrongOptions: {},
+      stats: { taskGroups: 1, questionsLoaded: 1, matched: 1 },
+    }),
+  );
+  render(
+    <QuizPanel
+      quiz={quiz()}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={prepare}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "匹配题库" }));
+  await waitFor(() => {
+    expect(prepare).toHaveBeenCalled();
+    expect(screen.getByText("题库匹配完成，本地题库命中 1 题答案")).toBeInTheDocument();
+  });
+});
+
+it("still invokes control actions for course quizzes whose prepare returns void", async () => {
+  vi.mocked(invoke).mockResolvedValue(response(quiz()));
+  const prepare = vi.fn(async () => undefined);
+  render(
+    <QuizPanel
+      quiz={quiz()}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={prepare}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "匹配题库" }));
+  await waitFor(() => {
+    expect(prepare).toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith(
+      "control_uooc_quiz",
+      expect.objectContaining({ action: "matchQa" }),
+    );
+  });
+});
+
+it("still calls control generate for course quizzes whose prepare returns void", async () => {
+  vi.mocked(invoke).mockResolvedValue(response(quiz()));
+  const prepare = vi.fn(async () => undefined);
+  const solveAi = vi.fn(async () => ({ answers: {}, reviews: [] }));
+  render(
+    <QuizPanel
+      quiz={quiz()}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={prepare}
+      onSolveAi={solveAi}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "AI 答题" }));
+  await waitFor(() => {
+    expect(prepare).toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith(
+      "control_uooc_quiz",
+      expect.objectContaining({ action: "generate" }),
+    );
+    expect(solveAi).not.toHaveBeenCalled();
+  });
+});
+
+it("shows determinate progress from prepare stage callbacks", async () => {
+  let emit: (p: QaPrepareProgress) => void = () => {};
+  let resolvePrepare: (result: QaPrepareResult) => void = () => {};
+  const prepare = vi.fn(
+    async (_qs: unknown, onProgress: (p: QaPrepareProgress) => void): Promise<QaPrepareResult> => {
+      emit = onProgress;
+      return new Promise<QaPrepareResult>((resolve) => {
+        resolvePrepare = resolve;
+      });
+    },
+  );
+  render(
+    <QuizPanel
+      quiz={quiz()}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={prepare}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "匹配题库" }));
+  await waitFor(() => expect(prepare).toHaveBeenCalled());
+  await act(async () => {
+    emit({ stage: "questions", current: 1, total: 4, message: "保存题目" });
+  });
+  expect(screen.getByRole("progressbar", { name: "题库匹配进度" })).toHaveAttribute(
+    "aria-valuenow",
+    "25",
+  );
+  expect(screen.getByText("正在保存课程题目（1/4）")).toBeInTheDocument();
+  resolvePrepare({
+    answers: {},
+    reviews: [],
+    wrongOptions: {},
+    stats: { taskGroups: 2, questionsLoaded: 2, matched: 0 },
+  });
 });

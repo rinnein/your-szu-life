@@ -132,6 +132,21 @@ describe("ExamPaperModal", () => {
           ],
         ]);
       }
+      if (cmd === "prepare_uooc_paper_qa") {
+        return Promise.resolve({
+          answers: { q1: ["C"] },
+          reviews: [
+            {
+              questionId: "q1",
+              answers: ["C"],
+              probabilities: {},
+              message: "题库单题精确命中 (标准答案)",
+            },
+          ],
+          wrongOptions: {},
+          stats: { taskGroups: 1, questionsLoaded: 3, matched: 1 },
+        });
+      }
       if (cmd === "solve_uooc_paper_ai") {
         return Promise.resolve([
           { q2: ["A", "B"], q3: ["同步双方初始序列号，确认双方发送与接收正常"] },
@@ -251,6 +266,95 @@ describe("ExamPaperModal", () => {
     await waitFor(() => {
       expect(screen.getAllByText("题库单题精确命中 (标准答案)").length).toBeGreaterThan(0);
       expect(screen.getAllByText(/AI 理由: 建立可靠通信连接/).length).toBeGreaterThan(0);
+    });
+  });
+
+  it("prepares the local bank before matchQa button and displays matched answers", async () => {
+    const prepareResult = {
+      answers: { q1: ["C"] },
+      reviews: [
+        {
+          questionId: "q1",
+          answers: ["C"],
+          probabilities: {},
+          message: "题库单题精确命中 (标准答案)",
+        },
+      ],
+      wrongOptions: {},
+      stats: { taskGroups: 1, questionsLoaded: 3, matched: 1 },
+    };
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_uooc_exam_paper") return Promise.resolve(mockPaper);
+      if (cmd === "prepare_uooc_paper_qa") return Promise.resolve(prepareResult);
+      return Promise.resolve();
+    });
+
+    render(<ExamPaperModal exam={mockExam} isOpen={true} onClose={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText("TCP 协议建立连接需要几次握手？")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /匹配题库/ }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        "prepare_uooc_paper_qa",
+        expect.objectContaining({
+          cid: mockExam.cid,
+          questions: expect.arrayContaining([expect.objectContaining({ id: "q1" })]),
+          onProgress: expect.any(Object),
+        }),
+      );
+    });
+    const confirmDoneBtn = await screen.findByRole("button", { name: "确认并返回作答" });
+    await act(async () => {
+      fireEvent.click(confirmDoneBtn);
+    });
+    await waitFor(() => {
+      expect(screen.getByText("题库单题精确命中 (标准答案)")).toBeInTheDocument();
+    });
+  });
+
+  it("prepares bank before AI button and only sends unconfirmed questions", async () => {
+    const prepareResult = {
+      answers: { q1: ["C"] },
+      reviews: [
+        {
+          questionId: "q1",
+          answers: ["C"],
+          probabilities: {},
+          message: "题库单题精确命中 (标准答案)",
+        },
+      ],
+      wrongOptions: {},
+      stats: { taskGroups: 1, questionsLoaded: 3, matched: 1 },
+    };
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_uooc_exam_paper") return Promise.resolve(mockPaper);
+      if (cmd === "prepare_uooc_paper_qa") return Promise.resolve(prepareResult);
+      if (cmd === "solve_uooc_paper_ai") {
+        return Promise.resolve([{ q2: ["A", "B"] }, []]);
+      }
+      return Promise.resolve();
+    });
+
+    render(<ExamPaperModal exam={mockExam} isOpen={true} onClose={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText("TCP 协议建立连接需要几次握手？")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /AI 智能答题/ }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        "prepare_uooc_paper_qa",
+        expect.objectContaining({ cid: mockExam.cid, onProgress: expect.any(Object) }),
+      );
+      const calls = vi
+        .mocked(invoke)
+        .mock.calls.filter((c: unknown[]) => c[0] === "solve_uooc_paper_ai");
+      expect(calls.length).toBe(1);
+      const sentQuestions = (calls[0][1] as { questions: { id: string }[] }).questions;
+      expect(sentQuestions.map((q) => q.id)).toEqual(["q2", "q3"]);
+      expect(sentQuestions.map((q) => q.id)).not.toContain("q1");
     });
   });
 

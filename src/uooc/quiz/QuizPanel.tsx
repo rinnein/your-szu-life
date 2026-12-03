@@ -242,6 +242,7 @@ export function QuizPanel({
   isExam = false,
   limitTime,
   onMatchQa,
+  onPrepareQa,
   onSolveAi,
   onSubmit,
   onSaveDraft,
@@ -277,6 +278,7 @@ export function QuizPanel({
     step: number;
     completed: boolean;
     summary?: string;
+    progress?: QaPrepareProgress;
   } | null>(null);
 
   const [liveSessions, setLiveSessions] = useState<AiSessionEntry[]>(quiz.aiSessions ?? []);
@@ -605,14 +607,51 @@ export function QuizPanel({
     if (action === "generate") {
       setLiveSessions([]);
     }
-    setActionModal({ type: action, title, step: 2, completed: false });
+    setActionModal({ type: action, title, step: 2, completed: false, progress: undefined });
+    const setProgress = (p: QaPrepareProgress) =>
+      setActionModal((prev) => (prev ? { ...prev, progress: p } : null));
     await run(async () => {
-      if (action === "matchQa" && onMatchQa) {
+      type BankResult = {
+        answers: QuizAnswers;
+        reviews: QuizReview[];
+        wrongOptions: QuizAnswers;
+        matched?: number;
+      };
+      let bankResult: BankResult | undefined;
+      const usesPrepare = Boolean(onPrepareQa && (action === "matchQa" || action === "generate"));
+
+      // 预匹配：有 onPrepareQa 时优先落库 + 本地匹配；返回对象表示匹配已完成，
+      // 返回 void 表示只落库（课程测验仍走后端 control）。
+      if (onPrepareQa && (action === "matchQa" || action === "generate")) {
+        const prepared = await onPrepareQa(quiz.questions, setProgress, { bankOnly: true });
+        if (prepared && "answers" in prepared) {
+          bankResult = {
+            answers: prepared.answers,
+            reviews: prepared.reviews,
+            wrongOptions: prepared.wrongOptions,
+            matched: prepared.stats.matched,
+          };
+        }
+      } else if (action === "matchQa" && onMatchQa) {
         const result = await onMatchQa(quiz.questions);
-        const nextAnswers = { ...answers, ...result.answers };
+        bankResult = { answers: result.answers, reviews: result.reviews, wrongOptions: {} };
+      }
+
+      if (bankResult) {
+        const wrongReviews: QuizReview[] = Object.entries(bankResult.wrongOptions).map(
+          ([questionId, ans]) => ({
+            questionId,
+            answers: ans,
+            probabilities: {},
+            message: "本地题库标记排除选项",
+          }),
+        );
+        const nextAnswers = { ...answers, ...bankResult.answers };
         for (const q of quiz.questions) {
-          const matchedRev = result.reviews.find((r) => r.questionId === q.id);
-          if (matchedRev && matchedRev.answers.length > 0) {
+          const matchedRev = bankResult.reviews.find(
+            (r) => r.questionId === q.id && r.answers.length > 0 && !r.message.includes("排除"),
+          );
+          if (matchedRev) {
             nextAnswers[q.id] = matchedRev.answers.map((ans) =>
               findMatchingOptionId(q.options, ans),
             );
@@ -622,32 +661,52 @@ export function QuizPanel({
         saveQuizCache(cacheKey, nextAnswers);
         isDirtyRef.current = true;
 
+        const incomingReviews = [...bankResult.reviews, ...wrongReviews];
         const mergedReviews = [
-          ...reviews.filter((r) => !result.reviews.some((nr) => nr.questionId === r.questionId)),
-          ...result.reviews,
+          ...reviews.filter((r) => !incomingReviews.some((nr) => nr.questionId === r.questionId)),
+          ...incomingReviews,
         ];
         setReviews(mergedReviews);
-        setActionModal((prev) =>
-          prev
-            ? {
-                ...prev,
-                step: 3,
-                completed: true,
-                summary: `题库匹配完成，已命中 ${Object.keys(result.answers).length} 题答案`,
-              }
-            : null,
-        );
-        return;
+
+        if (action === "matchQa") {
+          setActionModal((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  step: 3,
+                  completed: true,
+                  summary: `题库匹配完成，本地题库命中 ${bankResult?.matched ?? Object.keys(bankResult?.answers ?? {}).length} 题答案`,
+                }
+              : null,
+          );
+          return;
+        }
       }
 
-      if (action === "generate" && onSolveAi) {
+      if (action === "generate" && onSolveAi && !(usesPrepare && !bankResult)) {
+        const effectiveReviews = bankResult
+          ? [
+              ...reviews.filter(
+                (r) =>
+                  !bankResult?.reviews.some((nr) => nr.questionId === r.questionId) &&
+                  !Object.keys(bankResult?.wrongOptions ?? {}).includes(r.questionId),
+              ),
+              ...bankResult.reviews,
+              ...Object.entries(bankResult.wrongOptions).map(([questionId, ans]) => ({
+                questionId,
+                answers: ans,
+                probabilities: {},
+                message: "本地题库标记排除选项",
+              })),
+            ]
+          : reviews;
         const confirmedQids = new Set(
-          reviews
+          effectiveReviews
             .filter((r) => r.answers.length > 0 && !r.message.includes("排除"))
             .map((r) => r.questionId),
         );
         const wrongOptions: QuizAnswers = {};
-        for (const review of reviews) {
+        for (const review of effectiveReviews) {
           if (review.answers.length > 0 && review.message.includes("排除")) {
             wrongOptions[review.questionId] = review.answers;
           }
@@ -684,7 +743,7 @@ export function QuizPanel({
           },
           wrongOptions,
         );
-        const nextAnswers = { ...answers };
+        const nextAnswers = { ...(bankResult ? { ...answers, ...bankResult.answers } : answers) };
         for (const [qid, ans] of Object.entries(result.answers)) {
           if (!confirmedQids.has(qid)) {
             const q = quiz.questions.find((item) => item.id === qid);
@@ -700,7 +759,7 @@ export function QuizPanel({
         isDirtyRef.current = true;
 
         const mergedReviews = [
-          ...reviews.filter((r) => confirmedQids.has(r.questionId)),
+          ...effectiveReviews.filter((r) => confirmedQids.has(r.questionId)),
           ...result.reviews.filter((r) => !confirmedQids.has(r.questionId)),
         ];
         setReviews(mergedReviews);
@@ -1507,7 +1566,28 @@ export function QuizPanel({
                     (isModalFinished ? "流程已处理完成" : "正在处理测验任务...")}
                 </p>
                 {!isModalFinished && (
-                  <Progress variant="linear" indeterminate aria-label="处理中" />
+                  <>
+                    <Progress
+                      variant="linear"
+                      value={
+                        actionModal?.progress && actionModal.progress.total > 0
+                          ? Math.round(
+                              (actionModal.progress.current / actionModal.progress.total) * 100,
+                            )
+                          : 0
+                      }
+                      max={100}
+                      aria-label="题库匹配进度"
+                    />
+                    <p className="text-xs text-muted">
+                      {actionModal?.progress?.stage === "tasks" &&
+                        `正在读取课程题组（${actionModal.progress.current}/${actionModal.progress.total}）`}
+                      {actionModal?.progress?.stage === "questions" &&
+                        `正在保存课程题目（${actionModal.progress.current}/${actionModal.progress.total}）`}
+                      {actionModal?.progress?.stage === "matching" &&
+                        `正在本地匹配（${actionModal.progress.current}/${actionModal.progress.total}）`}
+                    </p>
+                  </>
                 )}
               </div>
 
