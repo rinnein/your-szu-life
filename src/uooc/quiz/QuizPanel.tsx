@@ -812,7 +812,12 @@ export function QuizPanel({
         }
       } else {
         if (usesPrepare && !bankResult) {
-          setProgress({ stage: "ai", current: 0, total: 0, message: "正在调用 AI 答题…" });
+          setProgress({
+            stage: "ai",
+            current: 0,
+            total: 0,
+            message: action === "generate" ? "正在调用 AI 答题…" : "正在从本地题库匹配…",
+          });
         }
         nextSnapshot = await control(action);
       }
