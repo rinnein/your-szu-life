@@ -382,6 +382,7 @@ fn main() {
             "generate_uooc_subjective",
             "open_uooc_task_portal",
             "match_uooc_paper_qa",
+            "prepare_uooc_paper_qa",
             "solve_uooc_paper_ai",
             "fetch_uooc_completed_quiz",
             "get_uooc_local_bank_questions",

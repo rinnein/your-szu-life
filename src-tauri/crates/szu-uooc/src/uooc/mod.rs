@@ -615,6 +615,53 @@ impl Service {
         let _ = self.bank_channel.lock().unwrap().take();
         res
     }
+    /// 拉取指定课程的题组落库，并对给定题目做本地预匹配（带进度推送）。
+    pub async fn prepare_qa(
+        &self,
+        cid: String,
+        questions: Vec<quiz::model::Question>,
+        on_progress: tauri::ipc::Channel<model::QaPrepareProgress>,
+    ) -> Result<model::QaPrepareResult, String> {
+        let url = self.snapshot().settings.qa_server_url.clone();
+        let key = self.qa_api_key_for_server(Some(&url)).await;
+        let qa_db = self.get_qa_db().await?;
+        let result = quiz::prematch::prepare_course_bank(
+            qa_db,
+            &url,
+            key.as_deref(),
+            &cid,
+            &questions,
+            Some(&|prog| {
+                let _ = on_progress.send(prog);
+            }),
+        )
+        .await?;
+        szu_core::settings_sync_signal::mark_dirty(szu_core::settings_sync_items::UOOC_QA_BANK);
+        Ok(result)
+    }
+
+    /// MCP/headless 用：无进度通道的预匹配。
+    pub async fn prepare_qa_silent(
+        &self,
+        cid: String,
+        questions: Vec<quiz::model::Question>,
+    ) -> Result<model::QaPrepareResult, String> {
+        let url = self.snapshot().settings.qa_server_url.clone();
+        let key = self.qa_api_key_for_server(Some(&url)).await;
+        let qa_db = self.get_qa_db().await?;
+        let result = quiz::prematch::prepare_course_bank(
+            qa_db,
+            &url,
+            key.as_deref(),
+            &cid,
+            &questions,
+            None,
+        )
+        .await?;
+        szu_core::settings_sync_signal::mark_dirty(szu_core::settings_sync_items::UOOC_QA_BANK);
+        Ok(result)
+    }
+
     pub async fn full_qa_sync(self: &Arc<Self>) {
         let (_account_id, cids, qa_server_url) = {
             let r = self.runtime.lock().unwrap();

@@ -391,6 +391,7 @@ pub(crate) fn run() {
             uooc::commands::generate_uooc_subjective,
             uooc::commands::open_uooc_task_portal,
             uooc::commands::match_uooc_paper_qa,
+            uooc::commands::prepare_uooc_paper_qa,
             uooc::commands::solve_uooc_paper_ai,
             uooc::commands::fetch_uooc_completed_quiz,
             uooc::commands::get_uooc_local_bank_questions,

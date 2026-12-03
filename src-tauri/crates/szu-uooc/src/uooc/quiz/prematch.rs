@@ -1,12 +1,165 @@
 use crate::uooc::quiz::db::QaDatabase;
 use crate::uooc::quiz::model::{Answers, Question, Review};
-use crate::uooc::quiz::qa::{build_embedding_text, is_option_match, search_questions_local_only, QaUploadOption};
+use crate::uooc::quiz::qa::{
+    build_embedding_text, compute_local_embedding, http_client, is_option_match,
+    query_task_answers, resolve_api_base, search_questions_local_only, QaUploadOption,
+    EMBEDDING_DIMENSIONS,
+};
+use crate::uooc::quiz::richtext::BankImage;
+
+/// 拉取指定课程的题组并落库到本地题库，再对给定题目做纯本地预匹配。
+///
+/// 仅访问 `GET /api/courses/{cid}` 的 `taskGroups`，不会枚举
+/// `/api/automation/tasks`，因此不会拉取其他课程的题目。
+/// `on_progress` 依次报告 tasks（题组列表）、questions（落库）与 matching 阶段。
+pub async fn prepare_course_bank(
+    qa_db: &QaDatabase,
+    server_url: &str,
+    api_key: Option<&str>,
+    cid: &str,
+    questions: &[Question],
+    on_progress: Option<&(dyn Fn(crate::uooc::model::QaPrepareProgress) + Send + Sync)>,
+) -> Result<crate::uooc::model::QaPrepareResult, String> {
+    let emit = |stage: &str, current: usize, total: usize, message: String| {
+        if let Some(cb) = on_progress {
+            cb(crate::uooc::model::QaPrepareProgress {
+                stage: stage.to_string(),
+                current,
+                total,
+                message,
+            });
+        }
+    };
+    let base = resolve_api_base(server_url);
+    let client = http_client()?;
+
+    // 1. 列题组（课程不存在时 taskGroups 为空，按空处理）
+    let url = format!("{base}/courses/{cid}");
+    let mut req = client.get(&url);
+    if let Some(key) = api_key {
+        req = req.header("x-api-key", key);
+    }
+    let mut tids = Vec::new();
+    if let Ok(resp) = req.send().await {
+        if let Ok(data) = resp.json::<serde_json::Value>().await {
+            if let Some(groups) = data["taskGroups"].as_array() {
+                for g in groups {
+                    if let Some(tid) = g["tid"].as_str() {
+                        tids.push(tid.to_string());
+                    }
+                }
+            }
+        }
+    }
+    emit(
+        "tasks",
+        tids.len(),
+        tids.len(),
+        format!("课程题组 {} 个", tids.len()),
+    );
+    for (i, _) in tids.iter().enumerate() {
+        emit(
+            "tasks",
+            i + 1,
+            tids.len(),
+            format!("读取题组 {}/{}", i + 1, tids.len()),
+        );
+    }
+
+    // 2. 逐题组拉题落库（单题组失败跳过）
+    let mut loaded = 0usize;
+    for (idx, tid) in tids.iter().enumerate() {
+        emit(
+            "questions",
+            idx,
+            tids.len(),
+            format!("保存题组 {}/{}", idx + 1, tids.len()),
+        );
+        if let Ok(qs) = query_task_answers(server_url, api_key, tid, Some(cid)).await {
+            for q in qs {
+                let Some(qid) = q.question_id else { continue };
+                let stem = q.stem.clone().unwrap_or_default();
+                let opts: Option<Vec<QaUploadOption>> = q.options.as_ref().map(|opts| {
+                    opts.iter()
+                        .map(|o| QaUploadOption {
+                            id: o.id.clone(),
+                            text: o.text.clone(),
+                        })
+                        .collect()
+                });
+                let embedding = match q.stem_embedding {
+                    Some(ref v) if v.len() == EMBEDDING_DIMENSIONS => v.clone(),
+                    _ => compute_local_embedding(&build_embedding_text(
+                        Some(&stem),
+                        opts.as_deref(),
+                    )),
+                };
+                let answers: Vec<String> = q
+                    .answers
+                    .iter()
+                    .filter(|a| a.is_correct)
+                    .flat_map(|a| a.values.clone())
+                    .collect();
+                let images: Vec<BankImage> = q
+                    .images
+                    .iter()
+                    .map(|image| BankImage {
+                        pic_id: image.pic_id.clone(),
+                        url: image.url.clone(),
+                    })
+                    .collect();
+                if qa_db
+                    .upsert_server_question(
+                        Some(cid),
+                        tid,
+                        &qid,
+                        q.question_type.as_deref().unwrap_or("single"),
+                        &stem,
+                        opts.as_deref(),
+                        &images,
+                        &answers,
+                        &embedding,
+                    )
+                    .await
+                    .is_ok()
+                {
+                    loaded += 1;
+                }
+            }
+        }
+        emit(
+            "questions",
+            idx + 1,
+            tids.len(),
+            format!("保存题组 {}/{}", idx + 1, tids.len()),
+        );
+    }
+
+    // 3. 纯本地匹配
+    let (answers, reviews, wrong_options) = match_against_local_bank(
+        qa_db,
+        questions,
+        Some(&|cur, total| emit("matching", cur, total, format!("本地匹配 {cur}/{total}"))),
+    )
+    .await;
+    let stats = crate::uooc::model::QaPrepareStats {
+        task_groups: tids.len(),
+        questions_loaded: loaded,
+        matched: answers.len(),
+    };
+    Ok(crate::uooc::model::QaPrepareResult {
+        answers,
+        reviews,
+        wrong_options,
+        stats,
+    })
+}
 
 /// 仅用本地题库匹配：精确 ID 命中 + 本地向量相似；返回 (答案, 理由, 错误选项)
 pub async fn match_against_local_bank(
     qa_db: &QaDatabase,
     questions: &[Question],
-    on_progress: Option<&dyn Fn(usize, usize)>,
+    on_progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
 ) -> (Answers, Vec<Review>, Answers) {
     let local_bank = qa_db.load_all_bank_questions().await.unwrap_or_default();
     let mut answers = Answers::new();

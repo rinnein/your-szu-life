@@ -1915,6 +1915,72 @@ async fn download_qa_vectors_never_pulls_other_courses() {
 }
 
 #[tokio::test]
+async fn prepare_course_bank_pulls_only_requested_cid_and_reports_stages() {
+    use std::sync::Mutex;
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let observed = seen.clone();
+    let server = Server::new(move |request| {
+        observed.lock().unwrap().push(request.path.clone());
+        if request.path == "/api/courses/42" {
+            return json!({"course": {"cid": "42"}, "taskGroups": [{"tid": "100"}]});
+        }
+        if request.path.starts_with("/api/courses/42/tasks/") {
+            return json!({"questions": [{
+                "questionId": "q1", "type": "single", "stem": "题目一",
+                "options": [{"id":"a","text":"A"}],
+                "answers": [{"values": ["A"], "isCorrect": true}]
+            }]});
+        }
+        json!({"ok": true})
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let qa_db = super::quiz::db::QaDatabase::open(&dir.path().join("qa.db"))
+        .await
+        .unwrap();
+    let progresses = Arc::new(Mutex::new(Vec::new()));
+    let p = progresses.clone();
+    let result = super::quiz::prematch::prepare_course_bank(
+        &qa_db,
+        &server.base,
+        Some("key"),
+        "42",
+        &[super::quiz::model::Question {
+            id: "q1".into(),
+            text: "题目一".into(),
+            kind: super::quiz::model::Kind::Single,
+            options: vec![super::quiz::model::OptionItem {
+                id: "a".into(),
+                text: "A".into(),
+            }],
+            blanks: 0,
+            images: vec![],
+        }],
+        Some(&move |prog: super::model::QaPrepareProgress| {
+            p.lock().unwrap().push(prog.stage.clone());
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.stats.task_groups, 1);
+    assert_eq!(result.stats.questions_loaded, 1);
+    assert_eq!(
+        result.answers.get("q1").map(|v| v.as_slice()),
+        Some(&["a".to_string()][..])
+    );
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().any(|path| path == "/api/courses/42"));
+    assert!(seen.iter().any(|path| path == "/api/courses/42/tasks/100"));
+    assert!(!seen.iter().any(|path| path.contains("/api/courses/99")));
+    let stages = progresses.lock().unwrap();
+    // 1 次初始 tasks + 1 次逐题组 tasks + 2 次 questions(进入/完成) + 1 次 matching
+    assert_eq!(
+        stages.as_slice(),
+        ["tasks", "tasks", "questions", "questions", "matching"]
+    );
+}
+
+#[tokio::test]
 async fn build_local_bank_only_builds_ended_course_when_server_needs_it() {
     use std::sync::Mutex;
 

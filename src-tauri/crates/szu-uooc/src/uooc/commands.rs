@@ -652,6 +652,19 @@ pub async fn match_uooc_paper_qa(
 }
 
 #[tauri::command]
+pub async fn prepare_uooc_paper_qa(
+    app: tauri::AppHandle,
+    cid: String,
+    questions: Option<Vec<super::quiz::model::Question>>,
+    on_progress: tauri::ipc::Channel<super::model::QaPrepareProgress>,
+) -> Result<super::model::QaPrepareResult, String> {
+    let service = service(&app)?;
+    service
+        .prepare_qa(cid, questions.unwrap_or_default(), on_progress)
+        .await
+}
+
+#[tauri::command]
 pub async fn solve_uooc_paper_ai(
     app: tauri::AppHandle,
     questions: Vec<super::quiz::model::Question>,
