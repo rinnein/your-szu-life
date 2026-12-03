@@ -10,6 +10,8 @@ import type {
   ExamPaper,
   ExamTask,
   HomeworkTask,
+  QaPrepareProgress,
+  QaPrepareResult,
   QuizAnswers,
   QuizQuestion,
   QuizState,
@@ -101,6 +103,18 @@ export function ExamPaperModal({
     };
   }, [paper, exam]);
 
+  const prepareQa = async (
+    questions: QuizQuestion[],
+    onProgress: (p: QaPrepareProgress) => void,
+  ): Promise<QaPrepareResult> => {
+    const channel = createTaskChannel<QaPrepareProgress>(onProgress);
+    return invoke<QaPrepareResult>("prepare_uooc_paper_qa", {
+      cid: exam?.cid,
+      questions,
+      onProgress: channel,
+    });
+  };
+
   if (!isOpen || typeof document === "undefined") return null;
 
   return createPortal(
@@ -152,6 +166,7 @@ export function ExamPaperModal({
               });
               return { answers: res[0], reviews: res[1] };
             }}
+            onPrepareQa={prepareQa}
             onSolveAi={async (
               questions: QuizQuestion[],
               onSessionEntry?: (entry: AiSessionEntry) => void,

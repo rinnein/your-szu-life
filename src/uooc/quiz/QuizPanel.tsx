@@ -19,6 +19,8 @@ import { useHtmlTagVisibility } from "./DimmedHtmlText";
 import { RichText, countRichImages, plainTextFromRich } from "./RichText";
 import type {
   AiSessionEntry,
+  QaPrepareProgress,
+  QaPrepareResult,
   QuizAnswers,
   QuizQuestion,
   QuizState,
@@ -211,6 +213,11 @@ export interface QuizPanelProps {
   onMatchQa?: (
     questions: QuizQuestion[],
   ) => Promise<{ answers: QuizAnswers; reviews: QuizReview[] }>;
+  onPrepareQa?: (
+    questions: QuizQuestion[],
+    onProgress: (p: QaPrepareProgress) => void,
+    options?: { bankOnly?: boolean },
+  ) => Promise<QaPrepareResult | void>;
   onSolveAi?: (
     questions: QuizQuestion[],
     onSessionEntry?: (entry: AiSessionEntry) => void,

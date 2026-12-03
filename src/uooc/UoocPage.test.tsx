@@ -21,6 +21,7 @@ import {
   type UoocVideo,
 } from "./state/types";
 import { mockElementRects } from "../test-layout";
+import type { QuizPanelProps } from "./quiz/QuizPanel";
 
 vi.setConfig({ testTimeout: 15000 });
 vi.mock("@tauri-apps/api/core", () => ({
@@ -30,6 +31,21 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+
+type PrepareQa = NonNullable<QuizPanelProps["onPrepareQa"]>;
+const { prepareQaState } = vi.hoisted(() => ({
+  prepareQaState: { current: undefined as PrepareQa | undefined },
+}));
+vi.mock("./quiz/QuizPanel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./quiz/QuizPanel")>();
+  return {
+    ...actual,
+    QuizPanel: (props: QuizPanelProps) => {
+      prepareQaState.current = props.onPrepareQa;
+      return <actual.QuizPanel {...props} />;
+    },
+  };
+});
 // jsdom does not implement the Web Animations API used by M3 tab indicators.
 Element.prototype.getAnimations = () => [];
 let snapshot: UoocSnapshot;
@@ -47,6 +63,7 @@ function mount(path = "/study/uooc") {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  prepareQaState.current = undefined;
   mockElementRects({ "adaptive-tabs": 1200 });
   resetUoocPageCaches();
   onState = undefined;
@@ -734,6 +751,99 @@ it("orders video tasks and quiz tasks sequentially and opens quiz modal on click
   expect(modal).toBeInTheDocument();
   expect(within(modal).getByRole("button", { name: "自主答题" })).toBeInTheDocument();
   expect(within(modal).getByRole("button", { name: "AI 答题" })).toBeInTheDocument();
+});
+
+it("prepares course quiz bank with questions: undefined when matching from modal", async () => {
+  snapshot.tasks = [
+    {
+      course: snapshot.courses[0],
+      accountId: "7",
+      desiredRunning: true,
+      generation: 1,
+      status: "running",
+      message: "",
+      videos: [
+        {
+          resourceId: "v1",
+          title: "视频一",
+          status: "completed",
+          position: 60,
+          duration: 60,
+          message: "",
+        },
+        {
+          resourceId: "v2",
+          title: "视频二",
+          status: "queued",
+          position: 0,
+          duration: 120,
+          message: "",
+        },
+      ],
+    },
+  ];
+  snapshot.quizzes = {
+    "7:1588976494": {
+      accountId: "7",
+      cid: "1588976494",
+      taskId: "task-quiz-1",
+      resourceId: "res-quiz-1",
+      title: "第一章测验",
+      mode: "supervised",
+      stage: "awaitingChoice",
+      revision: 1,
+      questions: [
+        {
+          id: "q1",
+          text: "1+1等于几？",
+          kind: "single",
+          options: [
+            { id: "opt1", text: "2" },
+            { id: "opt2", text: "3" },
+          ],
+          blanks: 0,
+          images: [],
+        },
+      ],
+      answers: {},
+      reviews: [],
+      message: "请选择自主答题或 AI 答题",
+      gated: true,
+      videoComplete: false,
+      passed: [],
+    },
+  };
+  snapshot.progress = {
+    "1588976494": {
+      data: {
+        ...progress(),
+        test: { percent: 0, count: 0, total: 10, weight: 20, score: 0 },
+      },
+      updatedAtMs: 123,
+      refreshing: false,
+      error: null,
+    },
+  };
+  mount("/study/uooc?tab=courses");
+  await expandCourseActions("人工智能");
+  const quizRow = await screen.findByRole("button", {
+    name: "测验：第一章测验，点击打开测验",
+  });
+  fireEvent.click(quizRow);
+  await screen.findByRole("dialog", { name: "第一章测验" });
+
+  await waitFor(() => expect(prepareQaState.current).toBeDefined());
+  const onProgress = vi.fn();
+  await prepareQaState.current!([], onProgress);
+
+  expect(invoke).toHaveBeenCalledWith(
+    "prepare_uooc_paper_qa",
+    expect.objectContaining({
+      cid: "1588976494",
+      questions: undefined,
+      onProgress: expect.any(Object),
+    }),
+  );
 });
 
 it("renders quiz items in task list as clickable quiz cards and not video progress bars", async () => {

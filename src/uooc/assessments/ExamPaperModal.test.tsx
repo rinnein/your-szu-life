@@ -5,6 +5,7 @@ import { render, screen, fireEvent, waitFor, act, cleanup } from "@testing-libra
 import { invoke } from "@tauri-apps/api/core";
 import { ExamPaperModal } from "./ExamPaperModal";
 import type { ExamPaper, ExamTask } from "../state/types";
+import type { QuizPanelProps } from "../quiz/QuizPanel";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -13,6 +14,30 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
+
+type PrepareQa = NonNullable<QuizPanelProps["onPrepareQa"]>;
+const { prepareQaState } = vi.hoisted(() => ({
+  prepareQaState: { current: undefined as PrepareQa | undefined },
+}));
+vi.mock("../quiz/QuizPanel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../quiz/QuizPanel")>();
+  return {
+    ...actual,
+    QuizPanel: (props: QuizPanelProps) => {
+      prepareQaState.current = props.onPrepareQa;
+      return <actual.QuizPanel {...props} />;
+    },
+  };
+});
+async function prepareCallback(): Promise<PrepareQa> {
+  for (let i = 0; i < 50 && !prepareQaState.current; i++) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+  if (!prepareQaState.current) throw new Error("onPrepareQa was not passed to QuizPanel");
+  return prepareQaState.current;
+}
 
 afterEach(() => {
   cleanup();
@@ -81,6 +106,7 @@ const mockPaper: ExamPaper = {
 describe("ExamPaperModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prepareQaState.current = undefined;
     localStorage.clear();
     Element.prototype.getAnimations = () => [];
     vi.mocked(invoke).mockImplementation((cmd: string) => {
@@ -226,6 +252,35 @@ describe("ExamPaperModal", () => {
       expect(screen.getAllByText("题库单题精确命中 (标准答案)").length).toBeGreaterThan(0);
       expect(screen.getAllByText(/AI 理由: 建立可靠通信连接/).length).toBeGreaterThan(0);
     });
+  });
+
+  it("passes an onPrepareQa callback wired to prepare_uooc_paper_qa with cid and questions", async () => {
+    const result = {
+      answers: { q1: ["C"] },
+      reviews: [],
+      wrongOptions: {},
+      stats: { taskGroups: 1, questionsLoaded: 3, matched: 0 },
+    };
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_uooc_exam_paper") return Promise.resolve(mockPaper);
+      if (cmd === "prepare_uooc_paper_qa") return Promise.resolve(result);
+      return Promise.resolve();
+    });
+
+    render(<ExamPaperModal exam={mockExam} isOpen={true} onClose={vi.fn()} />);
+
+    const onPrepareQa = await prepareCallback();
+    const onProgress = vi.fn();
+    await expect(onPrepareQa(mockPaper.questions, onProgress)).resolves.toEqual(result);
+
+    expect(invoke).toHaveBeenCalledWith(
+      "prepare_uooc_paper_qa",
+      expect.objectContaining({
+        cid: mockExam.cid,
+        questions: expect.arrayContaining([expect.objectContaining({ id: "q1" })]),
+        onProgress: expect.any(Object),
+      }),
+    );
   });
 
   it("handles subjective question AI answer generation", async () => {

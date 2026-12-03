@@ -25,6 +25,9 @@ import { taskActive } from "./state/status";
 import {
   isUoocSnapshot,
   newerSnapshot,
+  type QaPrepareProgress,
+  type QaPrepareResult,
+  type QuizQuestion,
   type UoocAiConfig,
   type QuizMode,
   type QuizState,
@@ -327,6 +330,18 @@ export default function UoocPage() {
         ) ?? dialog.quiz)
       : null;
 
+  const prepareCourseQa = async (
+    _questions: QuizQuestion[],
+    onProgress: (p: QaPrepareProgress) => void,
+  ): Promise<void> => {
+    const channel = createTaskChannel<QaPrepareProgress>(onProgress);
+    await invoke<QaPrepareResult>("prepare_uooc_paper_qa", {
+      cid: activeModalQuiz?.cid,
+      questions: undefined,
+      onProgress: channel,
+    });
+  };
+
   const tabItems = useMemo(
     () => [
       { value: "courses", label: "课程" },
@@ -534,6 +549,7 @@ export default function UoocPage() {
                 weight={snapshot?.progress?.[activeModalQuiz.cid]?.data?.test.weight}
                 dryRun={snapshot?.settings.dryRun ?? false}
                 onSnapshot={apply}
+                onPrepareQa={prepareCourseQa}
                 onClose={closeDialog}
               />
             </div>

@@ -182,6 +182,36 @@ export type QuizQuestion = {
   images: string[];
 };
 export type QuizAnswers = Record<string, string[]>;
+
+/** 题库预匹配进度阶段：读取题组、保存题目、本地匹配。 */
+export type QaPrepareStage = "tasks" | "questions" | "matching";
+/** prepare_uooc_paper_qa 通过 Channel 推送的进度事件。 */
+export interface QaPrepareProgress {
+  stage: QaPrepareStage;
+  current: number;
+  total: number;
+  message: string;
+}
+/** 题库预匹配统计信息。 */
+export interface QaPrepareStats {
+  taskGroups: number;
+  questionsLoaded: number;
+  matched: number;
+}
+/** 题库预匹配结果中的单题评审信息（与 QuizState.reviews 同形，避免循环依赖）。 */
+export type QaReview = {
+  questionId: string;
+  answers: string[];
+  probabilities: Record<string, number>;
+  message: string;
+};
+/** prepare_uooc_paper_qa 的返回结果。 */
+export interface QaPrepareResult {
+  answers: QuizAnswers;
+  reviews: QaReview[];
+  wrongOptions: QuizAnswers;
+  stats: QaPrepareStats;
+}
 export type AiSessionEntry = {
   batchIndex: number;
   questionIds: string[];
