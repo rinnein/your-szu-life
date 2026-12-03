@@ -32,6 +32,14 @@ pub(crate) struct SolveQuestionParams {
     pub questions: Vec<Question>,
 }
 
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub(crate) struct PrepareQaParams {
+    /// 目标课程 ID
+    pub cid: String,
+    /// 需要匹配的试卷题目列表（可选；留空只做题库落库）
+    pub questions: Option<Vec<Question>>,
+}
+
 #[tool_router(router = uooc_tools, vis = "pub(crate)")]
 impl UnifiedSzuMcpService {
     #[tool(
@@ -128,6 +136,22 @@ impl UnifiedSzuMcpService {
         .await?;
 
         serde_json::to_string_pretty(&results).map_err(|e| format!("序列化失败: {e}"))
+    }
+
+    #[tool(
+        name = "uooc_prepare_qa",
+        description = "按课程 ID 从题库分享服务拉取该课程全部题组并保存到本地题库，再只用本地题库匹配题目答案；返回命中答案、匹配理由、错误选项与统计信息"
+    )]
+    pub async fn uooc_prepare_qa(
+        &self,
+        Parameters(params): Parameters<PrepareQaParams>,
+    ) -> Result<String, String> {
+        let service = service(&self.app)?;
+        // MCP 无 UI，走 silent 路径（不构造 tauri Channel）。
+        let result = service
+            .prepare_qa_silent(params.cid, params.questions.unwrap_or_default())
+            .await?;
+        serde_json::to_string_pretty(&result).map_err(|e| format!("序列化失败: {e}"))
     }
 
     #[tool(

@@ -43,6 +43,11 @@
 - 签到：`uooc_checkin`（先确认）
 - 作业/考试列表：`uooc_list_quizzes_and_exams`
 - 题库检索：`uooc_search_qa_bank`
+- 题组落库 + 预匹配：`uooc_prepare_qa`（先确认；会向题库分享服务拉取并写入本地题库）
+  - 调用示例：`szu-life mcp-call uooc_prepare_qa '{"cid":"<课程ID>","questions":[]}'`
+  - 参数：`cid`（必填，目标课程 ID）、`questions`（可选，待匹配题目列表；留空只落库不匹配）
+  - 返回字段：`answers`（题号→答案数组）、`reviews`（匹配理由与概率说明）、`wrongOptions`（题库明确排除的错误选项）、`stats`（`taskGroups` 题组数 / `questionsLoaded` 落库题数 / `matched` 命中数）
+  - 该工具是写操作（落库）而非只读快照，没有对应的 `your-szu-life://data/...` 资源；读取题库请用 `uooc_search_qa_bank`
 - AI 解题：`uooc_solve_question_with_ai`（先确认；涉及提交时再确认一次）
 
 UOOC 未登录时，`ensure --need uooc` 会打开 `/study/uooc`，让用户点「登录 UOOC」完成官方登录。

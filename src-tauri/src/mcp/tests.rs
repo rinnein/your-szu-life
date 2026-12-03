@@ -86,6 +86,7 @@ fn test_all_tools_registered() {
     assert!(tool_names.contains(&"uooc_checkin"));
     assert!(tool_names.contains(&"uooc_list_quizzes_and_exams"));
     assert!(tool_names.contains(&"uooc_search_qa_bank"));
+    assert!(tool_names.contains(&"uooc_prepare_qa"));
     assert!(tool_names.contains(&"uooc_solve_question_with_ai"));
 
     // 6. OJ 模块工具
