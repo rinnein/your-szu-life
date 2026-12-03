@@ -567,3 +567,115 @@ async fn bank_upsert_keeps_confirmed_answers_and_uploaded_flag() {
     assert!(stored.uploaded);
     assert!(!stored.answers.is_empty());
 }
+
+#[tokio::test]
+async fn generate_uses_local_bank_only_and_never_queries_remote_qa() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    service.change(|s| s.settings.qa_server_url = "http://127.0.0.1:1".into());
+
+    // 本地题库中 q1 已有确定答案，generate 应直接确认而不请求远端题库。
+    {
+        let db = service.get_qa_db().await.unwrap();
+        db.upsert_server_question(
+            Some("42"),
+            "99",
+            "q1",
+            "single",
+            "2+2?",
+            Some(&[crate::uooc::quiz::qa::QaUploadOption {
+                id: "a".into(),
+                text: "4".into(),
+            }]),
+            &[],
+            &["a".into()],
+            &vec![0.0f32; crate::uooc::quiz::qa::EMBEDDING_DIMENSIONS],
+        )
+        .await
+        .unwrap();
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let observed = seen.clone();
+    let server = Server::bytes(move |request| {
+        observed.lock().unwrap().push((
+            request.path.clone(),
+            request.method.clone(),
+            request.body.clone(),
+        ));
+        if request.path.ends_with("/chat/completions") {
+            return json_response(completion("b"));
+        }
+        // 远端题库若能访问则返回 q1 的错误答案，用请求路径断言其从未被调用。
+        if request.path.starts_with("/api/courses/") || request.path.starts_with("/api/tasks/") {
+            return json_response(json!({"questions": [{
+                "questionId": "q1",
+                "type": "single",
+                "stem": "2+2?",
+                "options": [{"id": "a", "text": "4"}, {"id": "b", "text": "5"}],
+                "answers": [{"values": ["b"], "isCorrect": true}]
+            }]}));
+        }
+        json_response(json!({}))
+    });
+    set_ai(&service, &server.base, "test-ai-key");
+    service.change(|s| s.settings.qa_server_url = server.base.clone());
+
+    let mut questions = protocol::parse(
+        HTML,
+        &"https://www.uooc.net.cn/exam/99".parse().unwrap(),
+        "99",
+    )
+    .unwrap()
+    .questions;
+    questions.push(Question {
+        id: "q2".into(),
+        text: "3+3?".into(),
+        kind: Kind::Single,
+        options: vec![
+            OptionItem { id: "a".into(), text: "5".into() },
+            OptionItem { id: "b".into(), text: "6".into() },
+        ],
+        blanks: 0,
+        images: vec![],
+    });
+    service.change(|s| {
+        s.quizzes.insert(
+            "7/42".into(),
+            QuizState {
+                account_id: "7".into(),
+                cid: "42".into(),
+                task_id: "99".into(),
+                resource_id: "21".into(),
+                mode: Mode::Approval,
+                questions,
+                ..QuizState::default()
+            },
+        );
+    });
+    service
+        .quiz_action("42".into(), 0, Action::Generate)
+        .await
+        .unwrap();
+    wait_finished(&service).await;
+
+    let q = service.snapshot().quizzes["7/42"].clone();
+    assert_eq!(q.answers.get("q1").map(Vec::as_slice), Some(&["a".to_string()][..]));
+    let paths = seen.lock().unwrap();
+    assert!(
+        paths
+            .iter()
+            .all(|(path, _, _)| !path.starts_with("/api/courses/") && !path.starts_with("/api/tasks/")),
+        "generate 不应请求远端题库: {paths:?}"
+    );
+    let ai_body = paths
+        .iter()
+        .find(|(path, _, _)| path.ends_with("/chat/completions"))
+        .map(|(_, _, body)| body.clone())
+        .expect("AI 应当被调用");
+    assert!(!ai_body.contains("\\\"id\\\": \\\"q1\\\""), "q1 不应发给 AI: {ai_body}");
+    assert!(ai_body.contains("\\\"id\\\": \\\"q2\\\""), "q2 应发给 AI: {ai_body}");
+    drop(paths);
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -515,10 +515,7 @@ async fn generate(
     });
     let mut q = state(service, ctx);
 
-    // 1. AI 判题前，先自动尝试匹配本地题库与远程题库！
-    let qa_url = service.snapshot().settings.qa_server_url.clone();
-    let qa_key = service.qa_api_key().await;
-
+    // 1. AI 判题前，先自动尝试匹配本地题库。
     let mut confirmed_correct_ids = HashSet::new();
     let mut wrong_options_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
@@ -534,53 +531,11 @@ async fn generate(
         }
     }
 
-    // 2. 先检查本地题库确认答案与排除选项
-    let local_bank = if let Ok(qa_db) = service.get_qa_db().await {
-        qa_db.load_all_bank_questions().await.unwrap_or_default()
-    } else {
-        Default::default()
-    };
-    for question in &q.questions {
-        let key = qa::bank_key(&q.task_id, &question.id);
-        if let Some(entry) = local_bank.get(&key) {
-            // 搜集本地题库中确认错误的选项
-            for a in &entry.answers {
-                if !a.is_correct {
-                    for v in &a.values {
-                        let w_str = match v {
-                            serde_json::Value::String(s) => s.clone(),
-                            serde_json::Value::Bool(b) => if *b { "A".into() } else { "B".into() },
-                            serde_json::Value::Number(n) => n.to_string(),
-                            other => other.to_string(),
-                        };
-                        let w_entry = wrong_options_map.entry(question.id.clone()).or_default();
-                        if !w_entry.contains(&w_str) {
-                            w_entry.push(w_str);
-                        }
-                    }
-                }
-            }
-            if !entry.correct_answers.is_empty() {
-                let mapped = qa::map_answers_to_option_ids(&entry.correct_answers, &question.options);
-                let final_ans = if !mapped.is_empty() { mapped } else { entry.correct_answers.clone() };
-                confirmed_correct_ids.insert(question.id.clone());
-                update(service, ctx, |state| {
-                    state.answers.insert(question.id.clone(), final_ans.clone());
-                    state.reviews.push(Review {
-                        question_id: question.id.clone(),
-                        answers: final_ans,
-                        probabilities: Default::default(),
-                        message: "本地题库命中已确认答案".into(),
-                    });
-                });
-            }
-        }
-    }
-
-    // 3. 再比对远程题库返回的结果
-    if let Ok(qa_qs) = qa::query_task_answers(&qa_url, qa_key.as_deref(), &q.task_id, Some(&ctx.cid)).await {
-        let matched = qa::match_answers(&qa_qs, &q.questions);
-        for (qid, wrongs) in matched.wrong_options {
+    // 2. 只用本地题库匹配确认答案与排除选项（不访问远端题库）
+    if let Ok(qa_db) = service.get_qa_db().await {
+        let (bank_answers, bank_reviews, bank_wrong) =
+            crate::uooc::quiz::prematch::match_against_local_bank(qa_db, &q.questions, None).await;
+        for (qid, wrongs) in bank_wrong {
             let entry = wrong_options_map.entry(qid).or_default();
             for w in wrongs {
                 if !entry.contains(&w) {
@@ -588,18 +543,20 @@ async fn generate(
                 }
             }
         }
-        for (qid, ans) in matched.matched_answers {
+        for qid in bank_answers.keys() {
             confirmed_correct_ids.insert(qid.clone());
-            update(service, ctx, |state| {
-                state.answers.insert(qid.clone(), ans.clone());
-            });
         }
         update(service, ctx, |state| {
-            for r in matched.reviews {
-                if let Some(existing) = state.reviews.iter_mut().find(|ex| ex.question_id == r.question_id) {
-                    *existing = r;
-                } else {
-                    state.reviews.push(r);
+            for (qid, ans) in &bank_answers {
+                state.answers.insert(qid.clone(), ans.clone());
+            }
+            for review in bank_reviews {
+                if !state
+                    .reviews
+                    .iter()
+                    .any(|r| r.question_id == review.question_id)
+                {
+                    state.reviews.push(review);
                 }
             }
         });
