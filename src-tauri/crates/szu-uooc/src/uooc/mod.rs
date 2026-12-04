@@ -739,6 +739,10 @@ impl Service {
 
     /// 后台确保某题组已进入本地题库；已存在或在途时直接跳过。
     pub fn ensure_task_bank(self: &Arc<Self>, cid: String, tid: String) {
+        // 无 app handle（单元测试/离线工具）时不启动后台任务，避免脱离运行时。
+        if self.app.is_none() {
+            return;
+        }
         let svc = self.clone();
         tauri::async_runtime::spawn(async move {
             if let Err(error) = svc.ensure_task_bank_inner(cid, tid).await {
