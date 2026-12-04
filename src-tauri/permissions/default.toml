@@ -137,6 +137,7 @@ permissions = [
   "allow-generate-uooc-subjective",
   "allow-open-uooc-task-portal",
   "allow-match-uooc-paper-qa",
+  "allow-get-uooc-qa-reviews-for-questions",
   "allow-prepare-uooc-paper-qa",
   "allow-solve-uooc-paper-ai",
   "allow-fetch-uooc-completed-quiz",

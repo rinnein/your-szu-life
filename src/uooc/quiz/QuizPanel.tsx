@@ -17,6 +17,7 @@ import { Banner, Chip, bindField, toast } from "../../ui";
 import { LuBot, LuCircleCheck, LuClock, LuDatabase, LuSparkles } from "react-icons/lu";
 import { useHtmlTagVisibility } from "./DimmedHtmlText";
 import { RichText, countRichImages, plainTextFromRich } from "./RichText";
+import { usePaperSubmissionWatcher } from "../state/use-paper-submission-watcher";
 import type {
   AiSessionEntry,
   QaMatchEvidence,
@@ -435,12 +436,39 @@ export function QuizPanel({
   });
   const [busy, setBusy] = useState(false);
   const [manual, setManual] = useState(false);
+  const [watchEnabled, setWatchEnabled] = useState(false);
   const [reviews, setReviews] = useState<QuizReview[]>(quiz.reviews ?? []);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
+  const isCustomMode = Boolean(onMatchQa || onSolveAi || onSubmit || isExam);
 
   useEffect(() => {
     setReviews(quiz.reviews ?? []);
   }, [quiz.reviews]);
+
+  // 已通过测验：只读查询题库命中/排除说明用于展示差异，绝不写回 answers 或本地缓存。
+  // 试卷/作业模式由 ExamPaperModal 统一查询，这里只覆盖课程测验，避免重复调用。
+  useEffect(() => {
+    if (quiz.stage !== "passed" || isCustomMode || quiz.questions.length === 0) return;
+    let cancelled = false;
+    void invoke<[QuizAnswers, QuizReview[], QuizAnswers]>("get_uooc_qa_reviews_for_questions", {
+      questions: quiz.questions,
+    })
+      .then(([, fetchedReviews]) => {
+        if (cancelled) return;
+        setReviews((prev) => {
+          const existing = new Set(prev.map((r) => `${r.questionId}:${r.message}`));
+          const additions = (fetchedReviews ?? []).filter(
+            (r) => !existing.has(`${r.questionId}:${r.message}`),
+          );
+          return additions.length > 0 ? [...prev, ...additions] : prev;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [quiz.stage, quiz.questions, onMatchQa, onSolveAi, onSubmit, isExam]);
+
   const answerSourcesRef = useRef(answerSources);
   answerSourcesRef.current = answerSources;
   const persistSources = (next: AnswerSourceMap) => {
@@ -712,7 +740,6 @@ export function QuizPanel({
 
   const running =
     active && ["preparing", "generating", "submitting", "verifying"].includes(quiz.stage);
-  const isCustomMode = Boolean(onMatchQa || onSolveAi || onSubmit || isExam);
   const isWeightDisabled = !isCustomMode && !(typeof weight === "number" && weight > 0);
   const disabled = busy || running || isWeightDisabled;
 
@@ -780,8 +807,10 @@ export function QuizPanel({
 
       setAnswers(merged.answers);
       persistSources(merged.sources);
-      saveQuizCache(cacheKey, merged.answers);
-      isDirtyRef.current = true;
+      if (quiz.stage !== "passed") {
+        saveQuizCache(cacheKey, merged.answers);
+        isDirtyRef.current = true;
+      }
       if (nextQuiz.aiSessions && nextQuiz.aiSessions.length > 0) {
         setLiveSessions(nextQuiz.aiSessions);
       }
@@ -1045,9 +1074,7 @@ export function QuizPanel({
                 ? "全部题目已由用户或 AI 完成作答，无需再次调用 AI；如需重做请解锁对应题目"
                 : `全部题目已完成作答（题库确认 ${skippedByQa} 题、用户/AI ${skippedByUserOrAi} 题），无需再次调用 AI`;
           setActionModal((prev) =>
-            prev
-              ? { ...prev, step: 3, completed: true, summary: skipSummary }
-              : null,
+            prev ? { ...prev, step: 3, completed: true, summary: skipSummary } : null,
           );
           return;
         }
@@ -1198,6 +1225,7 @@ export function QuizPanel({
   };
 
   const handleOpenPortal = async () => {
+    setWatchEnabled(true);
     await run(async () => {
       if (onOpenPortal) {
         await onOpenPortal();
@@ -1218,6 +1246,26 @@ export function QuizPanel({
       toast.success("已同步官网试卷数据");
     });
   };
+
+  usePaperSubmissionWatcher({
+    cid: quiz.cid,
+    taskId: quiz.taskId,
+    enabled: watchEnabled,
+    onSubmitted: () => {
+      setWatchEnabled(false);
+      void handleSyncPortal();
+      if (!isCustomMode && quiz.taskId) {
+        void invoke<UoocSnapshot>("fetch_uooc_completed_quiz", {
+          cid: quiz.cid,
+          taskId: quiz.taskId,
+        })
+          .then((next) => {
+            if (next) onSnapshotRef.current?.(next);
+          })
+          .catch(() => {});
+      }
+    },
+  });
 
   const handleUploadDraft = async () => {
     await run(async () => {
@@ -1291,10 +1339,11 @@ export function QuizPanel({
   ) => {
     const optObj = { id: optId, text: optText };
 
-    // 1. 题库匹配的标准答案 (来自题库 review 或已通过状态的官方确认答案)
+    // 1. 题库匹配的标准答案：只认官网 correctAnswers 或题库 review；
+    //    已通过时绝不能把用户作答 quiz.answers 当作标准答案。
     const isPassed = quiz.stage === "passed";
-    const passedAnswers = isPassed ? (quiz.answers[q.id] ?? []) : [];
-    const passedMatch = passedAnswers.some((ans) => isOptionMatch(optObj, ans));
+    const standardValues = quiz.correctAnswers?.[q.id] ?? [];
+    const passedMatch = standardValues.some((ans) => isOptionMatch(optObj, ans));
 
     const bankReview = reviews.find(
       (r) =>
@@ -1318,13 +1367,15 @@ export function QuizPanel({
         r.questionId === q.id && (r.message.includes("排除") || r.message.includes("请勿选择")),
     );
     const cleanOptText = stripHtml(optText);
+    const officialWrong = quiz.wrongAnswers?.[q.id] ?? [];
     const isExcluded =
       !isStandard &&
-      (excludeReview
-        ? excludeReview.answers.some((ans) => isOptionMatch(optObj, ans)) ||
-          excludeReview.message.includes(optId.toUpperCase()) ||
-          (cleanOptText.length >= 2 && excludeReview.message.includes(cleanOptText))
-        : false);
+      (officialWrong.some((ans) => isOptionMatch(optObj, ans)) ||
+        (excludeReview
+          ? excludeReview.answers.some((ans) => isOptionMatch(optObj, ans)) ||
+            excludeReview.message.includes(optId.toUpperCase()) ||
+            (cleanOptText.length >= 2 && excludeReview.message.includes(cleanOptText))
+          : false));
 
     // 3. AI 判定答案 (来自 AI review 推荐选项，非题库标准答案)
     const aiReview = reviews.find(
@@ -1343,7 +1394,7 @@ export function QuizPanel({
     // 4. 用户当前是否在界面上选择/勾选了该项（支持自动选择标准答案与 AI 判定答案）
     const isSelected =
       currentSelected.some((ans) => isOptionMatch(optObj, ans)) ||
-      (currentSelected.length === 0 && (isStandard || isAiJudged));
+      (!isPassed && currentSelected.length === 0 && (isStandard || isAiJudged));
 
     return {
       isStandard,
@@ -1495,8 +1546,7 @@ export function QuizPanel({
             const typeLabel = resolveQuestionTypeLabel(q);
 
             // 针对填空题查找标准答案与AI判定
-            const isPassed = quiz.stage === "passed";
-            const passedAnswers = isPassed ? (quiz.answers[q.id] ?? []) : [];
+            const passedAnswers = quiz.correctAnswers?.[q.id] ?? [];
             const bankReview = reviews.find(
               (r) =>
                 r.questionId === q.id &&
@@ -1564,7 +1614,7 @@ export function QuizPanel({
                           </Chip>
                         );
                       })()}
-                    {questionLocked && (
+                    {questionLocked && quiz.stage !== "passed" && (
                       <Button
                         variant="text"
                         size="xs"
@@ -1806,12 +1856,12 @@ export function QuizPanel({
                             <LuSparkles className="mr-1 text-accent size-3.5" /> AI 解答
                           </Button>
                         )}
-                        {bankReview?.answers[0] && (
+                        {(passedAnswers[0] || bankReview?.answers[0]) && (
                           <Chip size="sm" color="success">
-                            标准答案: {stripHtml(bankReview.answers[0])}
+                            标准答案: {stripHtml(passedAnswers[0] || bankReview!.answers[0])}
                           </Chip>
                         )}
-                        {!bankReview?.answers[0] && aiReview?.answers[0] && (
+                        {!passedAnswers[0] && !bankReview?.answers[0] && aiReview?.answers[0] && (
                           <Chip size="sm" color="accent">
                             AI判定: {stripHtml(aiReview.answers[0])}
                           </Chip>
@@ -2294,7 +2344,7 @@ export function QuizPanel({
               <Button
                 className="button-danger"
                 variant="filled"
-                disabled={disabled}
+                disabled={disabled || quiz.stage === "passed"}
                 onClick={() => {
                   setConfirmSubmitOpen(false);
                   void handleActionWithModal("submit", "试卷提交流程");

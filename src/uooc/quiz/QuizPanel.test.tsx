@@ -25,9 +25,22 @@ import type {
   UoocSnapshot,
 } from "../state/types";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
+const { submissionHandlers } = vi.hoisted(() => ({
+  submissionHandlers: [] as Array<(event: { payload: { cid: string; taskId: string } }) => void>,
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn((event: string, handler: (event: { payload: unknown }) => void) => {
+    if (event === "uooc-paper-submitted") {
+      submissionHandlers.push(
+        handler as (event: { payload: { cid: string; taskId: string } }) => void,
+      );
+    }
+    return Promise.resolve(() => {});
+  }),
+}));
 beforeEach(() => {
   vi.clearAllMocks();
+  submissionHandlers.length = 0;
   localStorage.clear();
   vi.stubGlobal(
     "ResizeObserver",
@@ -340,6 +353,8 @@ it("correctly displays student answers and exclusions without falsifying wrong o
     // q2 was answered incorrectly with option "b", so answers does not contain q2!
     answers: { q1: ["a"] },
     studentAnswers: { q1: ["a"], q2: ["b"] },
+    correctAnswers: { q1: ["a"], q2: ["a"] },
+    wrongAnswers: { q2: ["b"] },
     questions: [
       {
         id: "q1",
@@ -388,7 +403,7 @@ it("correctly displays student answers and exclusions without falsifying wrong o
   expect(screen.getByText("测验已完成，得分：70.00 / 100.00 分")).toBeInTheDocument();
 
   // 2. Q1 (correct): Option a has 标准答案 and 已选
-  expect(screen.getByText("标准答案")).toBeInTheDocument();
+  expect(screen.getAllByText("标准答案")).toHaveLength(2);
 
   // 3. Q2 (wrong): Option b has 排除答案 and 已选, and DOES NOT have 标准答案!
   expect(screen.getByText("排除答案")).toBeInTheDocument();
@@ -1605,7 +1620,10 @@ it("does not claim QA confirmation when all questions were already answered by A
       q2: { source: "ai", reason: "AI 模型 (x) 判定推荐答案" },
     }),
   );
-  localStorage.setItem(getQuizCacheKey(two.accountId, two.cid, two.taskId, two.resourceId), JSON.stringify({ q1: ["b"], q2: ["b"] }));
+  localStorage.setItem(
+    getQuizCacheKey(two.accountId, two.cid, two.taskId, two.resourceId),
+    JSON.stringify({ q1: ["b"], q2: ["b"] }),
+  );
   vi.mocked(invoke).mockImplementation(async (name) =>
     name === "save_uooc_quiz_answers" ? undefined : undefined,
   );
@@ -1701,4 +1719,113 @@ it("sends fuzzy QA matched questions to AI with supporting evidence retained", a
   await waitFor(() => expect(solveAi).toHaveBeenCalled());
   expect(solveAi.mock.calls[0][0].map((q: { id: string }) => q.id)).toContain("q1");
   expect(solveAi.mock.calls[0][2]).toEqual({});
+});
+
+it("shows official correct/wrong diffs read-only on a passed quiz without changing the selected answer", async () => {
+  const passed: QuizState = {
+    ...quiz(),
+    stage: "passed",
+    answers: { q1: ["b"] },
+    studentAnswers: { q1: ["b"] },
+    correctAnswers: { q1: ["a"] },
+    wrongAnswers: { q1: ["b"] },
+    reviews: [],
+  };
+  vi.mocked(invoke).mockImplementation((cmd: string) => {
+    if (cmd === "get_uooc_qa_reviews_for_questions") {
+      return Promise.resolve([
+        {},
+        [{ questionId: "q1", answers: ["a"], probabilities: {}, message: "题库标准答案" }],
+        {},
+      ]);
+    }
+    return Promise.resolve();
+  });
+
+  render(
+    <QuizPanel quiz={passed} active={false} dryRun={false} weight={20} onSnapshot={vi.fn()} />,
+  );
+
+  await waitFor(() => {
+    expect(invoke).toHaveBeenCalledWith("get_uooc_qa_reviews_for_questions", {
+      questions: passed.questions,
+    });
+  });
+  expect(screen.getByText("标准答案")).toBeInTheDocument();
+  expect(screen.getByText("排除答案")).toBeInTheDocument();
+  expect(screen.getByRole("radio", { name: /5/ })).toBeChecked();
+  expect(screen.getByRole("radio", { name: /4/ })).not.toBeChecked();
+});
+
+it("hides the unlock action and disables submit on a passed exam paper", async () => {
+  const passed: QuizState = {
+    ...quiz(),
+    stage: "passed",
+    answers: { q1: ["b"] },
+  };
+  const cacheKey = getQuizCacheKey("7", "42", "99", "21");
+  localStorage.setItem(
+    getQuizSourcesKey(cacheKey),
+    JSON.stringify({ q1: { source: "qa", locked: true } }),
+  );
+  vi.mocked(invoke).mockResolvedValue(undefined);
+
+  render(
+    <QuizPanel
+      quiz={passed}
+      active={false}
+      dryRun={false}
+      isExam
+      limitTime={10}
+      weight={20}
+      onSnapshot={vi.fn()}
+    />,
+  );
+
+  await waitFor(() => {
+    expect(screen.getByText("已完成")).toBeInTheDocument();
+  });
+  expect(screen.queryByRole("button", { name: "解锁" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "提交试卷" })).toBeDisabled();
+  expect(screen.queryByText(/剩余时间:/)).not.toBeInTheDocument();
+});
+
+it("watches portal submission and syncs the completed course quiz", async () => {
+  vi.mocked(invoke).mockImplementation((cmd: string) => {
+    if (cmd === "open_uooc_quiz_portal") return Promise.resolve();
+    if (cmd === "uooc_paper_submitted") return Promise.resolve(true);
+    if (cmd === "control_uooc_quiz") return Promise.resolve(response(quiz()));
+    if (cmd === "fetch_uooc_completed_quiz") return Promise.resolve(response(quiz()));
+    return Promise.resolve();
+  });
+  const onSnapshot = vi.fn();
+  render(
+    <QuizPanel quiz={quiz()} active={false} dryRun={false} weight={20} onSnapshot={onSnapshot} />,
+  );
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "在官网打开试卷" }));
+  });
+  await waitFor(() => {
+    expect(invoke).toHaveBeenCalledWith("open_uooc_quiz_portal", { cid: "42" });
+  });
+
+  await act(async () => {
+    submissionHandlers[submissionHandlers.length - 1]?.({
+      payload: { cid: "42", taskId: "99" },
+    });
+    await Promise.resolve();
+  });
+  await waitFor(() => {
+    expect(invoke).toHaveBeenCalledWith("control_uooc_quiz", {
+      cid: "42",
+      revision: 7,
+      action: "check",
+    });
+    expect(invoke).toHaveBeenCalledWith("fetch_uooc_completed_quiz", {
+      cid: "42",
+      taskId: "99",
+    });
+    expect(onSnapshot).toHaveBeenCalled();
+  });
 });

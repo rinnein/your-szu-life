@@ -14,7 +14,17 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage = null;
   },
 }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
+const { submissionHandlers } = vi.hoisted(() => ({
+  submissionHandlers: [] as Array<(event: { payload: { cid: string; taskId: string } }) => void>,
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn((_event: string, handler: (event: { payload: unknown }) => void) => {
+    submissionHandlers.push(
+      handler as (event: { payload: { cid: string; taskId: string } }) => void,
+    );
+    return Promise.resolve(() => {});
+  }),
+}));
 
 type PrepareQa = NonNullable<QuizPanelProps["onPrepareQa"]>;
 const { prepareQaState } = vi.hoisted(() => ({
@@ -104,6 +114,7 @@ const mockPaper: ExamPaper = {
 describe("ExamPaperModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    submissionHandlers.length = 0;
     prepareQaState.current = undefined;
     localStorage.clear();
     Element.prototype.getAnimations = () => [];
@@ -116,6 +127,9 @@ describe("ExamPaperModal", () => {
       }
       if (cmd === "submit_uooc_exam") {
         return Promise.resolve("试卷已成功提交");
+      }
+      if (cmd === "get_uooc_qa_reviews_for_questions") {
+        return Promise.resolve([{}, [], {}]);
       }
       if (cmd === "match_uooc_paper_qa") {
         return Promise.resolve([
@@ -623,5 +637,93 @@ describe("ExamPaperModal", () => {
     // 两个明确的收尾按钮仍然可用。
     expect(screen.getByRole("button", { name: "我已在官网完成" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "前往官网完成验证并提交" })).toBeInTheDocument();
+  });
+
+  it("keeps submitted answers and shows official answer diffs for a submitted paper", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_uooc_exam_paper") {
+        return Promise.resolve({
+          ...mockPaper,
+          isSubmitted: true,
+          answers: {},
+          correctAnswers: { q1: ["C"] },
+          wrongAnswers: { q1: ["B"] },
+          reviews: [],
+        });
+      }
+      if (cmd === "get_uooc_qa_reviews_for_questions") {
+        return Promise.resolve([
+          {},
+          [{ questionId: "q1", answers: ["C"], probabilities: {}, message: "题库标准答案" }],
+          {},
+        ]);
+      }
+      return Promise.resolve();
+    });
+    const cacheKey = getQuizCacheKey("c101", "c101", "t101", "t101");
+    localStorage.setItem(cacheKey, JSON.stringify({ q1: ["B"] }));
+
+    render(<ExamPaperModal exam={mockExam} isOpen={true} onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("已完成")).toBeInTheDocument();
+      expect(screen.getByText("标准答案")).toBeInTheDocument();
+    });
+    // 用户实际提交的选项仍显示为「已选」，即使官网标准答案是 C。
+    expect(screen.getByRole("radio", { name: "2次" })).toBeChecked();
+    expect(screen.getByText("排除答案")).toBeInTheDocument();
+    // 只读展示不得覆盖本地缓存中的用户作答。
+    expect(localStorage.getItem(cacheKey)).toBe(JSON.stringify({ q1: ["B"] }));
+  });
+
+  it("reloads paper and closes the captcha alert when the submission watcher fires", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_uooc_exam_paper") return Promise.resolve(mockPaper);
+      if (cmd === "submit_uooc_exam") {
+        return Promise.reject("提交试卷失败: UOOC 要求人机验证（业务码 110）");
+      }
+      if (cmd === "get_uooc_qa_reviews_for_questions") {
+        return Promise.resolve([{}, [], {}]);
+      }
+      return Promise.resolve();
+    });
+    const onSubmitted = vi.fn();
+    render(
+      <ExamPaperModal exam={mockExam} isOpen={true} onClose={vi.fn()} onSubmitted={onSubmitted} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("TCP 协议建立连接需要几次握手？")).toBeInTheDocument();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "提交试卷" }));
+    });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "确认提交" }));
+    });
+    await screen.findByRole("alertdialog", { name: "需要人机验证" });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "前往官网完成验证并提交" }));
+    });
+    const paperCallsBefore = vi
+      .mocked(invoke)
+      .mock.calls.filter((c: unknown[]) => c[0] === "get_uooc_exam_paper").length;
+    expect(paperCallsBefore).toBeGreaterThan(0);
+
+    await act(async () => {
+      submissionHandlers[submissionHandlers.length - 1]?.({
+        payload: { cid: "c101", taskId: "t101" },
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("alertdialog", { name: "需要人机验证" })).not.toBeInTheDocument();
+      expect(onSubmitted).toHaveBeenCalledTimes(1);
+      const paperCalls = vi
+        .mocked(invoke)
+        .mock.calls.filter((c: unknown[]) => c[0] === "get_uooc_exam_paper").length;
+      expect(paperCalls).toBeGreaterThan(paperCallsBefore);
+    });
   });
 });

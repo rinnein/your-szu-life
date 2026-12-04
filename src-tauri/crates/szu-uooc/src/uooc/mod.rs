@@ -1961,6 +1961,24 @@ impl Service {
         Ok((answers, reviews))
     }
 
+    /// 只读展示用：查询题库匹配结果，不写入缓存、不修改 quiz 运行状态。
+    pub async fn qa_reviews_for_questions(
+        &self,
+        questions: Vec<quiz::model::Question>,
+    ) -> Result<
+        (
+            quiz::model::Answers,
+            Vec<quiz::model::Review>,
+            quiz::model::Answers,
+        ),
+        String,
+    > {
+        let qa_db = self.get_qa_db().await?;
+        let (answers, reviews, wrong_options, _matches) =
+            crate::uooc::quiz::prematch::match_against_local_bank(&qa_db, &questions, None).await;
+        Ok((answers, reviews, wrong_options))
+    }
+
     pub async fn solve_paper_ai(
         &self,
         questions: Vec<quiz::model::Question>,

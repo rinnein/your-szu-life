@@ -1,9 +1,10 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, LoadingIndicator, Button } from "material/react";
 import { createTaskChannel } from "../../tauri-channel";
 import { Banner, toast } from "../../ui";
+import { usePaperSubmissionWatcher } from "../state/use-paper-submission-watcher";
 import {
   QuizPanel,
   getQuizCacheKey,
@@ -46,6 +47,8 @@ export function ExamPaperModal({
   const [error, setError] = useState<string | null>(null);
   const [evalRequiredAlert, setEvalRequiredAlert] = useState<string | null>(null);
   const [captchaRequiredAlert, setCaptchaRequiredAlert] = useState<string | null>(null);
+  const [watchEnabled, setWatchEnabled] = useState(false);
+  const [bankReviews, setBankReviews] = useState<QuizState["reviews"]>([]);
 
   const loadPaper = async () => {
     if (!exam) return;
@@ -56,20 +59,22 @@ export function ExamPaperModal({
         cid: exam.cid,
         taskId: exam.taskId,
       });
-      // 已提交的试卷以官网答案为准；未提交时按来源优先级合并本地缓存，
-      // 避免「从官网同步」把用户手选/解锁/AI/题库锁定的答案直接覆盖掉。
-      let res = fetched;
-      if (!fetched.isSubmitted) {
-        const cacheKey = getQuizCacheKey(exam.cid, exam.cid, exam.taskId, exam.taskId);
-        const merged = mergeAnswersByPriority(
-          loadQuizCache(cacheKey) ?? {},
-          loadQuizSources(getQuizSourcesKey(cacheKey)),
-          fetched.answers,
-          {},
-          fetched.questions,
-        );
-        res = { ...fetched, answers: merged.answers };
-      }
+      // 按来源优先级合并本地缓存，避免「从官网同步」把用户手选/解锁/AI/题库锁定的答案覆盖掉。
+      // 已提交试卷的官方差异字段（correctAnswers/wrongAnswers/reviews）只用于展示，
+      // 不参与合并；用户实际提交的作答（studentAnswers，即 fetched.answers）优先保留。
+      const cacheKey = getQuizCacheKey(exam.cid, exam.cid, exam.taskId, exam.taskId);
+      const merged = mergeAnswersByPriority(
+        loadQuizCache(cacheKey) ?? {},
+        loadQuizSources(getQuizSourcesKey(cacheKey)),
+        fetched.answers,
+        {},
+        fetched.questions,
+      );
+      const res: ExamPaper = {
+        ...fetched,
+        answers: merged.answers,
+        studentAnswers: fetched.isSubmitted ? fetched.answers : undefined,
+      };
       setPaper(res);
     } catch (err: unknown) {
       const msg = typeof err === "string" ? err : "无法加载试卷数据";
@@ -85,6 +90,8 @@ export function ExamPaperModal({
       setError(null);
       setEvalRequiredAlert(null);
       setCaptchaRequiredAlert(null);
+      setBankReviews([]);
+      setWatchEnabled(false);
       return;
     }
     void loadPaper();
@@ -119,14 +126,54 @@ export function ExamPaperModal({
       revision: 1,
       questions: paper.questions,
       answers: paper.answers,
-      reviews: paper.reviews,
+      reviews: [...(paper.reviews ?? []), ...bankReviews],
       message: paper.isSubmitted ? "试卷已提交（仅供查看）" : "试卷加载完成",
       gated: false,
       videoComplete: true,
-      studentAnswers: paper.answers,
+      studentAnswers: paper.studentAnswers ?? paper.answers,
+      correctAnswers: paper.correctAnswers,
+      wrongAnswers: paper.wrongAnswers,
       passed: paper.isSubmitted ? [exam.taskId] : [],
     };
-  }, [paper, exam]);
+  }, [paper, exam, bankReviews]);
+
+  // 已提交试卷：只查题库命中说明用于差异展示，不覆盖用户实际作答与官网标准答案。
+  useEffect(() => {
+    if (!paper?.isSubmitted || paper.questions.length === 0) {
+      setBankReviews([]);
+      return;
+    }
+    let cancelled = false;
+    void invoke<[QuizAnswers, QuizState["reviews"], QuizAnswers]>(
+      "get_uooc_qa_reviews_for_questions",
+      { questions: paper.questions },
+    )
+      .then(([, reviews]) => {
+        if (!cancelled) setBankReviews(reviews ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setBankReviews([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [paper?.isSubmitted, paper?.questions]);
+
+  const handleSubmitted = useCallback(() => {
+    setWatchEnabled(false);
+    setCaptchaRequiredAlert(null);
+    void loadPaper();
+    onSubmitted?.();
+  }, [exam?.cid, exam?.taskId, onSubmitted]);
+
+  usePaperSubmissionWatcher({
+    cid: exam?.cid,
+    taskId: exam?.taskId,
+    enabled: watchEnabled && Boolean(exam?.cid && exam?.taskId),
+    onSubmitted: handleSubmitted,
+  });
+
+  const enableWatch = useCallback(() => setWatchEnabled(true), []);
 
   const prepareQa = async (
     questions: QuizQuestion[],
@@ -180,9 +227,10 @@ export function ExamPaperModal({
                       <Button
                         size="xs"
                         variant="tonal"
-                        onClick={() =>
-                          void invoke("open_uooc_task_portal", { taskId: exam.taskId })
-                        }
+                        onClick={() => {
+                          enableWatch();
+                          void invoke("open_uooc_task_portal", { taskId: exam.taskId });
+                        }}
                       >
                         前往官网完成评价
                       </Button>
@@ -251,6 +299,7 @@ export function ExamPaperModal({
                   }
                 }}
                 onOpenPortal={async () => {
+                  enableWatch();
                   await invoke("open_uooc_task_portal", { taskId: exam.taskId });
                 }}
                 onSyncPortal={async () => {
@@ -290,8 +339,7 @@ export function ExamPaperModal({
               <Button
                 variant="tonal"
                 onClick={() => {
-                  void loadPaper();
-                  setCaptchaRequiredAlert(null);
+                  handleSubmitted();
                 }}
               >
                 我已在官网完成
@@ -299,6 +347,7 @@ export function ExamPaperModal({
               <Button
                 variant="filled"
                 onClick={() => {
+                  enableWatch();
                   void invoke("open_uooc_task_portal", { taskId: exam?.taskId });
                   setCaptchaRequiredAlert(null);
                 }}

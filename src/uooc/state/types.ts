@@ -308,6 +308,7 @@ export type ExamPaper = {
   limitTime: number;
   questions: QuizQuestion[];
   answers: QuizAnswers;
+  studentAnswers?: QuizAnswers;
   correctAnswers?: QuizAnswers;
   wrongAnswers?: QuizAnswers;
   reviews: {

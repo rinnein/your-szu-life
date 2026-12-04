@@ -661,6 +661,24 @@ pub async fn match_uooc_paper_qa(
     service.match_paper_qa(questions).await
 }
 
+/// 只读查询题库对指定题目的匹配结果（标准答案、判定说明与排除选项），
+/// 不落库、不改运行状态。用于已提交试卷的成绩差异展示。
+#[tauri::command]
+pub async fn get_uooc_qa_reviews_for_questions(
+    app: tauri::AppHandle,
+    questions: Vec<super::quiz::model::Question>,
+) -> Result<
+    (
+        super::quiz::model::Answers,
+        Vec<super::quiz::model::Review>,
+        super::quiz::model::Answers,
+    ),
+    String,
+> {
+    let service = service(&app)?;
+    service.qa_reviews_for_questions(questions).await
+}
+
 #[tauri::command]
 pub async fn prepare_uooc_paper_qa(
     app: tauri::AppHandle,
