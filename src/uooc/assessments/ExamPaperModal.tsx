@@ -244,7 +244,7 @@ export function ExamPaperModal({
                       msg.includes("业务码 107")
                     ) {
                       setCaptchaRequiredAlert(msg);
-                      // 答案已由后端暂存到官网，这里不重新抛出，避免重复的 danger toast。
+                      // 后端已尝试暂存答案，这里不重新抛出，避免重复的 danger toast。
                       return;
                     }
                     throw err;
@@ -283,7 +283,7 @@ export function ExamPaperModal({
           >
             <Banner status="warning">
               <Banner.Description>
-                答案已自动暂存到官网。请在打开的官网页面完成验证码并提交试卷；完成后可同步状态。
+                请在打开的官网页面完成验证码并提交试卷；答案可能已暂存，具体以官网为准。完成后可同步状态。
               </Banner.Description>
             </Banner>
             <div slot="actions" className="flex flex-wrap justify-end gap-2 w-full">

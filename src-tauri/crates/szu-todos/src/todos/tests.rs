@@ -217,10 +217,12 @@ fn uooc_emits_one_aggregate_todo_for_captcha_required_quizzes() {
     let captcha = captcha[0];
     assert_eq!(captcha.id, "uooc:captcha:aggregate");
     assert_eq!(captcha.title, "UOOC 测验需要手动完成验证码");
+    // 不能无条件声称「已暂存」：缺少提交协议或暂存失败时并不成立。
     assert_eq!(
         captcha.subtitle.as_deref(),
-        Some("2 门课程的测验已暂存答案，请在官网完成验证码并提交")
+        Some("2 门课程的测验请在官网完成验证码并提交")
     );
+    assert!(!captcha.subtitle.as_deref().unwrap().contains("已暂存"));
     assert_eq!(captcha.route, "/study/uooc");
     assert_eq!(captcha.external_url, None);
     assert!(captcha.urgent);

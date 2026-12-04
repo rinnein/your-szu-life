@@ -24,8 +24,9 @@ use tokio_util::sync::CancellationToken;
 
 /// 测验是否因验证码/AFS 需要用户到官网手动完成并提交。
 ///
-/// 后端在两种分支里把答案暂存为官网草稿后标记 `Manual`：缺少动态提交协议时写
-/// 「需要在官网完成验证后提交」，提交命中人机验证时写「答案已自动暂存到官网」。
+/// 后端在人工分支标记 `Manual`，消息里写明验证码提示；答案是否成功暂存由每条
+/// 消息单独说明（成功写「答案已自动暂存到官网」，失败写「自动暂存失败」）。
+/// KEEP IN SYNC with `src/uooc/state/status.ts` `CAPTCHA_MARKERS`。
 /// 首页 Banner、聚合待办共用这一个判定，避免文案稍有变化就漏提醒。
 pub fn captcha_required(state: &QuizState) -> bool {
     state.stage == Stage::Manual
@@ -717,20 +718,36 @@ async fn submit(
     // 先把答案暂存为官网草稿，再标记 Manual，供首页 Banner/todos 提示批量手动完成。
     if let Err(ref e) = sent {
         if e.is_captcha_required() {
-            if let Err(err) = service
-                .save_exam_draft(&ctx.cid, &q.task_id, q.answers.clone(), q.questions.clone())
+            // 暂存结果决定文案：只有真正写入官网草稿才能声称「答案已自动暂存到官网」；
+            // 失败时必须明确让用户重新作答，避免误以为答案还在官网上。
+            let staged = service
+                .save_exam_draft_with_cancel(
+                    &ctx.cid,
+                    &q.task_id,
+                    q.answers.clone(),
+                    q.questions.clone(),
+                    cancel,
+                )
                 .await
-            {
+                .is_ok();
+            if !staged {
                 // 只警告草稿保存失败，绝不记录凭据或 AI 判定内容。
-                log::warn!("自动测验提交遇验证码，暂存草稿失败: {err}");
+                log::warn!("自动测验提交遇验证码，暂存草稿失败");
             }
             update(service, ctx, |q| {
                 q.stage = Stage::Manual;
                 q.submission_uncertain = false;
-                q.message = format!(
-                    "{}\n答案已自动暂存到官网，请在官网完成验证码并提交（本门课程已暂停自动提交）。",
-                    e.message()
-                );
+                q.message = if staged {
+                    format!(
+                        "{}\n答案已自动暂存到官网，请在官网完成验证码并提交（本门课程已暂停自动提交）。",
+                        e.message()
+                    )
+                } else {
+                    format!(
+                        "{}\n自动暂存失败，请在官网重新作答并提交（本门课程已暂停自动提交）。",
+                        e.message()
+                    )
+                };
             });
             return Ok(TaskStatus::AwaitingDecision);
         }
@@ -760,10 +777,25 @@ async fn submit(
     }
     szu_core::settings_sync_signal::mark_dirty(szu_core::settings_sync_items::UOOC_QA_BANK);
 
+    // 业务码非 1 的 POST 响应已被 client 转成 Error::Server 并丢掉原始 body，
+    // protocol::verdict 无法再读到 msg；这里直接按同一组失败标记判定，避免
+    // 「测验未通过」被误当成结果不确定走 5×2s 轮询、跳过题库记录。
+    let server_fail_verdict = match sent.as_ref() {
+        Err(Error::Server(_, msg, details)) => {
+            let mut text = msg.clone();
+            for detail in details {
+                text.push(' ');
+                text.push_str(detail);
+            }
+            protocol::fail_verdict_message(&text)
+        }
+        _ => None,
+    };
     let verdict = sent
         .as_ref()
         .ok()
-        .and_then(|bytes| protocol::verdict(bytes));
+        .and_then(|bytes| protocol::verdict(bytes))
+        .or(server_fail_verdict);
     if verdict == Some(false) || matches!(sent, Err(Error::Forbidden | Error::UnexpectedRedirect)) {
         update(service, ctx, |q| {
             q.stage = Stage::Failed;

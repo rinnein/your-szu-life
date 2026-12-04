@@ -1459,7 +1459,20 @@ impl Service {
         answers: quiz::model::Answers,
         questions: Vec<quiz::model::Question>,
     ) -> Result<(), String> {
-        let cancel = CancellationToken::new();
+        self.save_exam_draft_with_cancel(cid, task_id, answers, questions, &CancellationToken::new())
+            .await
+    }
+
+    /// 与 `save_exam_draft` 相同，但复用调用方已有的取消令牌：提交流程被打断时
+    /// 暂存请求也应一并取消，而不是另起一个不受控的令牌。
+    pub async fn save_exam_draft_with_cancel(
+        &self,
+        cid: &str,
+        task_id: &str,
+        answers: quiz::model::Answers,
+        questions: Vec<quiz::model::Question>,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
         let client = self.client.read().unwrap().clone();
         let clean_tid = quiz::qa::sanitize_task_id(task_id);
         let fields = Self::exam_data_fields(&answers, &questions, None)?;

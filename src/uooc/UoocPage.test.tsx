@@ -1172,9 +1172,12 @@ it("shows a warning banner with per-course portal buttons for captcha-required q
   mount("/study/uooc");
   const title = await screen.findByText("需要手动完成验证码");
   const banner = title.closest('[role="status"]')!;
+  // Banner 不能无条件声称答案已暂存（缺少提交协议/暂存失败时并不成立）；
+  // 精确暂存状态由 QuizPanel 里的 per-quiz message 呈现。
   expect(banner).toHaveTextContent(
-    "2 门课程的测验已暂存答案到官网，请在官网完成验证码并提交（完成后可回来同步状态）",
+    "2 门课程的测验请在官网完成验证码并提交（完成后可回来同步状态；答案是否暂存以各测验提示为准）",
   );
+  expect(banner).not.toHaveTextContent("已暂存");
   const first = within(banner).getByRole("button", { name: "第一章测验 · 前往官网" });
   const second = within(banner).getByRole("button", { name: "第二章测验 · 前往官网" });
   expect(within(banner).queryByRole("button", { name: /其他测验/ })).not.toBeInTheDocument();
@@ -1185,6 +1188,49 @@ it("shows a warning banner with per-course portal buttons for captcha-required q
     expect(invoke).toHaveBeenCalledWith("open_uooc_quiz_portal", { cid: "1588976494" }),
   );
   expect(invoke).toHaveBeenCalledWith("open_uooc_quiz_portal", { cid: "669673711" });
+});
+
+it("shows a danger toast when opening the captcha quiz portal fails", async () => {
+  const danger = vi.spyOn(toast, "danger").mockImplementation(() => {});
+  snapshot.quizzes = {
+    "7:1588976494": {
+      accountId: "7",
+      cid: "1588976494",
+      taskId: "task-1",
+      resourceId: "res-1",
+      title: "第一章测验",
+      mode: "supervised",
+      stage: "manual",
+      revision: 1,
+      questions: [],
+      answers: {},
+      reviews: [],
+      message: "UOOC 要求人机验证：请在官网完成验证码后重试\n答案已自动暂存到官网",
+      gated: true,
+      videoComplete: false,
+      passed: [],
+    },
+  };
+  vi.mocked(invoke).mockImplementation(async (name) => {
+    if (name === "open_uooc_quiz_portal") throw "官网页面打不开";
+    if (name === "get_uooc_snapshot") return structuredClone(snapshot);
+    if (name === "get_uooc_ai_config")
+      return {
+        provider: null,
+        defaults: { mode: "supervised", dryRun: false },
+        config: { providers: [], defaults: { mode: "supervised", dryRun: false } },
+      };
+    return undefined;
+  });
+  mount("/study/uooc");
+  const button = await screen.findByRole("button", { name: "第一章测验 · 前往官网" });
+  fireEvent.click(button);
+  await waitFor(() =>
+    expect(danger).toHaveBeenCalledWith("打开官网页面失败", {
+      description: "官网页面打不开",
+    }),
+  );
+  danger.mockRestore();
 });
 
 it("does not show the captcha banner when no quiz is blocked", async () => {

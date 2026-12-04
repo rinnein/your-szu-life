@@ -36,8 +36,8 @@ function formatDeadlineText(date: Date, now: Date = new Date()): string {
 }
 
 // 全部待办类别统一使用种子色生成的分类色板（accent-01…12），
-// 按类别声明顺序取前七档，保证彼此可区分且随主题变化。
-// UOOC 验证码是阻断性提醒，单独用 danger 语义色而非色板，方便一眼识别。
+// 当前共八类：七类按声明顺序取 accent-1…7，保证彼此可区分且随主题变化；
+// 第八类 UOOC 验证码是阻断性提醒，单独用 danger 语义色而非色板，方便一眼识别。
 function getCategoryDotClass(category: ScheduleCategory): string {
   switch (category) {
     case "oj-quiz":

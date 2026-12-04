@@ -60,7 +60,9 @@ export function quizStageBusy(stage: QuizStage): boolean {
   return ["preparing", "generating", "submitting", "verifying"].includes(stage);
 }
 
-/** 后端写进 `QuizState.message` 的验证码提示标记；与 Rust `quiz::captcha_required` 保持一致。 */
+/** 后端写进 `QuizState.message` 的验证码提示标记。
+ * KEEP IN SYNC with src-tauri/crates/szu-uooc/src/uooc/quiz/mod.rs `captcha_required`。
+ * 两边的标记必须逐字一致，否则首页 Banner/todo 会漏提醒。 */
 const CAPTCHA_MARKERS = [
   "需要在官网完成验证后提交",
   "人机验证",
@@ -71,8 +73,8 @@ const CAPTCHA_MARKERS = [
 /**
  * 测验是否因验证码/AFS 需要用户到官网手动完成并提交。
  *
- * 后端已把答案暂存为官网草稿并标记 `stage: "manual"`，首页 Banner 据此列出待办的
- * 课程；两处（本函数与 Rust 侧）必须共用同一组标记，避免文案变化后漏提醒。
+ * 后端在 `stage: "manual"` 的消息里写明验证码提示，首页 Banner 据此列出待办课程；
+ * 答案是否成功暂存由每条 message 单独说明，这里不做断言。
  */
 export function quizNeedsCaptcha(quiz: QuizState): boolean {
   return quiz.stage === "manual" && CAPTCHA_MARKERS.some((marker) => quiz.message.includes(marker));

@@ -214,6 +214,40 @@ impl Error {
         }
     }
 }
+/// 递归收集 UOOC 业务错误 `data` 里的所有字符串：站点可能把它包装成
+/// 字符串数组、对象、嵌套数组甚至多层对象，不能只看顶层 `text()`（那会把
+/// 数组/对象压成空串，导致 AFS 601 漏判为验证码）。
+fn collect_error_details(value: &serde_json::Value) -> Vec<String> {
+    fn walk(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(s) => {
+                if !s.trim().is_empty() {
+                    out.push(s.clone());
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, out);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for item in map.values() {
+                    walk(item, out);
+                }
+            }
+            _ => {
+                let s = text(value);
+                if !s.is_empty() {
+                    out.push(s);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(value, &mut out);
+    out
+}
+
 pub struct Client {
     http: reqwest::Client,
     pub jar: Arc<CookieStoreMutex>,
@@ -363,6 +397,32 @@ mod tests {
             assert!(error.is_captcha_required(), "{error:?}");
             assert_eq!(error, Error::Server(code, "请完成智能验证".into(), vec![]));
         }
+    }
+
+    #[tokio::test]
+    async fn quiz_http_collects_afs_601_details_from_nested_data() {
+        let (base, _server) = business_code_server(json!({
+            "code": 601,
+            "msg": "服务器验证错误",
+            "data": [
+                {"field": "captchaVerifyParam", "messages": ["The Afs SessionId field is required"]},
+                [{"detail": "The Afs Appkey field is required"}]
+            ]
+        }));
+        let client =
+            Client::with_base(crate::uooc::session::load(None).unwrap(), &base).unwrap();
+        let error = client
+            .quiz_http(
+                &format!("{base}/exam/commit"),
+                Some(&[("answers[1]".into(), "a".into())]),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.is_captcha_required(), "{error:?}");
+        let message = error.message();
+        assert!(message.contains("人机验证"), "{message}");
+        assert!(message.contains("AFS"), "{message}");
     }
 
     #[tokio::test]
@@ -793,14 +853,7 @@ impl Client {
                     // 非标准 JSON，不能被误判为业务失败。
                     Ok(code) if fields.is_some() && code!=1 => {
                         let msg=text(&value["msg"]);
-                        let details:Vec<String>=if let Some(arr)=value["data"].as_array() {
-                            arr.iter().map(text).filter(|s|!s.is_empty()).collect()
-                        } else if let Some(obj)=value["data"].as_object() {
-                            obj.values().map(text).filter(|s|!s.is_empty()).collect()
-                        } else {
-                            let d=text(&value["data"]);
-                            if d.is_empty(){vec![]}else{vec![d]}
-                        };
+                        let details=collect_error_details(&value["data"]);
                         return Err(Error::Server(code,msg,details));
                     }
                     _=>{}

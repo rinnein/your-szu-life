@@ -284,10 +284,249 @@ async fn quiz_submit_on_captcha_stages_draft_and_marks_manual() {
     assert_eq!(q.stage, Stage::Manual);
     assert!(!q.submission_uncertain);
     assert!(q.message.contains("人机验证") || q.message.contains("验证码"), "{}", q.message);
-    assert!(q.message.contains("答案已自动暂存"), "{}", q.message);
     assert!(seen.iter().any(|p| p == "POST /exam/commit"));
+    // 暂存成功时才能声称「已暂存」；消息必须给出明确的暂存状态，不能无条件宣称。
+    assert!(
+        q.message.contains("答案已自动暂存到官网"),
+        "暂存成功必须明确告知用户: {}",
+        q.message
+    );
     assert!(seen.iter().any(|p| p == "POST /exam/save"), "{seen:?}");
     assert_eq!(service.snapshot().tasks[0].status, TaskStatus::AwaitingDecision);
+}
+
+#[tokio::test]
+async fn quiz_submit_on_captcha_with_failed_draft_does_not_claim_staged() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = seen.clone();
+    let server = Server::bytes(move |request| {
+        recorded.lock().unwrap().push(format!("{} {}", request.method, request.path));
+        if request.path.ends_with("/chat/completions") {
+            return json_response(completion("a"));
+        }
+        if request.path.starts_with("/home/course/progress?") {
+            return json_response(ok(json!({"video_progress_value":100,"test":20,"test_progress_value":0})));
+        }
+        if request.path.starts_with("/home/task/testList?") {
+            return json_response(ok(
+                json!({"data":[{"res_id":21,"chapter_id":10,"section_id":11}],"page":{"pages":1}}),
+            ));
+        }
+        if request.path.starts_with("/home/learn/getUnitLearn?") {
+            return json_response(ok(
+                json!([{"id":21,"type":80,"task_id":99,"title":"测验","finished":0}]),
+            ));
+        }
+        if request.path.starts_with("/exam/getTaskPaper") {
+            return (404, b"".to_vec(), String::new());
+        }
+        if request.path == "/exam/99" {
+            return (200, HTML.as_bytes().to_vec(), "Content-Type: text/html\r\n".into());
+        }
+        if request.path.starts_with("/home/learn/getCatalogList") {
+            return json_response(ok(json!([])));
+        }
+        if request.path == "/exam/save" {
+            // 模拟官网暂存失败。
+            return json_response(json!({"code":2,"msg":"草稿保存失败"}));
+        }
+        if request.path == "/exam/commit" {
+            return json_response(json!({
+                "code": 601,
+                "msg": "服务器验证错误",
+                "data": ["The Afs SessionId field is required"]
+            }));
+        }
+        panic!("unexpected route {}", request.path)
+    });
+    *service.client.write().unwrap() = Arc::new(
+        Client::with_base(crate::uooc::session::load(None).unwrap(), &server.base).unwrap(),
+    );
+    set_ai(&service, &server.base, "test-ai-key");
+    service.ai_prefs.lock().unwrap().default_mode = Mode::Approval;
+    service.start(vec!["42".into()]).unwrap();
+    wait_finished(&service).await;
+    let q = service.snapshot().quizzes["7/42"].clone();
+    service.quiz_edit("42".into(), q.revision, q.answers.clone()).unwrap();
+    let q = service.snapshot().quizzes["7/42"].clone();
+    service.quiz_action("42".into(), q.revision, Action::Submit).await.unwrap();
+    wait_finished(&service).await;
+    let final_q = service.snapshot().quizzes["7/42"].clone();
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(final_q.stage, Stage::Manual);
+    assert!(
+        !final_q.message.contains("答案已自动暂存") && !final_q.message.contains("已暂存"),
+        "暂存失败时禁止声称已暂存: {}",
+        final_q.message
+    );
+    assert!(
+        final_q.message.contains("暂存失败"),
+        "暂存失败必须明确告知用户: {}",
+        final_q.message
+    );
+}
+
+#[tokio::test]
+async fn quiz_manual_branch_without_action_never_claims_staging() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = seen.clone();
+    // 没有可验证的提交协议（form action 缺失），后端标记 Manual 但不应暂存答案。
+    let html = HTML.replace(" action=\"/exam/commit\"", "");
+    let server = Server::bytes(move |request| {
+        recorded.lock().unwrap().push(format!("{} {}", request.method, request.path));
+        if request.path.ends_with("/chat/completions") {
+            return json_response(completion("a"));
+        }
+        if request.path.starts_with("/home/course/progress?") {
+            return json_response(ok(json!({"video_progress_value":100,"test":20,"test_progress_value":0})));
+        }
+        if request.path.starts_with("/home/task/testList?") {
+            return json_response(ok(
+                json!({"data":[{"res_id":21,"chapter_id":10,"section_id":11}],"page":{"pages":1}}),
+            ));
+        }
+        if request.path.starts_with("/home/learn/getUnitLearn?") {
+            return json_response(ok(
+                json!([{"id":21,"type":80,"task_id":99,"title":"测验","finished":0}]),
+            ));
+        }
+        if request.path.starts_with("/exam/getTaskPaper") {
+            return (404, b"".to_vec(), String::new());
+        }
+        if request.path == "/exam/99" {
+            return (200, html.as_bytes().to_vec(), "Content-Type: text/html\r\n".into());
+        }
+        if request.path.starts_with("/home/learn/getCatalogList") {
+            return json_response(ok(json!([])));
+        }
+        panic!("unexpected route {}", request.path)
+    });
+    *service.client.write().unwrap() = Arc::new(
+        Client::with_base(crate::uooc::session::load(None).unwrap(), &server.base).unwrap(),
+    );
+    set_ai(&service, &server.base, "test-ai-key");
+    service.ai_prefs.lock().unwrap().default_mode = Mode::Approval;
+    service.start(vec!["42".into()]).unwrap();
+    wait_finished(&service).await;
+    let q = service.snapshot().quizzes["7/42"].clone();
+    service.quiz_edit("42".into(), q.revision, q.answers.clone()).unwrap();
+    let q = service.snapshot().quizzes["7/42"].clone();
+    service.quiz_action("42".into(), q.revision, Action::Submit).await.unwrap();
+    wait_finished(&service).await;
+    let final_q = service.snapshot().quizzes["7/42"].clone();
+    let recorded = seen.lock().unwrap().clone();
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(final_q.stage, Stage::Manual);
+    assert!(final_q.message.contains("需要在官网完成验证后提交"), "{}", final_q.message);
+    assert!(
+        !final_q.message.contains("已暂存") && !final_q.message.contains("暂存"),
+        "没有调用暂存不得声称已暂存: {}",
+        final_q.message
+    );
+    assert!(!recorded.iter().any(|p| p == "POST /exam/save"), "{recorded:?}");
+    // 确认确实进入了 submit 分支（再次抓取试卷），而不是只检查初始装载状态。
+    assert!(
+        recorded.iter().filter(|p| **p == "GET /exam/99").count() >= 2,
+        "应重新抓取试卷后进入手动分支: {recorded:?}"
+    );
+}
+
+#[tokio::test]
+async fn quiz_submit_on_business_fail_verdict_marks_failed_without_polling() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = seen.clone();
+    let view_calls = Arc::new(AtomicUsize::new(0));
+    let views = view_calls.clone();
+    let server = Server::bytes(move |request| {
+        recorded.lock().unwrap().push(format!("{} {}", request.method, request.path));
+        if request.path.ends_with("/chat/completions") {
+            return json_response(completion("a"));
+        }
+        if request.path.starts_with("/home/course/progress?") {
+            return json_response(ok(json!({"video_progress_value":100,"test":20,"test_progress_value":0})));
+        }
+        if request.path.starts_with("/home/task/testList?") {
+            return json_response(ok(
+                json!({"data":[{"res_id":21,"chapter_id":10,"section_id":11}],"page":{"pages":1}}),
+            ));
+        }
+        if request.path.starts_with("/home/learn/getUnitLearn?") {
+            return json_response(ok(
+                json!([{"id":21,"type":80,"task_id":99,"title":"测验","finished":0}]),
+            ));
+        }
+        if request.path.starts_with("/exam/getTaskPaper") {
+            return (404, b"".to_vec(), String::new());
+        }
+        if request.path == "/exam/99" {
+            return (200, HTML.as_bytes().to_vec(), "Content-Type: text/html\r\n".into());
+        }
+        if request.path.starts_with("/home/learn/getCatalogList") {
+            return json_response(ok(json!([])));
+        }
+        if request.path.starts_with("/exam/view") {
+            views.fetch_add(1, Ordering::SeqCst);
+            return json_response(json!({"code":1,"data":{"questions":[
+                {
+                    "id": 1,
+                    "question": "2+2?",
+                    "type": "10",
+                    "type_text": "单选题",
+                    "options_app": [
+                        {"key": "a", "value": "4"},
+                        {"key": "b", "value": "5"}
+                    ],
+                    "answer": ["a"],
+                    "student_answer": ["b"],
+                    "score": "20.00",
+                    "grade_score": "0.00"
+                }
+            ]}}));
+        }
+        if request.path == "/exam/commit" {
+            return json_response(json!({"code":2,"msg":"测验未通过"}));
+        }
+        panic!("unexpected route {}", request.path)
+    });
+    *service.client.write().unwrap() = Arc::new(
+        Client::with_base(crate::uooc::session::load(None).unwrap(), &server.base).unwrap(),
+    );
+    set_ai(&service, &server.base, "test-ai-key");
+    service.ai_prefs.lock().unwrap().default_mode = Mode::Approval;
+    service.start(vec!["42".into()]).unwrap();
+    wait_finished(&service).await;
+    let q = service.snapshot().quizzes["7/42"].clone();
+    service.quiz_edit("42".into(), q.revision, q.answers.clone()).unwrap();
+    let q = service.snapshot().quizzes["7/42"].clone();
+    service.quiz_action("42".into(), q.revision, Action::Submit).await.unwrap();
+    wait_finished(&service).await;
+    let final_q = service.snapshot().quizzes["7/42"].clone();
+    let recorded = seen.lock().unwrap().clone();
+    let views = view_calls.load(Ordering::SeqCst);
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(final_q.stage, Stage::Failed, "消息: {}", final_q.message);
+    assert!(!final_q.submission_uncertain);
+    // 失败应在提交后立即判定，不进入 5×2s 的结果轮询。
+    assert!(
+        recorded.iter().filter(|p| **p == "GET /home/learn/getUnitLearn?cid=42").count() <= 2,
+        "失败分支不应轮询测验列表 5 次: {recorded:?}"
+    );
+    // 失败分支必须走 /exam/view 验证并把答案写入题库。
+    assert!(views >= 1, "失败分支应通过 /exam/view 核对题目: {recorded:?}");
+    let qa_db = service.get_qa_db().await.unwrap();
+    assert!(
+        qa_db.count_questions().await.unwrap() > 0,
+        "失败分支应记录题目正误到题库"
+    );
 }
 
 #[tokio::test]

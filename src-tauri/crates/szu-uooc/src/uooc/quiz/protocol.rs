@@ -283,9 +283,20 @@ impl Paper {
 pub fn resource_id(v: &Value) -> Option<String> {
     super::super::model::id(&v["res_id"])
 }
+/// 提交失败（HTTP 2xx 但 UOOC 业务码非 1）时的文案判定。
+/// KEEP IN SYNC with `verdict()` below：两者用同一组失败标记，避免业务错误被
+/// 误当成「提交成功但结果不确定」走轮询，从而漏掉题库记录。
+pub fn fail_verdict_message(text: &str) -> Option<bool> {
+    if text.contains("请重新提交测验") || text.contains("测验未通过") || text.contains("未通过") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 pub fn verdict(bytes: &[u8]) -> Option<bool> {
     fn message(text: &str) -> Option<bool> {
-        if text.contains("请重新提交测验") || text.contains("测验未通过") {
+        if fail_verdict_message(text).is_some() {
             Some(false)
         } else if text.contains("测验通过") || text.contains("测验已通过") {
             Some(true)

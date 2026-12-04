@@ -106,7 +106,7 @@ pub fn list_available_resources() -> Vec<Resource> {
             "todos_notification_settings",
         )
         .with_title("待办提醒配置")
-        .with_description("返回待办提醒六个注册项开关与提前量列表（分钟）")
+        .with_description("返回待办提醒八个注册项开关与提前量列表（分钟）")
         .with_mime_type("application/json"),
         Resource::new(
             "your-szu-life://data/notification/settings",

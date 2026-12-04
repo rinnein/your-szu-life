@@ -540,7 +540,7 @@ export default function UoocPage() {
           <Banner.Title>需要手动完成验证码</Banner.Title>
           <Banner.Description>
             {captchaQuizzes.length}{" "}
-            门课程的测验已暂存答案到官网，请在官网完成验证码并提交（完成后可回来同步状态）
+            门课程的测验请在官网完成验证码并提交（完成后可回来同步状态；答案是否暂存以各测验提示为准）
           </Banner.Description>
           <div className="mt-2 flex flex-wrap gap-2 self-start">
             {captchaQuizzes.map((quiz) => (
@@ -548,7 +548,13 @@ export default function UoocPage() {
                 key={`${quiz.accountId}:${quiz.cid}`}
                 variant="tonal"
                 size="sm"
-                onClick={() => void invoke("open_uooc_quiz_portal", { cid: quiz.cid })}
+                onClick={() =>
+                  invoke("open_uooc_quiz_portal", { cid: quiz.cid }).catch((cause: unknown) => {
+                    toast.danger("打开官网页面失败", {
+                      description: errorMessage(cause, "请稍后重试，或手动打开 UOOC 官网。"),
+                    });
+                  })
+                }
               >
                 {quiz.title} · 前往官网
               </Button>

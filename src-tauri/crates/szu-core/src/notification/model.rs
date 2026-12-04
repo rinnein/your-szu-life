@@ -16,7 +16,7 @@ pub enum TodoKind {
     UoocExam,
     UoocHomework,
     UoocCourseEnd,
-    /// UOOC 测验提交遇验证码/AFS：答案已暂存官网，需要用户手动完成验证并提交。
+    /// UOOC 测验提交遇验证码/AFS：需要用户到官网手动完成验证并提交（答案是否暂存以各测验提示为准）。
     UoocCaptchaRequired,
     LmsHomework,
     ElectricityOutage,

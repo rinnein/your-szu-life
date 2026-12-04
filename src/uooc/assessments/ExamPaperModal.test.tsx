@@ -578,8 +578,9 @@ describe("ExamPaperModal", () => {
     await waitFor(() => {
       expect(screen.getByText("需要人机验证")).toBeInTheDocument();
       expect(
-        screen.getByText(/答案已自动暂存到官网。请在打开的官网页面完成验证码并提交试卷/),
+        screen.getByText(/请在打开的官网页面完成验证码并提交试卷；答案可能已暂存，具体以官网为准/),
       ).toBeInTheDocument();
+      expect(screen.queryByText(/答案已自动暂存到官网。/)).not.toBeInTheDocument();
     });
 
     const portalBtn = screen.getByRole("button", { name: "前往官网完成验证并提交" });

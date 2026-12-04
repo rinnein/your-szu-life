@@ -150,8 +150,9 @@ pub fn from_uooc(
 
     let mut items = Vec::new();
 
-    // 验证码/AFS 会阻断自动提交：后端已把答案暂存到官网草稿，这里只发一条
-    // 汇总待办，避免多门课程各占一行把首页待办列表刷满。没有匹配项时自然消失，
+    // 验证码/AFS 会阻断自动提交：这里只发一条汇总待办，避免多门课程各占一行
+    // 把首页待办列表刷满。答案是否成功暂存到官网取决于每门课的提交结果，文案
+    // 不做断言，精确的暂存状态由各测验的 message 展示。没有匹配项时自然消失，
     // 该 kind 在 trusted 集合里，可由聚合确认清理提醒记录。
     let captcha_count = snapshot
         .quizzes
@@ -170,7 +171,7 @@ pub fn from_uooc(
             kind: TodoKind::UoocCaptchaRequired,
             title: "UOOC 测验需要手动完成验证码".into(),
             subtitle: Some(format!(
-                "{captcha_count} 门课程的测验已暂存答案，请在官网完成验证码并提交"
+                "{captcha_count} 门课程的测验请在官网完成验证码并提交"
             )),
             start_at_ms: None,
             due_at_ms: end_of_local_day(now),

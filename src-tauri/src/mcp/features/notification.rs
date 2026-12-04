@@ -47,7 +47,7 @@ pub struct SetNotificationSettingsParams {
     pub enrollment: Option<bool>,
     /// UOOC 刷课需要人工处理提醒
     pub uooc: Option<bool>,
-    /// 待办类通知（六个注册项开关、初次探测开关与提前量）
+    /// 待办类通知（八个注册项开关、初次探测开关与提前量）
     pub todo: Option<crate::mcp::features::todos::TodoSettingsUpdate>,
     /// 课表通知（课前提醒、实时活动、签到提醒、签到失败提醒）
     pub timetable: Option<TimetableSettingsUpdate>,

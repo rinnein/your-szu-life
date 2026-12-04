@@ -108,7 +108,7 @@ export const TODO_NOTIFICATION_ITEMS: readonly TodoNotificationItemMeta[] = [
   {
     key: "uoocCaptchaRequired",
     title: "UOOC 验证码待手动提交",
-    description: "测验提交遇验证码、答案已暂存官网时提醒用户手动完成（按当天截止）",
+    description: "测验提交遇验证码需要手动完成时提醒用户到官网处理（按当天截止）",
     icon: LuTriangleAlert,
   },
   {
