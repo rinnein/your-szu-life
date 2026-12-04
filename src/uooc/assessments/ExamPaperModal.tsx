@@ -187,6 +187,7 @@ export function ExamPaperModal({
                 cid: exam.cid,
                 taskId: exam.taskId,
                 answers,
+                questions: paper.questions,
               });
             }}
             onSubmit={async (answers: QuizAnswers) => {
@@ -195,6 +196,7 @@ export function ExamPaperModal({
                   cid: exam.cid,
                   taskId: exam.taskId,
                   answers,
+                  questions: paper.questions,
                 });
                 toast.success("试卷已成功提交");
                 onSubmitted?.();

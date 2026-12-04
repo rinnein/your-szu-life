@@ -995,6 +995,7 @@ export function QuizPanel({
           cid: quiz.cid,
           taskId: quiz.taskId,
           answers: sanitized,
+          questions: quiz.questions,
         });
         toast.success("草稿已成功上传并保存至官网");
       } else if (dryRun) {

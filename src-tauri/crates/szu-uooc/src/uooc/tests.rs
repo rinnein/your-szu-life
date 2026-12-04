@@ -1324,7 +1324,7 @@ async fn test_uooc_exam_lifecycle_list_paper_draft_commit_heartbeat() {
     // 3. 测试草稿暂存
     let mut answers = super::quiz::model::Answers::new();
     answers.insert("q_exam_1".into(), vec!["B".into()]);
-    service.save_exam_draft("42", "999", answers.clone()).await.unwrap();
+    service.save_exam_draft("42", "999", answers.clone(), paper.questions.clone()).await.unwrap();
     assert_eq!(saved_called.load(Ordering::SeqCst), 1);
 
     // 4. 测试防作弊心跳保持
@@ -1336,6 +1336,151 @@ async fn test_uooc_exam_lifecycle_list_paper_draft_commit_heartbeat() {
     let submit_msg = service.submit_exam("42", "999", answers, Some(paper.questions)).await.unwrap();
     assert_eq!(submit_msg, "考试提交成功");
     assert_eq!(committed_called.load(Ordering::SeqCst), 1);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 官方客户端 /exam/save 与 /exam/commit 提交三个字段：tid、cid 和 data（JSON 数组）。
+/// 回归测试：必须发送 `data`，不能再用猜测的 `answers[qid]` 字段。
+#[tokio::test]
+async fn exam_save_and_commit_send_official_data_payload() {
+    use super::quiz::model::{Answers, Kind, OptionItem, Question};
+
+    let root = root();
+    let service = service_test(root.clone());
+    let save_bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let commit_bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let save_bodies_clone = save_bodies.clone();
+    let commit_bodies_clone = commit_bodies.clone();
+
+    let server = Server::new(move |request| {
+        if request.path.starts_with("/exam/save") {
+            save_bodies_clone.lock().unwrap().push(request.body.clone());
+            return ok(json!({}));
+        }
+        if request.path.starts_with("/exam/commit") {
+            commit_bodies_clone.lock().unwrap().push(request.body.clone());
+            return ok(json!({ "msg": "考试提交成功" }));
+        }
+        ok(json!({}))
+    });
+
+    *service.client.write().unwrap() =
+        Arc::new(Client::with_base(session::load(None).unwrap(), &server.base).unwrap());
+    service.change(|s| {
+        s.session = SessionStatus::Ready;
+        s.user = Some(User { id: "7".into(), name: "test".into() });
+        s.courses = vec![course("42")];
+    });
+
+    let questions = vec![
+        Question {
+            id: "1319250340".into(),
+            text: "<p>“真”</p>".into(),
+            kind: Kind::Single,
+            options: vec![
+                OptionItem { id: "A".into(), text: "<p>“真”</p>".into() },
+                OptionItem { id: "B".into(), text: "<p>“善”</p>".into() },
+            ],
+            blanks: 1,
+            images: vec![],
+        },
+        Question {
+            id: "1319250341".into(),
+            text: "多选题".into(),
+            kind: Kind::Multiple,
+            options: vec![
+                OptionItem { id: "A".into(), text: "A 选项".into() },
+                OptionItem { id: "B".into(), text: "B 选项".into() },
+                OptionItem { id: "C".into(), text: "C 选项".into() },
+            ],
+            blanks: 0,
+            images: vec![],
+        },
+        Question {
+            id: "1319250342".into(),
+            text: "填空题".into(),
+            kind: Kind::Text,
+            options: vec![],
+            blanks: 1,
+            images: vec![],
+        },
+        Question {
+            id: "1319250343".into(),
+            text: "问答题（官方 type 50 需额外标记 read）".into(),
+            kind: Kind::Subjective,
+            options: vec![],
+            blanks: 0,
+            images: vec![],
+        },
+    ];
+    let mut answers = Answers::new();
+    answers.insert("1319250340".into(), vec!["B".into()]);
+    answers.insert("1319250341".into(), vec!["C".into(), "A".into()]);
+    answers.insert("1319250342".into(), vec!["我的回答".into()]);
+    answers.insert("1319250343".into(), vec!["主观回答".into()]);
+
+    service
+        .save_exam_draft("42", "999", answers.clone(), questions.clone())
+        .await
+        .unwrap();
+    service
+        .submit_exam("42", "999", answers, Some(questions))
+        .await
+        .unwrap();
+
+    let assert_payload = |bodies: &Vec<String>, is_commit: bool| {
+        assert_eq!(bodies.len(), 1);
+        let fields = Request {
+            method: "POST".into(),
+            path: "/exam/save".into(),
+            body: bodies[0].clone(),
+            headers: Default::default(),
+        }
+        .fields();
+        assert_eq!(fields.get("cid").map(String::as_str), Some("42"));
+        assert_eq!(fields.get("tid").map(String::as_str), Some("999"));
+        if is_commit {
+            assert_eq!(fields.get("reason").map(String::as_str), Some("用户提交"));
+        } else {
+            assert!(!fields.contains_key("reason"));
+        }
+        assert!(
+            fields.keys().all(|k| !k.starts_with("answers[")),
+            "不应再发送 answers[qid] 字段: {:?}",
+            fields.keys().collect::<Vec<_>>()
+        );
+        let data = fields.get("data").expect("form body must contain data field");
+        let parsed: Value = serde_json::from_str(data).expect("data must be JSON");
+        let entries = parsed.as_array().expect("data must be a JSON array");
+        // 4 题 + 1 条主观题的 read 标记
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[0]["qid"], json!(1319250340_i64));
+        assert_eq!(entries[1]["qid"], json!(1319250341_i64));
+        assert_eq!(entries[2]["qid"], json!(1319250342_i64));
+        assert_eq!(entries[3]["qid"], json!(1319250343_i64));
+        assert_eq!(entries[4], json!({"qid": 1319250343_i64, "answer": "read"}));
+        assert_eq!(entries[0]["answer"], json!(["B"]));
+        // 官方 sortAnswer()：多选答案按字典序排序
+        assert_eq!(entries[1]["answer"], json!(["A", "C"]));
+        assert_eq!(entries[2]["answer"], json!(["我的回答"]));
+        assert_eq!(entries[3]["answer"], json!(["主观回答"]));
+        let opts = entries[0]["options"].as_array().unwrap();
+        assert_eq!(opts.len(), 2);
+        assert_eq!(opts[0]["key"], "A");
+        assert_eq!(opts[0]["keyText"], "A");
+        assert_eq!(opts[0]["checked"], false);
+        assert_eq!(opts[1]["key"], "B");
+        assert_eq!(opts[1]["checked"], true);
+        let multi_opts = entries[1]["options"].as_array().unwrap();
+        assert_eq!(multi_opts[0]["checked"], true);
+        assert_eq!(multi_opts[1]["checked"], false);
+        assert_eq!(multi_opts[2]["checked"], true);
+        assert_eq!(entries[2]["options"], json!([]));
+        assert_eq!(entries[3]["options"], json!([]));
+    };
+    assert_payload(&save_bodies.lock().unwrap(), false);
+    assert_payload(&commit_bodies.lock().unwrap(), true);
 
     let _ = std::fs::remove_dir_all(root);
 }
@@ -1762,7 +1907,7 @@ async fn test_uooc_exam_601_auto_course_evaluation_and_retry() {
     answers.insert("q1".into(), vec!["A".into()]);
 
     // 1. 测试 save_exam_draft 遇到 601 时自动完成评价并重试成功
-    service.save_exam_draft("42", "task_exam_1", answers.clone()).await.unwrap();
+    service.save_exam_draft("42", "task_exam_1", answers.clone(), vec![]).await.unwrap();
     assert_eq!(save_attempts.load(Ordering::SeqCst), 2); // 第一次 601，第二次成功
     assert!(know_review_called.load(Ordering::SeqCst) >= 1);
     assert!(eval_comment_called.load(Ordering::SeqCst) >= 1);

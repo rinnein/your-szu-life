@@ -1368,21 +1368,72 @@ impl Service {
         Ok(true)
     }
 
+    /// 官方客户端把整份试卷的答案编码为 `data` JSON 数组提交（源码 `getAnswerList()`）：
+    /// 每题一条 `{qid, answer, options}`；多选题的 `answer` 按字典序排序；问答题（type 50）
+    /// 额外 push 一条 `{qid, answer: "read"}` 标记主题干已读。本地模型为扁平结构，无法还原
+    /// 子题层级，因此问答题用「无选项、无填空」启发式判定（type 40 简答也符合，官方对
+    /// type 40 不额外标记 read，这里会多出一条 read 标记；若服务端严格校验条目数需再收窄）。
+    /// `answer` 与 `options` 覆盖所有题目（未作答的题为空数组），服务端据此校验。
+    fn exam_data_fields(
+        answers: &quiz::model::Answers,
+        questions: &[quiz::model::Question],
+        reason: Option<&str>,
+    ) -> Result<Vec<(String, String)>, String> {
+        use quiz::model::Kind;
+
+        let empty = Vec::new();
+        let mut data: Vec<serde_json::Value> = Vec::with_capacity(questions.len());
+        for q in questions {
+            let selected = answers.get(&q.id).unwrap_or(&empty);
+            let mut answer: Vec<String> = selected.clone();
+            if q.kind == Kind::Multiple {
+                answer.sort();
+            }
+            let options: Vec<serde_json::Value> = q
+                .options
+                .iter()
+                .map(|o| {
+                    serde_json::json!({
+                        "text": o.text,
+                        "key": o.id,
+                        "keyText": o.id,
+                        "checked": answer.iter().any(|a| quiz::qa::is_option_match(o, a)),
+                    })
+                })
+                .collect();
+            let qid = q.id.parse::<i64>().unwrap_or(0);
+            data.push(serde_json::json!({
+                "qid": qid,
+                "answer": answer,
+                "options": options,
+            }));
+            // type 50 问答题：官方对主题干额外标记已读。本地扁平模型无法区分 type 40/50，
+            // 用「主观题 + 无选项 + 无填空」作为保守近似。
+            if q.kind == Kind::Subjective && q.options.is_empty() && q.blanks == 0 {
+                data.push(serde_json::json!({"qid": qid, "answer": "read"}));
+            }
+        }
+        let mut fields = vec![(
+            "data".to_string(),
+            serde_json::to_string(&data).map_err(|e| format!("序列化试卷答案失败: {e}"))?,
+        )];
+        if let Some(r) = reason {
+            fields.push(("reason".to_string(), r.to_string()));
+        }
+        Ok(fields)
+    }
+
     pub async fn save_exam_draft(
         &self,
         cid: &str,
         task_id: &str,
         answers: quiz::model::Answers,
+        questions: Vec<quiz::model::Question>,
     ) -> Result<(), String> {
         let cancel = CancellationToken::new();
         let client = self.client.read().unwrap().clone();
         let clean_tid = quiz::qa::sanitize_task_id(task_id);
-        let mut fields = Vec::new();
-        for (qid, vals) in &answers {
-            for v in vals {
-                fields.push((format!("answers[{qid}]"), v.clone()));
-            }
-        }
+        let fields = Self::exam_data_fields(&answers, &questions, None)?;
         let res = client
             .exam_save(Some(cid), clean_tid, &fields, &cancel)
             .await;
@@ -1412,12 +1463,7 @@ impl Service {
         let cancel = CancellationToken::new();
         let client = self.client.read().unwrap().clone();
         let clean_tid = quiz::qa::sanitize_task_id(task_id);
-        let mut fields = Vec::new();
-        for (qid, vals) in &answers {
-            for v in vals {
-                fields.push((format!("answers[{qid}]"), v.clone()));
-            }
-        }
+        let fields = Self::exam_data_fields(&answers, questions.as_deref().unwrap_or(&[]), Some("用户提交"))?;
         let mut res = client
             .exam_commit(Some(cid), clean_tid, &fields, &cancel)
             .await;

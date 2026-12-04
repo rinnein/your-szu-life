@@ -549,6 +549,7 @@ it("manually clicking 上传草稿 saves answers locally and uploads draft to uo
       cid: "42",
       taskId: "99",
       answers: { q1: ["a"] },
+      questions: q.questions,
     });
   });
 });

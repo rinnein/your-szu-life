@@ -310,9 +310,10 @@ pub async fn save_uooc_exam_draft(
     cid: String,
     task_id: String,
     answers: super::quiz::model::Answers,
+    questions: Vec<super::quiz::model::Question>,
 ) -> Result<(), String> {
     let service = service(&app)?;
-    service.save_exam_draft(&cid, &task_id, answers).await
+    service.save_exam_draft(&cid, &task_id, answers, questions).await
 }
 
 #[tauri::command]
