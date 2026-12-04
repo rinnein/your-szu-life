@@ -1706,7 +1706,6 @@ export function QuizPanel({
                       return (
                         <label
                           key={o.id}
-                          data-disabled={optionDisabled ? "" : undefined}
                           className={`flex items-start gap-2.5 rounded-lg border p-2.5 transition-colors ${optionDisabled ? "cursor-not-allowed" : "cursor-pointer"} ${borderStyle}`}
                         >
                           <input
