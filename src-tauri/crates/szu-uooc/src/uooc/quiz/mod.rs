@@ -734,6 +734,8 @@ async fn submit(
                 // 只警告草稿保存失败，绝不记录凭据或 AI 判定内容。
                 log::warn!("自动测验提交遇验证码，暂存草稿失败");
             }
+            // 记录待提交答案：之后打开官网测验窗口时自动回填并触发提交，只需完成验证码。
+            service.remember_pending_portal(&ctx.cid, &q.task_id, q.answers.clone());
             update(service, ctx, |q| {
                 q.stage = Stage::Manual;
                 q.submission_uncertain = false;
@@ -1189,7 +1191,8 @@ impl Service {
             &label,
             tauri::WebviewUrl::External("about:blank".parse().unwrap()),
         )
-        .title("UOOC 官方测验");
+        .title("UOOC 官方测验")
+        .initialization_script(super::PORTAL_BRIDGE);
         #[cfg(not(target_os = "android"))]
         let builder = builder.user_agent(super::user_agent::DESKTOP);
         #[cfg(target_os = "android")]
@@ -1225,7 +1228,17 @@ impl Service {
             let _ = window.destroy();
             return Err("会话恢复失败或账户已变化".into());
         }
-        super::start_portal_poll(parent.app_handle(), label.clone(), target);
+        let pending = self.take_pending_portal(&cid, &task);
+        super::start_portal_poll(parent.app_handle(), label.clone(), target.clone());
+        if !target.already_submitted {
+            super::drive_portal(
+                parent.app_handle().clone(),
+                window.clone(),
+                label.clone(),
+                target,
+                pending,
+            );
+        }
         window
             .navigate(
                 format!("https://www.uooc.net.cn/exam/{task}")

@@ -19,9 +19,11 @@ const { submissionHandlers } = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn((_event: string, handler: (event: { payload: unknown }) => void) => {
-    submissionHandlers.push(
-      handler as (event: { payload: { cid: string; taskId: string } }) => void,
-    );
+    if (_event === "uooc-paper-submitted") {
+      submissionHandlers.push(
+        handler as (event: { payload: { cid: string; taskId: string } }) => void,
+      );
+    }
     return Promise.resolve(() => {});
   }),
 }));

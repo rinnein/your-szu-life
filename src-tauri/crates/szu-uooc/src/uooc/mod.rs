@@ -18,7 +18,7 @@ mod session;
 mod user_agent;
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use szu_core::storage::SharedCredentialStore;
 use client::{Client, Error};
@@ -59,6 +59,8 @@ pub struct Runtime {
     background_active: bool,
     checkins: checkin::Checkins,
     quiz_windows: HashMap<String, PortalTarget>,
+    /// 提交被验证码拦下后待回填到官网窗口的答案（key = "cid:tid"）。
+    pending_portal: HashMap<String, PendingPortal>,
     discussion: DiscussionStoreState,
     qa_api_key: Option<String>,
     initial_qa_bootstrapped_accounts: HashSet<String>,
@@ -72,6 +74,17 @@ pub struct Runtime {
 pub enum PortalKind {
     Quiz,
     Task,
+}
+
+/// 官网答卷页注入的桥接脚本（读取/回填答案、自动打开提交确认并等待验证码）。
+const PORTAL_BRIDGE: &str = include_str!("portal_bridge.js");
+
+/// 软件侧点了「提交」但被官网验证码拦下时，暂存本应提交的答案；打开官网窗口时
+/// 自动回填并触发提交，用户只需完成验证码。
+#[derive(Clone)]
+struct PendingPortal {
+    answers: quiz::model::Answers,
+    auto_submit: bool,
 }
 
 /// 已经打开、需要在用户提交后自动关闭的官网试卷/任务窗口。
@@ -261,6 +274,7 @@ impl Service {
                 background_active: false,
                 checkins: checkin::Checkins::default(),
                 quiz_windows: HashMap::new(),
+                pending_portal: HashMap::new(),
                 discussion: saved.discussion,
                 qa_api_key: saved.qa_api_key,
                 initial_qa_bootstrapped_accounts: saved.initial_qa_bootstrapped_accounts,
@@ -763,6 +777,78 @@ impl Service {
                 .store(false, std::sync::atomic::Ordering::SeqCst);
         });
         Ok(scheduled)
+    }
+
+    /// 提交完成后统一的收尾：保存快照、刷新列表、增量入库、广播并通知前端。
+    /// 应用内提交与官网窗口确认提交共用，避免两条路径行为不一致。
+    pub(crate) async fn finalize_submitted_paper(
+        self: &Arc<Self>,
+        cid: &str,
+        task_id: &str,
+        answers: Option<quiz::model::Answers>,
+        questions: Option<Vec<quiz::model::Question>>,
+    ) {
+        let clean_tid = quiz::qa::sanitize_task_id(task_id);
+        if let (Some(answers), Some(questions)) = (answers, questions) {
+            if !questions.is_empty() {
+                if let Ok(qa_db) = self.get_qa_db().await {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    let record = quiz::qa::SubmittedPaperRecord {
+                        cid: cid.to_string(),
+                        tid: clean_tid.to_string(),
+                        task_title: None,
+                        questions,
+                        answers,
+                        submitted_at_ms: now_ms,
+                    };
+                    if let Err(error) = qa_db.save_submitted_paper(&record).await {
+                        log::warn!("保存提交试卷快照失败: {error}");
+                    }
+                }
+            }
+        }
+        let _ = self.refresh_assessments().await;
+        self.ensure_task_bank(cid.to_string(), clean_tid.to_string());
+        {
+            let mut runtime = self.runtime.lock().unwrap();
+            self.publish(&mut runtime);
+        }
+        if let Some(app) = &self.app {
+            let _ = app.emit(
+                "uooc-paper-submitted",
+                serde_json::json!({"cid": cid, "taskId": clean_tid}),
+            );
+        }
+    }
+
+    /// 记录「软件侧点提交但被验证码拦下」的答案，供打开官网窗口时自动回填并触发提交。
+    fn remember_pending_portal(
+        &self,
+        cid: &str,
+        task_id: &str,
+        answers: quiz::model::Answers,
+    ) {
+        let key = format!("{cid}:{}", quiz::qa::sanitize_task_id(task_id));
+        if let Ok(mut runtime) = self.runtime.lock() {
+            runtime.pending_portal.insert(
+                key,
+                PendingPortal {
+                    answers,
+                    auto_submit: true,
+                },
+            );
+        }
+    }
+
+    fn take_pending_portal(&self, cid: &str, task_id: &str) -> Option<PendingPortal> {
+        let key = format!("{cid}:{}", quiz::qa::sanitize_task_id(task_id));
+        self.runtime
+            .lock()
+            .ok()
+            .and_then(|mut runtime| runtime.pending_portal.remove(&key))
     }
 
     /// 后台确保某题组已进入本地题库；已存在或在途时直接跳过。
@@ -1868,7 +1954,7 @@ impl Service {
     }
 
     pub async fn submit_exam(
-        &self,
+        self: &Arc<Self>,
         cid: &str,
         task_id: &str,
         answers: quiz::model::Answers,
@@ -1912,38 +1998,17 @@ impl Service {
                 {
                     log::warn!("人机验证时暂存答案草稿失败: {error}");
                 }
+                // 记录本应提交的答案：前端随后打开官网窗口时自动回填并触发提交，
+                // 用户只需完成验证码。
+                self.remember_pending_portal(cid, task_id, answers.clone());
             }
         }
 
         let val = res.map_err(|e| format!("提交试卷失败: {}", e.message()))?;
 
-        if !questions.is_empty() {
-            if let Ok(qa_db) = self.get_qa_db().await {
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or(0);
-                let record = quiz::qa::SubmittedPaperRecord {
-                    cid: cid.to_string(),
-                    tid: clean_tid.to_string(),
-                    task_title: None,
-                    questions,
-                    answers: answers.clone(),
-                    submitted_at_ms: now_ms,
-                };
-                if let Err(error) = qa_db.save_submitted_paper(&record).await {
-                    log::warn!("保存提交试卷快照失败: {error}");
-                }
-            }
-        }
-
-        // 提交后触发单个题单解析与题库自动构建
-        let _ = quiz::build_single_task_group(self, cid, clean_tid, Some(true), quiz::BankSyncMode::Active).await;
-
-        // 交卷会改变考试状态；有订阅者时立即刷新并推送考试/作业列表。
-        if !self.assessment_subscribers.is_empty() {
-            let _ = self.refresh_assessments().await;
-        }
+        // 与官网窗口确认提交走同一套收尾：快照、刷新列表、增量入库、广播与事件。
+        self.finalize_submitted_paper(cid, task_id, Some(answers), Some(questions))
+            .await;
 
         let msg = text(&val["msg"]);
         Ok(if msg.is_empty() { "试卷已成功提交".into() } else { msg })
@@ -2391,7 +2456,8 @@ impl Service {
             &label,
             tauri::WebviewUrl::External("about:blank".parse().unwrap()),
         )
-        .title("UOOC 官方试卷/任务页面");
+        .title("UOOC 官方试卷/任务页面")
+        .initialization_script(PORTAL_BRIDGE);
         #[cfg(not(target_os = "android"))]
         let builder = builder.user_agent(user_agent::DESKTOP);
         #[cfg(target_os = "android")]
@@ -2435,7 +2501,18 @@ impl Service {
             r.quiz_windows.insert(label.clone(), target.clone());
             target
         };
-        start_portal_poll(parent.app_handle(), label.clone(), target);
+        // 提交被验证码拦下时暂存的答案：打开窗口后自动回填并触发提交。
+        let pending = self.take_pending_portal(&cid, &task_id);
+        start_portal_poll(parent.app_handle(), label.clone(), target.clone());
+        if !target.already_submitted {
+            drive_portal(
+                parent.app_handle().clone(),
+                window.clone(),
+                label.clone(),
+                target,
+                pending,
+            );
+        }
         window
             .navigate(
                 format!("https://www.uooc.net.cn/exam/{task_id}")
@@ -2500,19 +2577,10 @@ async fn finish_portal_submitted(app: tauri::AppHandle, label: String, target: P
     if let Some(window) = app.get_webview_window(&label) {
         let _ = window.destroy();
     }
-    if let Err(error) = service.refresh_assessments().await {
-        log::warn!("自动关闭官网试卷后刷新考试/作业列表失败: {error}");
-    }
-    // 刚在官网提交完成的题组立即增量入库并同步 uooc-qa-share。
-    service.ensure_task_bank(target.cid.clone(), target.task_id.clone());
-    {
-        let mut runtime = service.runtime.lock().unwrap();
-        service.publish(&mut runtime);
-    }
-    let _ = app.emit(
-        "uooc-paper-submitted",
-        json!({"cid": target.cid, "taskId": target.task_id}),
-    );
+    // 与应用内提交共用同一套收尾：刷新列表、增量入库、广播并推送 uooc-paper-submitted。
+    service
+        .finalize_submitted_paper(&target.cid, &target.task_id, None, None)
+        .await;
     log::info!(
         "UOOC 官网试卷已提交，自动关闭窗口 {label}（任务 {}）",
         target.task_id
@@ -2522,6 +2590,103 @@ async fn finish_portal_submitted(app: tauri::AppHandle, label: String, target: P
 /// 打开时就已提交的窗口只是「查看答卷」，不应轮询/自动关闭。
 fn portal_should_poll(target: &PortalTarget) -> bool {
     !target.already_submitted
+}
+
+/// 在官网页面执行一段 JS 并把结果（JSON 文本）带回 Rust。
+async fn portal_eval_json(window: tauri::WebviewWindow, js: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        if window
+            .eval_with_callback(&js, move |raw| {
+                let _ = tx.send(raw);
+            })
+            .is_err()
+        {
+            return None;
+        }
+        rx.recv_timeout(Duration::from_secs(3)).ok()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// 等待官网答卷页就绪后：回填待提交答案（必要时自动触发提交），并持续把页面上的
+/// 作答改动实时回传给软件侧（`uooc-portal-answers`）。
+fn drive_portal(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    label: String,
+    target: PortalTarget,
+    pending: Option<PendingPortal>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut ready = false;
+        for _ in 0..50 {
+            if app.get_webview_window(&label).is_none() {
+                return;
+            }
+            if portal_eval_json(
+                window.clone(),
+                "window.__SZU_UOOC_EXAM__ ? window.__SZU_UOOC_EXAM__.ready() : false".into(),
+            )
+            .await
+            .as_deref()
+                == Some("true")
+            {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
+
+        if ready {
+            if let Some(pending) = &pending {
+                let payload = serde_json::to_string(&pending.answers).unwrap_or_else(|_| "{}".into());
+                let _ = window.eval(format!(
+                    "window.__SZU_UOOC_EXAM__ && window.__SZU_UOOC_EXAM__.apply({payload})"
+                ));
+                // 只有确认整卷已作答才自动打开提交并等待验证码，避免提交残缺答卷。
+                if pending.auto_submit
+                    && portal_eval_json(
+                        window.clone(),
+                        "window.__SZU_UOOC_EXAM__.allAnswered()".into(),
+                    )
+                    .await
+                    .as_deref()
+                        == Some("true")
+                {
+                    let _ = window.eval("window.__SZU_UOOC_EXAM__.commit()");
+                }
+            }
+        }
+
+        // 实时双向同步：官网页面上的作答改动回传软件侧。
+        let mut last = String::new();
+        while app.get_webview_window(&label).is_some() {
+            if let Some(raw) = portal_eval_json(
+                window.clone(),
+                "window.__SZU_UOOC_EXAM__ ? window.__SZU_UOOC_EXAM__.read() : null".into(),
+            )
+            .await
+            {
+                if raw != "null" && raw != last {
+                    last = raw.clone();
+                    if let Ok(answers) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        let _ = app.emit(
+                            "uooc-portal-answers",
+                            serde_json::json!({
+                                "cid": target.cid,
+                                "taskId": target.task_id,
+                                "answers": answers,
+                            }),
+                        );
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
 }
 
 /// 官网窗口是否应在本次页面跳转后就地检查提交状态。

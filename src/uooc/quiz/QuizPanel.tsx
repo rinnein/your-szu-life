@@ -16,6 +16,7 @@ import { LuBot, LuCircleCheck, LuClock, LuDatabase, LuSparkles } from "react-ico
 import { useHtmlTagVisibility } from "./DimmedHtmlText";
 import { RichText, countRichImages, plainTextFromRich } from "./RichText";
 import { usePaperSubmissionWatcher } from "../state/use-paper-submission-watcher";
+import { usePortalAnswerSync } from "../state/use-portal-answer-sync";
 import type {
   AiSessionEntry,
   QaMatchEvidence,
@@ -1263,6 +1264,25 @@ export function QuizPanel({
           })
           .catch(() => {});
       }
+    },
+  });
+
+  // 官网测验页上的作答改动实时回填到软件侧（仅未通过的测验）。
+  usePortalAnswerSync({
+    cid: quiz.cid,
+    taskId: quiz.taskId,
+    enabled: watchEnabled && quiz.stage !== "passed",
+    onAnswers: (answers) => {
+      if (quiz.stage === "passed") return;
+      const merged = { ...answersRef.current, ...answers };
+      setAnswers(merged);
+      saveQuizCache(cacheKey, merged);
+      const nextSources = { ...answerSourcesRef.current };
+      for (const qid of Object.keys(answers)) {
+        nextSources[qid] = { source: "user-unlocked", locked: false };
+      }
+      persistSources(nextSources);
+      isDirtyRef.current = true;
     },
   });
 

@@ -5,6 +5,7 @@ import { Dialog, LoadingIndicator, Button } from "material/react";
 import { createTaskChannel } from "../../tauri-channel";
 import { Banner, toast } from "../../ui";
 import { usePaperSubmissionWatcher } from "../state/use-paper-submission-watcher";
+import { usePortalAnswerSync } from "../state/use-portal-answer-sync";
 import {
   QuizPanel,
   getQuizCacheKey,
@@ -12,6 +13,8 @@ import {
   loadQuizCache,
   loadQuizSources,
   mergeAnswersByPriority,
+  saveQuizCache,
+  saveQuizSources,
   type QuizReview,
 } from "../quiz/QuizPanel";
 import type {
@@ -172,6 +175,29 @@ export function ExamPaperModal({
     taskId: exam?.taskId,
     enabled: watchEnabled && Boolean(exam?.cid && exam?.taskId),
     onSubmitted: handleSubmitted,
+  });
+
+  // 官网答卷页上的作答改动实时回填到软件侧（仅未提交试卷）。
+  const portalSyncKey = useMemo(
+    () => (exam ? getQuizCacheKey(exam.cid, exam.cid, exam.taskId, exam.taskId) : ""),
+    [exam?.cid, exam?.taskId],
+  );
+  usePortalAnswerSync({
+    cid: exam?.cid,
+    taskId: exam?.taskId,
+    enabled: watchEnabled && Boolean(paper && !paper.isSubmitted && portalSyncKey),
+    onAnswers: (answers) => {
+      if (!paper || paper.isSubmitted || !portalSyncKey) return;
+      const merged = { ...paper.answers, ...answers };
+      setPaper((prev) => (prev ? { ...prev, answers: merged, studentAnswers: merged } : prev));
+      saveQuizCache(portalSyncKey, merged);
+      const sourcesKey = getQuizSourcesKey(portalSyncKey);
+      const sources = { ...loadQuizSources(sourcesKey) };
+      for (const qid of Object.keys(answers)) {
+        sources[qid] = { source: "user-unlocked", locked: false };
+      }
+      saveQuizSources(sourcesKey, sources);
+    },
   });
 
   const enableWatch = useCallback(() => setWatchEnabled(true), []);
