@@ -2921,10 +2921,64 @@ pub fn parse_exam_view_json_details_with_submitted(
     let mut has_any_grade_score = false;
     let mut has_any_max_score = false;
 
-    // 检查整卷得分
+    // 检查整卷得分：task.score / grade_score 是「得分」，并非满分；
+    // 满分优先取 task 上的 total_score / full_score / score_total，
+    // 否则在至少一道题带分数时按逐题 score/total_score 求和。
     let task_total_score_val = parse_score_val(&val["data"]["task"]["score"])
         .or_else(|| parse_score_val(&val["task"]["score"]));
-    let is_perfect_paper = task_total_score_val.map(|s| s >= 100.0 - 1e-4).unwrap_or(false);
+    let task_earned_score = task_total_score_val.or_else(|| {
+        parse_score_val(&val["data"]["task"]["grade_score"])
+            .or_else(|| parse_score_val(&val["task"]["grade_score"]))
+    });
+    let paper_full_score = parse_score_val(&val["data"]["task"]["total_score"])
+        .or_else(|| parse_score_val(&val["task"]["total_score"]))
+        .or_else(|| parse_score_val(&val["data"]["task"]["full_score"]))
+        .or_else(|| parse_score_val(&val["task"]["full_score"]))
+        .or_else(|| parse_score_val(&val["data"]["task"]["score_total"]))
+        .or_else(|| parse_score_val(&val["task"]["score_total"]))
+        .or_else(|| {
+            // task 上没有满分字段时，按逐题 score/total_score 求和（至少一题有数值分数才采用）。
+            let mut sum = 0.0;
+            let mut any = false;
+            for item in list {
+                if let Some(score) = parse_score_val(&item["score"])
+                    .or_else(|| parse_score_val(&item["total_score"]))
+                    .or_else(|| parse_score_val(&item["totalScore"]))
+                {
+                    sum += score;
+                    any = true;
+                }
+            }
+            if any { Some(sum) } else { None }
+        });
+
+    // None 表示中间分或信息不足：此时不靠整卷分数猜逐题对错，避免污染题库。
+    // 仅当满分完全缺失时，兼容旧接口「得分 >= 100 即满分」的行为。
+    let whole_paper_verdict = match (task_earned_score, paper_full_score) {
+        (Some(e), Some(f)) if f > 0.0 => {
+            if e >= f - 1e-4 {
+                Some(true)
+            } else if e <= 1e-4 {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        (Some(e), None) => {
+            if e >= 100.0 - 1e-4 {
+                Some(true)
+            } else if e <= 1e-4 {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    // 整卷得分与满分都已知、但既非满分也非零分：中间分，禁止据此判断逐题对错。
+    let mid_score_paper = task_earned_score.is_some()
+        && paper_full_score.is_some_and(|f| f > 0.0)
+        && whole_paper_verdict.is_none();
 
     for (index, item) in list.iter().enumerate() {
         let qid = item["id"]
@@ -3108,36 +3162,40 @@ pub fn parse_exam_view_json_details_with_submitted(
             has_any_max_score = true;
         }
 
+        // None 表示中间分且缺少逐题依据：既不写正确答案，也不写错误答案。
         let is_student_correct = match (grade_score, question_total_score) {
-            (Some(grade), Some(total)) => {
-                if total > 0.0 {
-                    grade >= total - 1e-4
-                } else {
-                    grade > 0.0
-                }
-            }
-            (Some(grade), None) => {
-                if grade <= 0.0 {
-                    false
-                } else {
-                    item["is_right"]
-                        .as_bool()
-                        .or_else(|| item["is_right"].as_i64().map(|n| n != 0))
-                        .or_else(|| item["is_correct"].as_bool())
-                        .unwrap_or(true)
-                }
-            }
+            (Some(grade), Some(total)) => Some(if total > 0.0 {
+                grade >= total - 1e-4
+            } else {
+                grade > 0.0
+            }),
+            (Some(grade), None) => Some(if grade <= 0.0 {
+                false
+            } else {
+                item["is_right"]
+                    .as_bool()
+                    .or_else(|| item["is_right"].as_i64().map(|n| n != 0))
+                    .or_else(|| item["is_correct"].as_bool())
+                    .unwrap_or(true)
+            }),
             (None, _) => {
-                if is_perfect_paper {
-                    true
+                let item_flag = item["is_right"]
+                    .as_bool()
+                    .or_else(|| item["is_right"].as_i64().map(|n| n != 0))
+                    .or_else(|| item["is_right"].as_str().map(|s| s == "1" || s.eq_ignore_ascii_case("true")))
+                    .or_else(|| item["is_correct"].as_bool())
+                    .or_else(|| item["is_correct"].as_i64().map(|n| n != 0));
+                if let Some(verdict) = whole_paper_verdict {
+                    // 整卷满分/零分结论优先：不依赖题目自带的正确标记。
+                    Some(verdict)
+                } else if let Some(flag) = item_flag {
+                    // 中间分或信息不足时，只信题目自带的正确标记。
+                    Some(flag)
+                } else if mid_score_paper {
+                    // 中间分且无逐题依据：不写正确也不写错误，避免污染题库。
+                    None
                 } else {
-                    item["is_right"]
-                        .as_bool()
-                        .or_else(|| item["is_right"].as_i64().map(|n| n != 0))
-                        .or_else(|| item["is_right"].as_str().map(|s| s == "1" || s.eq_ignore_ascii_case("true")))
-                        .or_else(|| item["is_correct"].as_bool())
-                        .or_else(|| item["is_correct"].as_i64().map(|n| n != 0))
-                        .unwrap_or(false)
+                    Some(false)
                 }
             }
         };
@@ -3147,11 +3205,12 @@ pub fn parse_exam_view_json_details_with_submitted(
 
         if has_explicit_std {
             correct = std_answers;
-        } else if is_student_correct && !student_ans.is_empty() {
+        } else if is_student_correct == Some(true) && !student_ans.is_empty() {
             // 得满分时，用户的选择即为标准答案
             correct = student_ans.clone();
-        } else if !student_ans.is_empty() {
-            // 得分为 0 或未得满分，用户所选选项被判定为错误答案，绝不能录入标准答案！
+        } else if is_student_correct == Some(false) && !student_ans.is_empty() {
+            // 判错（含整卷零分）：用户所选选项被判定为错误答案，绝不能录入标准答案！
+            // is_student_correct == None（中间分无逐题依据）时不进入此分支，不写对错。
             wrong = student_ans.clone();
             // 逻辑排除推导：若为判断题（2个选项）且学生作答判错，则另一个选项必然为正确答案！
             let is_judge = kind == Kind::Single && options.len() == 2;
@@ -3245,15 +3304,12 @@ pub fn parse_exam_view_json_details_with_submitted(
         .or_else(|| val["task"]["name"].as_str())
         .map(str::to_string);
 
-    let task_grade_score = parse_score_val(&val["data"]["task"]["score"])
-        .or_else(|| parse_score_val(&val["task"]["score"]))
+    let task_grade_score = task_earned_score
         .or_else(|| if has_any_grade_score { Some(total_earned_score) } else { None });
 
-    let final_total_score = if has_any_max_score {
-        Some(total_max_score)
-    } else {
-        None
-    };
+    // 与整卷判定使用同一份满分数据：显式满分优先，其次逐题满分求和。
+    let final_total_score = paper_full_score
+        .or_else(|| if has_any_max_score { Some(total_max_score) } else { None });
 
     Some(ExamViewDetails {
         questions,
@@ -5467,6 +5523,141 @@ mod tests {
 
         let bank = qa_db.load_all_bank_questions().await.expect("加载题目成功");
         assert!(bank.contains_key("1163945558:226322426"));
+    }
+
+    /// 只有整卷总分可得、且题目没有逐题评分/正确标记时：
+    /// 满分/零分可以推断，中间分不猜，避免污染题库。
+    fn total_score_only_exam_view(earned: &str, full: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "code": 1,
+            "data": {
+                "questions": [
+                    {
+                        "id": 111,
+                        "type": "10",
+                        "question": "单选题一",
+                        "options": { "A": "甲", "B": "乙", "C": "丙", "D": "丁" },
+                        "answer": [],
+                        "student_answer": ["A"],
+                        "options_app": [
+                            { "key": "A", "value": "甲" },
+                            { "key": "B", "value": "乙" },
+                            { "key": "C", "value": "丙" },
+                            { "key": "D", "value": "丁" }
+                        ]
+                    },
+                    {
+                        "id": 222,
+                        "type": "10",
+                        "question": "单选题二",
+                        "options": { "A": "丙", "B": "丁", "C": "戊", "D": "己" },
+                        "answer": [],
+                        "student_answer": ["B"],
+                        "options_app": [
+                            { "key": "A", "value": "丙" },
+                            { "key": "B", "value": "丁" },
+                            { "key": "C", "value": "戊" },
+                            { "key": "D", "value": "己" }
+                        ]
+                    }
+                ],
+                "task": {
+                    "name": "总分推断测试",
+                    "score": earned,
+                    "total_score": full
+                }
+            }
+        })
+    }
+
+    fn total_score_only_submitted() -> SubmittedPaperRecord {
+        let q1 = Question {
+            id: "111".into(),
+            text: "单选题一".into(),
+            kind: Kind::Single,
+            options: vec![
+                OptionItem { id: "A".into(), text: "甲".into() },
+                OptionItem { id: "B".into(), text: "乙".into() },
+                OptionItem { id: "C".into(), text: "丙".into() },
+                OptionItem { id: "D".into(), text: "丁".into() },
+            ],
+            blanks: 0,
+            images: vec![],
+            question_type_code: None,
+        };
+        let q2 = Question {
+            id: "222".into(),
+            text: "单选题二".into(),
+            kind: Kind::Single,
+            options: vec![
+                OptionItem { id: "A".into(), text: "丙".into() },
+                OptionItem { id: "B".into(), text: "丁".into() },
+                OptionItem { id: "C".into(), text: "戊".into() },
+                OptionItem { id: "D".into(), text: "己".into() },
+            ],
+            blanks: 0,
+            images: vec![],
+            question_type_code: None,
+        };
+        let mut answers = Answers::new();
+        answers.insert("111".into(), vec!["A".into()]);
+        answers.insert("222".into(), vec!["B".into()]);
+        SubmittedPaperRecord {
+            cid: "16781".into(),
+            tid: "1163945558".into(),
+            task_title: Some("总分推断测试".into()),
+            questions: vec![q1, q2],
+            answers,
+            submitted_at_ms: 1_700_000_000_000,
+        }
+    }
+
+    #[test]
+    fn parse_exam_view_total_score_only_full_marks_all_submitted_answers_correct() {
+        let json_data = total_score_only_exam_view("20.00", serde_json::json!(20));
+        let submitted = total_score_only_submitted();
+
+        let details = parse_exam_view_json_details_with_submitted(&json_data, Some(&submitted))
+            .expect("解析成功");
+
+        assert_eq!(details.grade_score, Some(20.0));
+        assert_eq!(details.total_score, Some(20.0));
+        assert_eq!(details.answers.len(), 2);
+        assert_eq!(details.answers.get("111"), Some(&vec!["甲".into()]));
+        assert_eq!(details.answers.get("222"), Some(&vec!["丁".into()]));
+        assert!(details.wrong_answers.is_empty());
+    }
+
+    #[test]
+    fn parse_exam_view_total_score_only_zero_score_marks_all_submitted_answers_wrong() {
+        let json_data = total_score_only_exam_view("0", serde_json::json!(20));
+        let submitted = total_score_only_submitted();
+
+        let details = parse_exam_view_json_details_with_submitted(&json_data, Some(&submitted))
+            .expect("解析成功");
+
+        assert_eq!(details.grade_score, Some(0.0));
+        assert_eq!(details.total_score, Some(20.0));
+        assert!(details.answers.is_empty());
+        assert_eq!(details.wrong_answers.len(), 2);
+        assert_eq!(details.wrong_answers.get("111"), Some(&vec!["A".into()]));
+        assert_eq!(details.wrong_answers.get("222"), Some(&vec!["B".into()]));
+    }
+
+    #[test]
+    fn parse_exam_view_total_score_only_mid_score_does_not_guess() {
+        let json_data = total_score_only_exam_view("12", serde_json::json!(20));
+        let submitted = total_score_only_submitted();
+
+        let details = parse_exam_view_json_details_with_submitted(&json_data, Some(&submitted))
+            .expect("解析成功");
+
+        assert_eq!(details.grade_score, Some(12.0));
+        assert_eq!(details.total_score, Some(20.0));
+        assert!(details.answers.is_empty());
+        assert!(details.wrong_answers.is_empty());
+        // 学生作答仍保留，供 UI 展示
+        assert_eq!(details.student_answers.len(), 2);
     }
 
     #[tokio::test]
