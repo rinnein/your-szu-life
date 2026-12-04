@@ -734,8 +734,7 @@ async fn submit(
                 // 只警告草稿保存失败，绝不记录凭据或 AI 判定内容。
                 log::warn!("自动测验提交遇验证码，暂存草稿失败");
             }
-            // 记录待提交答案：之后打开官网测验窗口时自动回填并触发提交，只需完成验证码。
-            service.remember_pending_portal(&ctx.cid, &q.task_id, q.answers.clone());
+            // 草稿已尽量写入官网：打开官网测验页会自动加载该草稿。
             update(service, ctx, |q| {
                 q.stage = Stage::Manual;
                 q.submission_uncertain = false;
@@ -1228,7 +1227,6 @@ impl Service {
             let _ = window.destroy();
             return Err("会话恢复失败或账户已变化".into());
         }
-        let pending = self.take_pending_portal(&cid, &task);
         super::start_portal_poll(parent.app_handle(), label.clone(), target.clone());
         if !target.already_submitted {
             super::drive_portal(
@@ -1236,7 +1234,6 @@ impl Service {
                 window.clone(),
                 label.clone(),
                 target,
-                pending,
             );
         }
         window

@@ -1,6 +1,10 @@
 // 注入到 UOOC 官网答卷页（AngularJS `exam.do.controller as vm`）的桥接脚本。
-// 只暴露 read/apply/commit/ready/allAnswered，通过 Tauri 的 eval / eval_with_callback
-// 由 Rust 侧驱动，不使用远程页面可直接调用的 Tauri IPC，避免扩大远程权限面。
+// 只做两件事：
+//   1) 页面就绪后包装 `vm.commitTask`（官网「提交试卷」按钮的处理器）：用户点击提交时，
+//      先触发官网端的保存草稿（保证提交用的是页面当前顺序/答案），并快照当前作答，
+//      供 Rust 侧立即回传软件侧同步；
+//   2) 暴露 read/ready/takeSync 给 Rust 通过 eval / eval_with_callback 调用。
+// 不做答案回填、不代替用户点击提交，避免题序/匹配错位导致提交与题库不一致。
 (function () {
   if (window.__SZU_UOOC_EXAM__) return;
 
@@ -14,28 +18,6 @@
     } catch (e) {
       return null;
     }
-  }
-
-  function isFilled(values) {
-    if (!values) return false;
-    for (var i = 0; i < values.length; i++) {
-      if (String(values[i] == null ? '' : values[i]).trim() !== '') return true;
-    }
-    return false;
-  }
-
-  // 单题是否已作答（type 50 是阅读题集合，需各子题都作答）。
-  function isComplete(q) {
-    if (!q) return false;
-    if (String(q.type) === '50') {
-      var subs = q.subList || [];
-      if (subs.length === 0) return false;
-      for (var i = 0; i < subs.length; i++) {
-        if (!isComplete(subs[i])) return false;
-      }
-      return true;
-    }
-    return isFilled(q.student_answer);
   }
 
   function readOne(q, out) {
@@ -73,126 +55,38 @@
     return out;
   }
 
-  function setEditor(id, value) {
-    try {
-      var el = document.getElementById(id);
-      if (!el) return;
-      if (window.UE && window.UE.getEditor) {
-        var editor = window.UE.getEditor(id);
-        if (editor && editor.setContent) {
-          editor.setContent(value);
-          return;
-        }
-      }
-      if ('value' in el) el.value = value;
-    } catch (e) {
-      /* ignore */
-    }
-  }
+  var syncPayload = null;
 
-  function applyOne(q, values) {
-    if (!q || !values) return;
-    var type = String(q.type);
-    if (type === '50') {
-      (q.subList || []).forEach(function (sub) {
-        var subValues = values[String(sub.id)];
-        if (subValues) applyOne(sub, subValues);
-      });
-      return;
-    }
-    var list = (values || []).map(String);
-    if (type === '10' || type === '20' || type === '11') {
-      var keys = list.map(function (s) {
-        return s.trim();
-      });
-      (q.options || []).forEach(function (o) {
-        o.checked = keys.indexOf(String(o.key)) >= 0;
-      });
-      q.student_answer = keys.slice();
-      // 多选的 refreshAnswer 会从真实 DOM 复读：同步设置 input.checked。
-      var nodes = document.querySelectorAll('input[name="' + q.id + '"]');
-      for (var i = 0; i < nodes.length; i++) {
-        nodes[i].checked = keys.indexOf(String(nodes[i].value)) >= 0;
-      }
-    } else if (type === '30') {
-      q.student_answer = list.slice();
-      for (var n = 0; n < list.length; n++) {
-        setEditor('u' + q.id + n, list[n]);
-      }
-    } else {
-      q.student_answer = list.slice();
-      setEditor('u' + q.id, list[0] || '');
-    }
-    q.checked = isComplete(q);
-  }
-
-  function apply(answers) {
+  // 包住「提交试卷」处理器：先保存草稿（官网自己的顺序/答案），再快照作答供软件侧同步，
+  // 最后走官网原本的提交确认（含验证码）。
+  function installSubmitHook() {
     var scope = getScope();
-    if (!scope || !answers) return false;
-    try {
-      (scope.vm.questions || []).forEach(function (group) {
-        (group.items || []).forEach(function (q) {
-          if (String(q.type) === '50') {
-            (q.subList || []).forEach(function (sub) {
-              applyOne(sub, answers[String(sub.id)]);
-            });
-            q.checked = isComplete(q);
-          } else {
-            applyOne(q, answers[String(q.id)]);
-          }
-        });
-      });
-      if (scope.$apply) scope.$apply();
-    } catch (e) {
-      return false;
-    }
+    if (!scope || !scope.vm || scope.vm.__szuSubmitHooked) return false;
+    var vm = scope.vm;
+    var original = vm.commitTask;
+    if (typeof original !== 'function') return false;
+    vm.commitTask = function () {
+      try {
+        // 先把页面当前的作答按官网顺序存为草稿，确保提交的答案与保存/题库一致。
+        if (typeof vm.saveTask === 'function') vm.saveTask();
+      } catch (e) {
+        /* ignore */
+      }
+      try {
+        syncPayload = read();
+      } catch (e) {
+        /* ignore */
+      }
+      return original.apply(vm, arguments);
+    };
+    vm.__szuSubmitHooked = true;
     return true;
   }
 
-  function allAnswered() {
-    var scope = getScope();
-    if (!scope || !scope.vm.questions) return false;
-    var ok = true;
-    (scope.vm.questions || []).forEach(function (group) {
-      (group.items || []).forEach(function (q) {
-        if (!isComplete(q)) ok = false;
-      });
-    });
-    return ok;
-  }
-
-  // 打开官方提交确认框（含阿里云验证码）；用户完成验证码后自动调用 doCommitTask 真正提交，
-  // 用户只需完成验证码。未全部作答时不自动提交，交给用户在页面上处理。
-  function commit() {
-    var scope = getScope();
-    if (!scope) return false;
-    try {
-      scope.vm.commitTask();
-    } catch (e) {
-      return false;
-    }
-    var tries = 0;
-    var timer = setInterval(function () {
-      tries++;
-      var current = getScope();
-      if (!current || tries > 600) {
-        clearInterval(timer);
-        return;
-      }
-      if (
-        current.vcode_params &&
-        current.vcode_params.captchaVerifyParam
-      ) {
-        clearInterval(timer);
-        try {
-          current.vm.doCommitTask();
-        } catch (e) {
-          /* ignore */
-        }
-      }
-    }, 500);
-    return true;
-  }
+  // 反复尝试安装钩子，直到控制器与 vm 就绪。
+  var installer = setInterval(function () {
+    if (installSubmitHook()) clearInterval(installer);
+  }, 500);
 
   window.__SZU_UOOC_EXAM__ = {
     ready: function () {
@@ -200,8 +94,12 @@
       return !!(scope && scope.vm.questions && scope.vm.questions.length > 0);
     },
     read: read,
-    apply: apply,
-    allAnswered: allAnswered,
-    commit: commit,
+    // 取走「点击提交时的作答快照」，取后清空，避免重复推送。
+    takeSync: function () {
+      if (syncPayload == null) return null;
+      var payload = syncPayload;
+      syncPayload = null;
+      return payload;
+    },
   };
 })();

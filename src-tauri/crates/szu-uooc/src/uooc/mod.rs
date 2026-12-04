@@ -59,8 +59,6 @@ pub struct Runtime {
     background_active: bool,
     checkins: checkin::Checkins,
     quiz_windows: HashMap<String, PortalTarget>,
-    /// 提交被验证码拦下后待回填到官网窗口的答案（key = "cid:tid"）。
-    pending_portal: HashMap<String, PendingPortal>,
     discussion: DiscussionStoreState,
     qa_api_key: Option<String>,
     initial_qa_bootstrapped_accounts: HashSet<String>,
@@ -76,16 +74,8 @@ pub enum PortalKind {
     Task,
 }
 
-/// 官网答卷页注入的桥接脚本（读取/回填答案、自动打开提交确认并等待验证码）。
+/// 官网答卷页注入的桥接脚本（页面就绪后包装提交按钮，回传作答并触发官网端存草稿）。
 const PORTAL_BRIDGE: &str = include_str!("portal_bridge.js");
-
-/// 软件侧点了「提交」但被官网验证码拦下时，暂存本应提交的答案；打开官网窗口时
-/// 自动回填并触发提交，用户只需完成验证码。
-#[derive(Clone)]
-struct PendingPortal {
-    answers: quiz::model::Answers,
-    auto_submit: bool,
-}
 
 /// 已经打开、需要在用户提交后自动关闭的官网试卷/任务窗口。
 #[derive(Clone)]
@@ -274,7 +264,6 @@ impl Service {
                 background_active: false,
                 checkins: checkin::Checkins::default(),
                 quiz_windows: HashMap::new(),
-                pending_portal: HashMap::new(),
                 discussion: saved.discussion,
                 qa_api_key: saved.qa_api_key,
                 initial_qa_bootstrapped_accounts: saved.initial_qa_bootstrapped_accounts,
@@ -822,33 +811,6 @@ impl Service {
                 serde_json::json!({"cid": cid, "taskId": clean_tid}),
             );
         }
-    }
-
-    /// 记录「软件侧点提交但被验证码拦下」的答案，供打开官网窗口时自动回填并触发提交。
-    fn remember_pending_portal(
-        &self,
-        cid: &str,
-        task_id: &str,
-        answers: quiz::model::Answers,
-    ) {
-        let key = format!("{cid}:{}", quiz::qa::sanitize_task_id(task_id));
-        if let Ok(mut runtime) = self.runtime.lock() {
-            runtime.pending_portal.insert(
-                key,
-                PendingPortal {
-                    answers,
-                    auto_submit: true,
-                },
-            );
-        }
-    }
-
-    fn take_pending_portal(&self, cid: &str, task_id: &str) -> Option<PendingPortal> {
-        let key = format!("{cid}:{}", quiz::qa::sanitize_task_id(task_id));
-        self.runtime
-            .lock()
-            .ok()
-            .and_then(|mut runtime| runtime.pending_portal.remove(&key))
     }
 
     /// 后台确保某题组已进入本地题库；已存在或在途时直接跳过。
@@ -1998,9 +1960,7 @@ impl Service {
                 {
                     log::warn!("人机验证时暂存答案草稿失败: {error}");
                 }
-                // 记录本应提交的答案：前端随后打开官网窗口时自动回填并触发提交，
-                // 用户只需完成验证码。
-                self.remember_pending_portal(cid, task_id, answers.clone());
+                // 草稿已尽量写入官网：打开官网答卷页会自动加载该草稿，用户只需完成验证码。
             }
         }
 
@@ -2501,8 +2461,7 @@ impl Service {
             r.quiz_windows.insert(label.clone(), target.clone());
             target
         };
-        // 提交被验证码拦下时暂存的答案：打开窗口后自动回填并触发提交。
-        let pending = self.take_pending_portal(&cid, &task_id);
+        // 官网答卷页会自动加载先前暂存的草稿；注入脚本负责提交时存草稿与回传作答。
         start_portal_poll(parent.app_handle(), label.clone(), target.clone());
         if !target.already_submitted {
             drive_portal(
@@ -2510,7 +2469,6 @@ impl Service {
                 window.clone(),
                 label.clone(),
                 target,
-                pending,
             );
         }
         window
@@ -2611,17 +2569,16 @@ async fn portal_eval_json(window: tauri::WebviewWindow, js: String) -> Option<St
     .flatten()
 }
 
-/// 等待官网答卷页就绪后：回填待提交答案（必要时自动触发提交），并持续把页面上的
-/// 作答改动实时回传给软件侧（`uooc-portal-answers`）。
+/// 等待官网答卷页就绪后，持续把页面上的作答改动回传给软件侧
+/// （`uooc-portal-answers`）；用户点击官网「提交试卷」时，注入脚本会先存草稿并
+/// 立即快照作答，Rust 通过 `takeSync` 拿到后立刻推送，保证提交内容与软件侧一致。
 fn drive_portal(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     label: String,
     target: PortalTarget,
-    pending: Option<PendingPortal>,
 ) {
     tauri::async_runtime::spawn(async move {
-        let mut ready = false;
         for _ in 0..50 {
             if app.get_webview_window(&label).is_none() {
                 return;
@@ -2634,35 +2591,24 @@ fn drive_portal(
             .as_deref()
                 == Some("true")
             {
-                ready = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(1200)).await;
         }
 
-        if ready {
-            if let Some(pending) = &pending {
-                let payload = serde_json::to_string(&pending.answers).unwrap_or_else(|_| "{}".into());
-                let _ = window.eval(format!(
-                    "window.__SZU_UOOC_EXAM__ && window.__SZU_UOOC_EXAM__.apply({payload})"
-                ));
-                // 只有确认整卷已作答才自动打开提交并等待验证码，避免提交残缺答卷。
-                if pending.auto_submit
-                    && portal_eval_json(
-                        window.clone(),
-                        "window.__SZU_UOOC_EXAM__.allAnswered()".into(),
-                    )
-                    .await
-                    .as_deref()
-                        == Some("true")
-                {
-                    let _ = window.eval("window.__SZU_UOOC_EXAM__.commit()");
-                }
-            }
-        }
+        let emit = |answers: serde_json::Value| {
+            let _ = app.emit(
+                "uooc-portal-answers",
+                serde_json::json!({
+                    "cid": target.cid,
+                    "taskId": target.task_id,
+                    "answers": answers,
+                }),
+            );
+        };
 
-        // 实时双向同步：官网页面上的作答改动回传软件侧。
-        // 先取一次基线但不推送，避免「只是打开官网」就把草稿里的全部答案当成用户改动。
+        // 实时同步：先取一次基线但不推送，避免「只是打开官网」就把草稿里的全部答案
+        // 当成用户改动。
         let mut last = portal_eval_json(
             window.clone(),
             "window.__SZU_UOOC_EXAM__ ? window.__SZU_UOOC_EXAM__.read() : null".into(),
@@ -2671,6 +2617,19 @@ fn drive_portal(
         .filter(|raw| raw != "null")
         .unwrap_or_default();
         while app.get_webview_window(&label).is_some() {
+            // 官网点击提交时的即时快照：优先取走，立刻同步。
+            if let Some(raw) = portal_eval_json(
+                window.clone(),
+                "window.__SZU_UOOC_EXAM__ ? window.__SZU_UOOC_EXAM__.takeSync() : null".into(),
+            )
+            .await
+            {
+                if raw != "null" {
+                    if let Ok(answers) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        emit(answers);
+                    }
+                }
+            }
             if let Some(raw) = portal_eval_json(
                 window.clone(),
                 "window.__SZU_UOOC_EXAM__ ? window.__SZU_UOOC_EXAM__.read() : null".into(),
@@ -2680,14 +2639,7 @@ fn drive_portal(
                 if raw != "null" && raw != last {
                     last = raw.clone();
                     if let Ok(answers) = serde_json::from_str::<serde_json::Value>(&raw) {
-                        let _ = app.emit(
-                            "uooc-portal-answers",
-                            serde_json::json!({
-                                "cid": target.cid,
-                                "taskId": target.task_id,
-                                "answers": answers,
-                            }),
-                        );
+                        emit(answers);
                     }
                 }
             }
