@@ -174,6 +174,74 @@ fn uooc_aggregates_course_end_and_unfinished_exams() {
     assert_eq!(course_end.start_at_ms, None);
 }
 
+fn captcha_quiz(cid: &str, message: &str) -> szu_uooc::uooc::quiz::model::QuizState {
+    szu_uooc::uooc::quiz::model::QuizState {
+        account_id: "7".into(),
+        cid: cid.into(),
+        task_id: format!("task-{cid}"),
+        title: format!("quiz {cid}"),
+        stage: szu_uooc::uooc::quiz::model::Stage::Manual,
+        message: message.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn uooc_emits_one_aggregate_todo_for_captcha_required_quizzes() {
+    let mut snapshot = UoocSnapshot::default();
+    snapshot.session = SessionStatus::Ready;
+    snapshot.user = Some(szu_uooc::uooc::model::User {
+        id: "7".into(),
+        name: "测试用户".into(),
+    });
+    snapshot.quizzes.insert(
+        "7:c1".into(),
+        captcha_quiz("c1", "需要在官网完成验证后提交"),
+    );
+    snapshot.quizzes.insert(
+        "7:c2".into(),
+        captcha_quiz("c2", "UOOC 要求人机验证：请在官网完成验证码后重试"),
+    );
+    // 同一账号但非验证码的手动测验不应计入。
+    snapshot.quizzes.insert(
+        "7:c3".into(),
+        captcha_quiz("c3", "请手动选择答案"),
+    );
+
+    let items = from_uooc(&snapshot, &Assessments::default(), now());
+    let captcha = items
+        .iter()
+        .filter(|item| item.kind == TodoKind::UoocCaptchaRequired)
+        .collect::<Vec<_>>();
+    assert_eq!(captcha.len(), 1);
+    let captcha = captcha[0];
+    assert_eq!(captcha.id, "uooc:captcha:aggregate");
+    assert_eq!(captcha.title, "UOOC 测验需要手动完成验证码");
+    assert_eq!(
+        captcha.subtitle.as_deref(),
+        Some("2 门课程的测验已暂存答案，请在官网完成验证码并提交")
+    );
+    assert_eq!(captcha.route, "/study/uooc");
+    assert_eq!(captcha.external_url, None);
+    assert!(captcha.urgent);
+    assert!(captcha.due_at_ms > now());
+    assert_eq!(captcha.start_at_ms, None);
+}
+
+#[test]
+fn uooc_skips_captcha_todo_when_no_quiz_needs_it() {
+    let mut snapshot = UoocSnapshot::default();
+    snapshot.session = SessionStatus::Ready;
+    snapshot.quizzes.insert(
+        "7:c1".into(),
+        captcha_quiz("c1", "请手动选择答案"),
+    );
+    let items = from_uooc(&snapshot, &Assessments::default(), now());
+    assert!(!items
+        .iter()
+        .any(|item| item.kind == TodoKind::UoocCaptchaRequired));
+}
+
 #[test]
 fn uooc_skips_everything_until_session_is_ready() {
     let mut snapshot = UoocSnapshot::default();
@@ -704,7 +772,7 @@ fn source_trust_requires_a_complete_current_view() {
     snapshot.session = SessionStatus::Ready;
     assert_eq!(
         uooc_trusted_kinds(&snapshot, &Assessments::default()),
-        vec![TodoKind::UoocCourseEnd]
+        vec![TodoKind::UoocCourseEnd, TodoKind::UoocCaptchaRequired]
     );
     let loaded = Assessments {
         exams: Vec::new(),
@@ -715,6 +783,7 @@ fn source_trust_requires_a_complete_current_view() {
         uooc_trusted_kinds(&snapshot, &loaded),
         vec![
             TodoKind::UoocCourseEnd,
+            TodoKind::UoocCaptchaRequired,
             TodoKind::UoocExam,
             TodoKind::UoocHomework
         ]

@@ -1,4 +1,4 @@
-import type { CheckinState, QuizStage, UoocTask, UoocTaskStatus } from "./types";
+import type { CheckinState, QuizStage, QuizState, UoocTask, UoocTaskStatus } from "./types";
 
 /** 任务是否处于运行/排队（会占用并发、可暂停）。 */
 export const taskActive = (task: UoocTask) => task.status === "running" || task.status === "queued";
@@ -58,6 +58,24 @@ export const quizStageStatus: Record<QuizStage, StatusView> = {
 /** 测验是否处于后端正在处理的阶段。 */
 export function quizStageBusy(stage: QuizStage): boolean {
   return ["preparing", "generating", "submitting", "verifying"].includes(stage);
+}
+
+/** 后端写进 `QuizState.message` 的验证码提示标记；与 Rust `quiz::captcha_required` 保持一致。 */
+const CAPTCHA_MARKERS = [
+  "需要在官网完成验证后提交",
+  "人机验证",
+  "答案已自动暂存到官网",
+  "验证码",
+] as const;
+
+/**
+ * 测验是否因验证码/AFS 需要用户到官网手动完成并提交。
+ *
+ * 后端已把答案暂存为官网草稿并标记 `stage: "manual"`，首页 Banner 据此列出待办的
+ * 课程；两处（本函数与 Rust 侧）必须共用同一组标记，避免文案变化后漏提醒。
+ */
+export function quizNeedsCaptcha(quiz: QuizState): boolean {
+  return quiz.stage === "manual" && CAPTCHA_MARKERS.some((marker) => quiz.message.includes(marker));
 }
 
 /** 签到状态的展示。 */

@@ -1114,6 +1114,104 @@ it("renders the connection error banner with retry when the service cannot be re
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+it("shows a warning banner with per-course portal buttons for captcha-required quizzes", async () => {
+  snapshot.quizzes = {
+    "7:1588976494": {
+      accountId: "7",
+      cid: "1588976494",
+      taskId: "task-1",
+      resourceId: "res-1",
+      title: "第一章测验",
+      mode: "supervised",
+      stage: "manual",
+      revision: 1,
+      questions: [],
+      answers: {},
+      reviews: [],
+      message: "试卷需要官网验证\n需要在官网完成验证后提交",
+      gated: true,
+      videoComplete: false,
+      passed: [],
+    },
+    "7:669673711": {
+      accountId: "7",
+      cid: "669673711",
+      taskId: "task-2",
+      resourceId: "res-2",
+      title: "第二章测验",
+      mode: "supervised",
+      stage: "manual",
+      revision: 1,
+      questions: [],
+      answers: {},
+      reviews: [],
+      message: "UOOC 要求人机验证：请在官网完成验证码后重试\n答案已自动暂存到官网",
+      gated: true,
+      videoComplete: false,
+      passed: [],
+    },
+    "7:other": {
+      // 其他账号或非验证码的手动测验不应出现在横幅里。
+      accountId: "8",
+      cid: "other",
+      taskId: "task-3",
+      resourceId: "res-3",
+      title: "其他测验",
+      mode: "supervised",
+      stage: "manual",
+      revision: 1,
+      questions: [],
+      answers: {},
+      reviews: [],
+      message: "需要在官网完成验证后提交",
+      gated: true,
+      videoComplete: false,
+      passed: [],
+    },
+  };
+  mount("/study/uooc");
+  const title = await screen.findByText("需要手动完成验证码");
+  const banner = title.closest('[role="status"]')!;
+  expect(banner).toHaveTextContent(
+    "2 门课程的测验已暂存答案到官网，请在官网完成验证码并提交（完成后可回来同步状态）",
+  );
+  const first = within(banner).getByRole("button", { name: "第一章测验 · 前往官网" });
+  const second = within(banner).getByRole("button", { name: "第二章测验 · 前往官网" });
+  expect(within(banner).queryByRole("button", { name: /其他测验/ })).not.toBeInTheDocument();
+
+  fireEvent.click(first);
+  fireEvent.click(second);
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("open_uooc_quiz_portal", { cid: "1588976494" }),
+  );
+  expect(invoke).toHaveBeenCalledWith("open_uooc_quiz_portal", { cid: "669673711" });
+});
+
+it("does not show the captcha banner when no quiz is blocked", async () => {
+  snapshot.quizzes = {
+    "7:1588976494": {
+      accountId: "7",
+      cid: "1588976494",
+      taskId: "task-1",
+      resourceId: "res-1",
+      title: "第一章测验",
+      mode: "supervised",
+      stage: "manual",
+      revision: 1,
+      questions: [],
+      answers: {},
+      reviews: [],
+      message: "请手动选择答案后提交",
+      gated: true,
+      videoComplete: false,
+      passed: [],
+    },
+  };
+  mount("/study/uooc");
+  await screen.findByText("人工智能");
+  expect(screen.queryByText("需要手动完成验证码")).not.toBeInTheDocument();
+});
+
 it("solves course quiz AI in the frontend and saves answers back", async () => {
   snapshot.tasks = [
     {

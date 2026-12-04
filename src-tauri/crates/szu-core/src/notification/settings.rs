@@ -22,7 +22,7 @@ pub enum NotificationCategory {
 
 /// 待办类通知的统一配置。
 ///
-/// 七个注册项与首页日历的七类待办一一对应；`discovery` 控制「初次探测到」事件，
+/// 八个注册项与首页日历的八类待办一一对应；`discovery` 控制「初次探测到」事件，
 /// 「任务开始」事件始终开启，`lead_minutes` 是模块级统一阈值，同一待办在每档各提醒一次。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -39,6 +39,8 @@ pub struct TodoNotificationSettings {
     pub uooc_homework: bool,
     /// UOOC 课程结课
     pub uooc_course_end: bool,
+    /// UOOC 测验需要手动完成验证码（阻断提交，默认开启）
+    pub uooc_captcha_required: bool,
     /// 畅课作业截止
     pub lms_homework: bool,
     /// 电费预估断电日期
@@ -58,6 +60,7 @@ impl Default for TodoNotificationSettings {
             uooc_exam: true,
             uooc_homework: true,
             uooc_course_end: true,
+            uooc_captcha_required: true,
             lms_homework: true,
             electricity_outage: true,
             evaluation_pending: true,
@@ -82,6 +85,7 @@ impl TodoNotificationSettings {
             TodoKind::UoocExam => self.uooc_exam,
             TodoKind::UoocHomework => self.uooc_homework,
             TodoKind::UoocCourseEnd => self.uooc_course_end,
+            TodoKind::UoocCaptchaRequired => self.uooc_captcha_required,
             TodoKind::LmsHomework => self.lms_homework,
             TodoKind::ElectricityOutage => self.electricity_outage,
             TodoKind::EvaluationPending => self.evaluation_pending,
@@ -228,6 +232,7 @@ mod tests {
             TodoKind::UoocExam,
             TodoKind::UoocHomework,
             TodoKind::UoocCourseEnd,
+            TodoKind::UoocCaptchaRequired,
             TodoKind::LmsHomework,
             TodoKind::ElectricityOutage,
             TodoKind::EvaluationPending,
@@ -357,6 +362,7 @@ mod tests {
                 uooc_exam: false,
                 uooc_homework: true,
                 uooc_course_end: false,
+                uooc_captcha_required: false,
                 lms_homework: true,
                 electricity_outage: false,
                 evaluation_pending: true,

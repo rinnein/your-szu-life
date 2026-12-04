@@ -6,6 +6,7 @@ import {
   LuCode,
   LuFileText,
   LuGraduationCap,
+  LuTriangleAlert,
   LuWifi,
   LuZap,
 } from "react-icons/lu";
@@ -67,6 +68,7 @@ export type TodoConfigKey =
   | "uoocExam"
   | "uoocHomework"
   | "uoocCourseEnd"
+  | "uoocCaptchaRequired"
   | "lmsHomework"
   | "electricityOutage"
   | "evaluationPending";
@@ -102,6 +104,12 @@ export const TODO_NOTIFICATION_ITEMS: readonly TodoNotificationItemMeta[] = [
     title: "UOOC 结课",
     description: "UOOC 课程结课日期提醒",
     icon: LuGraduationCap,
+  },
+  {
+    key: "uoocCaptchaRequired",
+    title: "UOOC 验证码待手动提交",
+    description: "测验提交遇验证码、答案已暂存官网时提醒用户手动完成（按当天截止）",
+    icon: LuTriangleAlert,
   },
   {
     key: "lmsHomework",

@@ -5,13 +5,24 @@ import { createAccountCache } from "../account-cache";
 import { formatDateKey } from "./calendar-math";
 import type { ScheduleCategory, ScheduleItem } from "./types";
 
-/**
- * 后端 `todos` 模块聚合后的待办项，字段与 `todos::model::TodoItem` 对应。
- * `kind` 直接复用首页日历的 `ScheduleCategory` 字面量。
- */
+/** 后端 `todos::model::TodoItem` 的 `kind` 字面量（与 `TodoKind::key()` 对应）。 */
+type TodoKind = ScheduleCategory | "uooc-captcha-required";
+
+/** 后端 `TodoKind::key()` → 首页日历分类；穷尽映射，新增 kind 会被类型检查拦下。 */
+const CATEGORY_BY_KIND: Record<TodoKind, ScheduleCategory> = {
+  "oj-quiz": "oj-quiz",
+  "electricity-outage": "electricity-outage",
+  "uooc-exam": "uooc-exam",
+  "uooc-homework": "uooc-homework",
+  "uooc-course-end": "uooc-course-end",
+  "uooc-captcha-required": "uooc-captcha",
+  "lms-homework": "lms-homework",
+  "evaluation-pending": "evaluation-pending",
+};
+
 interface TodoItem {
   id: string;
-  kind: ScheduleCategory;
+  kind: TodoKind;
   title: string;
   subtitle?: string | null;
   dueAtMs: number;
@@ -71,7 +82,7 @@ export function useHomeDeadlines(account?: string) {
         const targetDate = new Date(item.dueAtMs);
         return {
           id: item.id,
-          category: item.kind,
+          category: CATEGORY_BY_KIND[item.kind],
           title: item.title,
           subtitle: item.subtitle ?? undefined,
           targetDate,

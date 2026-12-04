@@ -210,6 +210,30 @@ describe("HomeCalendarWidget", () => {
     expect(pushMock).toHaveBeenCalledWith("/study/uooc?tab=exams&subtab=exam");
   });
 
+  it("renders the UOOC captcha todo with danger styling and navigates to UOOC", () => {
+    const testDate = new Date(2026, 9, 28, 12, 0, 0);
+    const item: ScheduleItem = {
+      id: "uooc:captcha:aggregate",
+      category: "uooc-captcha",
+      title: "UOOC 测验需要手动完成验证码",
+      subtitle: "2 门课程的测验已暂存答案，请在官网完成验证码并提交",
+      targetDate: new Date(2026, 9, 28, 23, 59, 0),
+      dateKey: "2026-10-28",
+      actionUrl: "/study/uooc",
+      urgent: true,
+    };
+    renderWidget([item], new Map([["2026-10-28", ["uooc-captcha"]]]), testDate);
+
+    expect(screen.getByText("UOOC 验证码")).toBeInTheDocument();
+    expect(screen.getByText("UOOC 验证")).toBeInTheDocument();
+    // chip 与图例/圆点统一走 danger 语义色。
+    expect(document.querySelector('.md-chip[data-color="danger"]')).not.toBeNull();
+    const day28 = screen.getByRole("button", { name: "2026年10月28日" });
+    expect(day28.querySelector(".bg-danger")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /UOOC 验证：UOOC 测验需要手动完成验证码/ }));
+    expect(pushMock).toHaveBeenCalledWith("/study/uooc");
+  });
+
   it("shows a skeleton instead of the empty state before todos arrive", () => {
     render(
       <HomeCalendarWidget

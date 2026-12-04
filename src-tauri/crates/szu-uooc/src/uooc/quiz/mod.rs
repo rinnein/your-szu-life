@@ -22,6 +22,23 @@ use std::{
 use tauri::Manager;
 use tokio_util::sync::CancellationToken;
 
+/// 测验是否因验证码/AFS 需要用户到官网手动完成并提交。
+///
+/// 后端在两种分支里把答案暂存为官网草稿后标记 `Manual`：缺少动态提交协议时写
+/// 「需要在官网完成验证后提交」，提交命中人机验证时写「答案已自动暂存到官网」。
+/// 首页 Banner、聚合待办共用这一个判定，避免文案稍有变化就漏提醒。
+pub fn captcha_required(state: &QuizState) -> bool {
+    state.stage == Stage::Manual
+        && [
+            "需要在官网完成验证后提交",
+            "人机验证",
+            "答案已自动暂存到官网",
+            "验证码",
+        ]
+        .iter()
+        .any(|marker| state.message.contains(marker))
+}
+
 #[derive(Clone)]
 struct Context {
     cid: String,

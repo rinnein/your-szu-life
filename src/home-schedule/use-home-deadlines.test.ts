@@ -104,6 +104,31 @@ describe("useHomeDeadlines", () => {
     expect(result.current.categoryMap.get(ojItem.dateKey)).toContain("oj-quiz");
   });
 
+  it("maps the UOOC captcha aggregate todo to its calendar category", async () => {
+    const { result } = renderHook(() => useHomeDeadlines());
+    await waitForChannel();
+    await emitChannel("subscribe_todos", {
+      type: "initial",
+      data: [
+        todoItem({
+          id: "uooc:captcha:aggregate",
+          kind: "uooc-captcha-required",
+          title: "UOOC 测验需要手动完成验证码",
+          subtitle: "2 门课程的测验已暂存答案，请在官网完成验证码并提交",
+          dueAtMs: Date.now() + 3_600_000,
+          route: "/study/uooc",
+          urgent: true,
+        }),
+      ],
+    });
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.items).toHaveLength(1);
+    expect(result.current.items[0].category).toBe("uooc-captcha");
+    expect(result.current.items[0].actionUrl).toBe("/study/uooc");
+    expect([...result.current.categoryMap.values()][0]).toContain("uooc-captcha");
+  });
+
   it("keeps external links for LMS todos", async () => {
     const { result } = renderHook(() => useHomeDeadlines());
     await waitForChannel();

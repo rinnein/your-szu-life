@@ -28,6 +28,7 @@ const DEFAULT_TEST_SETTINGS: NotificationConfig = {
     uoocExam: true,
     uoocHomework: true,
     uoocCourseEnd: true,
+    uoocCaptchaRequired: true,
     lmsHomework: true,
     electricityOutage: true,
     evaluationPending: true,

@@ -10,7 +10,7 @@ use szu_todos::todos::model::TodoKind;
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ListTodosParams {
     /// 可选：只返回某一类待办（oj-quiz、uooc-exam、uooc-homework、uooc-course-end、
-    /// lms-homework、electricity-outage、evaluation-pending）。省略时返回全部。
+    /// uooc-captcha-required、lms-homework、electricity-outage、evaluation-pending）。省略时返回全部。
     pub kind: Option<TodoKind>,
 }
 
@@ -28,6 +28,8 @@ pub struct TodoSettingsUpdate {
     pub uooc_homework: Option<bool>,
     /// UOOC 课程结课提醒
     pub uooc_course_end: Option<bool>,
+    /// UOOC 测验需要手动完成验证码提醒
+    pub uooc_captcha_required: Option<bool>,
     /// 畅课作业截止提醒
     pub lms_homework: Option<bool>,
     /// 电费预估断电日期提醒
@@ -62,6 +64,9 @@ impl TodoSettingsUpdate {
         if let Some(value) = self.uooc_course_end {
             target.uooc_course_end = value;
         }
+        if let Some(value) = self.uooc_captcha_required {
+            target.uooc_captcha_required = value;
+        }
         if let Some(value) = self.lms_homework {
             target.lms_homework = value;
         }
@@ -81,7 +86,7 @@ impl TodoSettingsUpdate {
 impl UnifiedSzuMcpService {
     #[tool(
         name = "todos_list",
-        description = "获取首页日历聚合后的全部待办事项（OJ 测验、UOOC 考试/作业/结课、畅课作业、宿舍电费预警、学生评教未完成）。对应资源 your-szu-life://data/todos"
+        description = "获取首页日历聚合后的全部待办事项（OJ 测验、UOOC 考试/作业/结课、UOOC 测验验证码待手动提交、畅课作业、宿舍电费预警、学生评教未完成）。对应资源 your-szu-life://data/todos"
     )]
     pub async fn todos_list(
         &self,
@@ -96,7 +101,7 @@ impl UnifiedSzuMcpService {
 
     #[tool(
         name = "todos_get_settings",
-        description = "获取待办提醒配置（六个注册项开关、初次探测开关与提前量列表）。「任务开始时」提醒始终开启，不在该配置中。对应资源 your-szu-life://data/todos/notification-settings"
+        description = "获取待办提醒配置（各注册项开关、初次探测开关与提前量列表）。「任务开始时」提醒始终开启，不在该配置中。对应资源 your-szu-life://data/todos/notification-settings"
     )]
     pub async fn todos_get_settings(&self) -> Result<String, String> {
         let settings = szu_core::notification::settings::load(&self.app);

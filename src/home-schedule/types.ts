@@ -4,6 +4,7 @@ export type ScheduleCategory =
   | "uooc-exam"
   | "uooc-homework"
   | "uooc-course-end"
+  | "uooc-captcha"
   | "lms-homework"
   | "evaluation-pending";
 

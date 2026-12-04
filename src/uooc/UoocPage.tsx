@@ -21,7 +21,7 @@ import { AssessmentsTab } from "./assessments/AssessmentsTab";
 import { BankTab } from "./bank/BankTab";
 import { SettingsTab } from "./settings/SettingsTab";
 import { QuizPanel, type QuizReview } from "./quiz/QuizPanel";
-import { taskActive } from "./state/status";
+import { quizNeedsCaptcha, taskActive } from "./state/status";
 import {
   isUoocSnapshot,
   newerSnapshot,
@@ -403,6 +403,15 @@ export default function UoocPage() {
   const sessionNeedsAttention =
     !!sessionInfo && (sessionInfo.tone === "warning" || sessionInfo.tone === "danger");
   const loggedIn = Boolean(snapshot?.user);
+  // 同一账号下需要用户到官网完成验证码的测验。后端已把答案暂存为官网草稿，
+  // 这里给出逐门课程的直达按钮；聚合待办在首页日历里只占一条汇总项。
+  const captchaQuizzes = useMemo(
+    () =>
+      Object.values(snapshot?.quizzes ?? {}).filter(
+        (quiz) => !!snapshot?.user && quiz.accountId === snapshot.user.id && quizNeedsCaptcha(quiz),
+      ),
+    [snapshot],
+  );
   const deleting = pending.isPending("delete-tasks");
 
   return (
@@ -526,6 +535,27 @@ export default function UoocPage() {
         </Banner>
       )}
 
+      {captchaQuizzes.length > 0 && (
+        <Banner status="warning" role="status" className="mb-4">
+          <Banner.Title>需要手动完成验证码</Banner.Title>
+          <Banner.Description>
+            {captchaQuizzes.length}{" "}
+            门课程的测验已暂存答案到官网，请在官网完成验证码并提交（完成后可回来同步状态）
+          </Banner.Description>
+          <div className="mt-2 flex flex-wrap gap-2 self-start">
+            {captchaQuizzes.map((quiz) => (
+              <Button
+                key={`${quiz.accountId}:${quiz.cid}`}
+                variant="tonal"
+                size="sm"
+                onClick={() => void invoke("open_uooc_quiz_portal", { cid: quiz.cid })}
+              >
+                {quiz.title} · 前往官网
+              </Button>
+            ))}
+          </div>
+        </Banner>
+      )}
       {snapshot && (
         <>
           <AdaptiveTabs
