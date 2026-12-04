@@ -351,6 +351,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         }
     }
 

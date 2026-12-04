@@ -356,6 +356,7 @@ export default function UoocPage() {
     onSessionEntry?: (entry: AiSessionEntry) => void,
     wrongOptions?: QuizAnswers,
     qaEvidence?: QaMatchEvidence[],
+    allAnswers?: QuizAnswers,
   ): Promise<{ answers: QuizAnswers; reviews: QuizReview[] }> => {
     const channel = createTaskChannel<AiSessionEntry>((entry) => {
       onSessionEntry?.(entry);
@@ -369,11 +370,21 @@ export default function UoocPage() {
     const revision = activeModalQuiz?.revision;
     const cid = activeModalQuiz?.cid;
     if (cid && revision !== undefined) {
-      await invoke<UoocSnapshot>("save_uooc_quiz_answers", {
+      // quiz_edit 是全量覆盖写回：必须包含题库/用户已确认的答案，不能只写 AI 子集。
+      // allAnswers 由 QuizPanel 在合并题库与 AI 结果后给出；缺失时退回当前快照答案。
+      const mergedAnswers: QuizAnswers = {
+        ...(allAnswers ?? activeModalQuiz?.answers),
+        ...result[0],
+      };
+      const saved = await invoke<UoocSnapshot>("save_uooc_quiz_answers", {
         cid,
         revision,
-        answers: result[0],
+        answers: mergedAnswers,
       });
+      if (saved && isUoocSnapshot(saved)) {
+        // 写回返回的 revision 必须同步到页面快照，否则后续提交会带上过期 revision。
+        apply(saved);
+      }
     }
     return { answers: result[0], reviews: result[1] };
   };

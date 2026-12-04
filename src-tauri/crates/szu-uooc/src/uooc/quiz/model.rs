@@ -49,6 +49,10 @@ pub struct Question {
     pub blanks: usize,
     #[serde(default)]
     pub images: Vec<String>,
+    /// 官网原始题型代码（如 40 简答 / 50 问答），用于精确判断 read 标记；
+    /// None 表示来源未提供代码（旧缓存/手工构造），此时后退到启发式判定。
+    #[serde(default)]
+    pub question_type_code: Option<String>,
 }
 pub type Answers = BTreeMap<String, Vec<String>>;
 

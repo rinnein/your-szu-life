@@ -409,6 +409,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec!["data:image/png;base64,AAAA".into(), String::new()],
+            question_type_code: None,
         }
     }
 

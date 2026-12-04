@@ -11,6 +11,7 @@ import {
   loadQuizCache,
   loadQuizSources,
   saveQuizCache,
+  sourceFromReview,
   stripHtml,
 } from "./QuizPanel";
 import type { QaPrepareProgress, QaPrepareResult, QuizState, UoocSnapshot } from "../state/types";
@@ -924,6 +925,7 @@ it("prepares local bank before AI and only sends unconfirmed questions", async (
       expect.any(Function),
       expect.any(Object),
       [],
+      expect.objectContaining({ q1: ["a"] }), // 第 5 参为题库+AI 合并后的完整答案
     );
     expect(solveAi.mock.calls[0][0]).not.toContainEqual(expect.objectContaining({ id: "q1" }));
   });
@@ -1263,6 +1265,26 @@ it("shows AI answer chip and per-question reason when AI reviews provide 理由/
   expect(screen.getAllByText("AI 答题").length).toBeGreaterThan(1);
 });
 
+it("classifies an AI review without 理由/解析 as AI, not QA", () => {
+  expect(
+    sourceFromReview({
+      questionId: "q1",
+      answers: ["a"],
+      probabilities: {},
+      message: "AI 模型 (x) 判定推荐答案",
+    }),
+  ).toEqual({ source: "ai" });
+  // 题库/已确认答案消息仍必须归类为题库。
+  expect(
+    sourceFromReview({
+      questionId: "q1",
+      answers: ["a"],
+      probabilities: {},
+      message: "题库命中标准答案",
+    }),
+  ).toEqual({ source: "qa" });
+});
+
 // --- Task C2: 优先级 / 锁定 / 解锁 ---
 
 function prepareWithMatches(
@@ -1314,6 +1336,48 @@ it("locks exactly matched questions after 匹配题库 and allows unlocking", as
     source: "user-unlocked",
     locked: false,
   });
+});
+
+it("keeps a user-unlocked source when syncing official paper data", async () => {
+  const two = twoQuestionQuiz();
+  const cacheKey = getQuizCacheKey(two.accountId, two.cid, two.taskId, two.resourceId);
+  const synced: QuizState = {
+    ...two,
+    revision: 9,
+    answers: { q1: ["a"] },
+    reviews: [
+      {
+        questionId: "q1",
+        answers: ["a"],
+        probabilities: {},
+        message: "题库命中标准答案",
+      },
+    ],
+  };
+  localStorage.setItem(
+    getQuizSourcesKey(cacheKey),
+    JSON.stringify({ q1: { source: "user-unlocked", locked: false } }),
+  );
+  vi.mocked(invoke).mockResolvedValue(response(synced));
+  render(<QuizPanel quiz={two} active={false} dryRun={false} weight={20} onSnapshot={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole("button", { name: "在官网打开试卷" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("open_uooc_quiz_portal", { cid: "42" }));
+  fireEvent.click(screen.getByRole("button", { name: "同步官网试卷数据" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("control_uooc_quiz", {
+      cid: "42",
+      revision: 7,
+      action: "check",
+    }),
+  );
+  await waitFor(() =>
+    expect(loadQuizSources(getQuizSourcesKey(cacheKey)).q1).toEqual({
+      source: "user-unlocked",
+      locked: false,
+    }),
+  );
+  expect(screen.queryByRole("button", { name: "解锁" })).toBeNull();
 });
 
 it("does not lock fuzzy QA matches", async () => {

@@ -190,6 +190,8 @@ pub fn parse(html: &str, url: &reqwest::Url, task_id: &str) -> Result<Paper, Str
             options,
             blanks: if choice { 0 } else { names.len() },
             images: vec![],
+            // DOM 题单没有官网题型代码，read 标记走启发式兜底。
+            question_type_code: None,
         });
         bindings.push(names);
         let form = element

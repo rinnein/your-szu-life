@@ -252,8 +252,17 @@ export function sourceFromReview(review: QuizReview): AnswerSource {
   const exact = review.message.includes("精确命中");
   const match = /相似度\s*(\d+)%/.exec(review.message);
   const confidence = match ? Number(match[1]) / 100 : undefined;
+  // AI 判定消息无论是否附带「理由/解析」都必须归为 AI；题库消息按 题库/标准答案/
+  // 已确认答案/精确/向量 文案识别。理由字段的有无不能再决定来源类型。
+  const isQa =
+    !review.message.includes("AI 模型") &&
+    (review.message.includes("题库") ||
+      review.message.includes("标准答案") ||
+      review.message.includes("已确认答案") ||
+      exact ||
+      confidence !== undefined);
   return {
-    source: review.message.includes("理由") || review.message.includes("解析") ? "ai" : "qa",
+    source: isQa ? "qa" : "ai",
     ...(exact ? { exact: true } : {}),
     ...(confidence !== undefined ? { confidence } : {}),
   };
@@ -282,6 +291,8 @@ export interface QuizPanelProps {
     onSessionEntry?: (entry: AiSessionEntry) => void,
     wrongOptions?: QuizAnswers,
     qaEvidence?: QaMatchEvidence[],
+    /** 题库/用户答案与 AI 答案合并后的完整集合，供调用方全量写回服务端。 */
+    allAnswers?: QuizAnswers,
   ) => Promise<{ answers: QuizAnswers; reviews: QuizReview[] }>;
   onSubmit?: (answers: QuizAnswers) => Promise<void>;
   onSaveDraft?: (answers: QuizAnswers) => Promise<void>;
@@ -662,10 +673,20 @@ export function QuizPanel({
         );
         const targetRev = stdRev ?? aiRev;
         if (targetRev && targetRev.answers.length > 0) {
+          const currentAnswer = updatedAnswers[q.id];
           updatedAnswers[q.id] = targetRev.answers.map((ans) =>
             findMatchingOptionId(q.options, ans),
           );
-          nextSources[q.id] = sourceFromReview(targetRev);
+          // 与 normalize effect / QA 合并保持一致：用户手选、用户解锁以及已有 AI
+          // 答案的题目不能被官网同步带回来的题库 review 重新覆盖来源和锁定状态。
+          const prior = answerSourcesRef.current[q.id];
+          const userDecided =
+            prior?.source === "user" ||
+            prior?.source === "user-unlocked" ||
+            (prior?.source === "ai" && (currentAnswer?.length ?? 0) > 0);
+          if (!userDecided) {
+            nextSources[q.id] = sourceFromReview(targetRev);
+          }
         } else if (nextQuiz.answers[q.id]) {
           updatedAnswers[q.id] = nextQuiz.answers[q.id].map((ans) =>
             findMatchingOptionId(q.options, ans),
@@ -796,6 +817,7 @@ export function QuizPanel({
             if (userUnlocked) {
               // 用户手选/解锁或已有 AI 答案的题保留原有来源，题库匹配不得覆盖其优先级。
               // 答案值仍由题库刷新，避免 AI 旧答案残留；来源与锁定状态保持最高优先级。
+              // 注意：这里有意保留 source:'ai'（而非改回 'qa'），以维持 AI 答案的展示优先级。
             } else {
               nextSources[q.id] = {
                 ...sourceFromReview(matchedRev),
@@ -949,6 +971,12 @@ export function QuizPanel({
         }
 
         setProgress({ stage: "ai", current: 0, total: 0, message: "正在调用 AI 答题…" });
+        // 先算好完整答案（题库 + AI + 用户保留项），再交给调用方全量写回服务端。
+        const nextAnswers = { ...(bankResult ? { ...answers, ...bankResult.answers } : answers) };
+        for (const [qid, ans] of Object.entries(bankResult?.answers ?? {})) {
+          const q = quiz.questions.find((item) => item.id === qid);
+          if (q) nextAnswers[qid] = ans.map((v) => findMatchingOptionId(q.options, v));
+        }
         const result = await onSolveAi(
           questionsForAi,
           (entry) => {
@@ -965,8 +993,8 @@ export function QuizPanel({
           },
           wrongOptions,
           qaEvidence,
+          nextAnswers,
         );
-        const nextAnswers = { ...(bankResult ? { ...answers, ...bankResult.answers } : answers) };
         const nextSources: AnswerSourceMap = { ...answerSourcesRef.current };
         for (const [qid, ans] of Object.entries(result.answers)) {
           if (!confirmedQids.has(qid)) {

@@ -18,6 +18,7 @@ import {
   type UoocTaskStatus,
   type CourseProgress,
   type QuizState,
+  type QuizQuestion,
   type UoocVideo,
 } from "./state/types";
 import { mockElementRects } from "../test-layout";
@@ -1214,4 +1215,98 @@ it("solves course quiz AI in the frontend and saves answers back", async () => {
     revision: 1,
     answers: { q1: ["opt1"] },
   });
+});
+
+it("merges locked QA answers with AI answers on course quiz writeback and applies the snapshot", async () => {
+  snapshot.tasks = [
+    {
+      course: snapshot.courses[0],
+      accountId: "7",
+      desiredRunning: true,
+      generation: 1,
+      status: "running",
+      message: "",
+      videos: [
+        {
+          resourceId: "v1",
+          title: "视频一",
+          status: "completed",
+          position: 60,
+          duration: 60,
+          message: "",
+        },
+      ],
+    },
+  ];
+  const questions: QuizQuestion[] = [
+    {
+      id: "q1",
+      text: "锁定题",
+      kind: "single",
+      options: [{ id: "opt1", text: "2" }],
+      blanks: 0,
+      images: [],
+    },
+    {
+      id: "q2",
+      text: "AI 题",
+      kind: "single",
+      options: [{ id: "opt2", text: "3" }],
+      blanks: 0,
+      images: [],
+    },
+  ];
+  snapshot.quizzes = {
+    "7:1588976494": {
+      accountId: "7",
+      cid: "1588976494",
+      taskId: "task-quiz-1",
+      resourceId: "res-quiz-1",
+      title: "第一章测验",
+      mode: "supervised",
+      stage: "awaitingChoice",
+      revision: 1,
+      questions,
+      answers: {},
+      reviews: [],
+      message: "请选择自主答题或 AI 答题",
+      gated: true,
+      videoComplete: false,
+      passed: [],
+    },
+  };
+  snapshot.progress = {
+    "1588976494": {
+      data: { ...progress(), test: { percent: 0, count: 0, total: 10, weight: 20, score: 0 } },
+      updatedAtMs: 123,
+      refreshing: false,
+      error: null,
+    },
+  };
+  mount("/study/uooc?tab=courses");
+  await expandCourseActions("人工智能");
+  fireEvent.click(await screen.findByRole("button", { name: "测验：第一章测验，点击打开测验" }));
+  await screen.findByRole("dialog", { name: "第一章测验" });
+  await waitFor(() => expect(solveAiState.current).toBeDefined());
+
+  const savedSnapshot = structuredClone(snapshot);
+  savedSnapshot.revision = 2;
+  savedSnapshot.message = "答案已写回";
+  savedSnapshot.quizzes!["7:1588976494"].message = "答案已写回";
+  vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+    if (cmd === "solve_uooc_paper_ai") return [{ q2: ["opt2"] }, []];
+    if (cmd === "save_uooc_quiz_answers") return savedSnapshot;
+    return structuredClone(snapshot);
+  });
+
+  await solveAiState.current!([questions[1]], undefined, {}, [], { q1: ["opt1"], q2: ["opt2"] });
+
+  expect(invoke).toHaveBeenCalledWith("save_uooc_quiz_answers", {
+    cid: "1588976494",
+    revision: 1,
+    answers: { q1: ["opt1"], q2: ["opt2"] },
+  });
+  // 返回的快照通过 apply 落地：题目说明来自新 revision（旧快照仍是「请选择…」）。
+  expect((await screen.findAllByText("答案已写回")).length).toBeGreaterThan(0);
+  expect(screen.queryByText("请选择自主答题或 AI 答题")).toBeNull();
 });

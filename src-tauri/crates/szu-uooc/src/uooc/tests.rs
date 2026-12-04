@@ -1333,7 +1333,7 @@ async fn test_uooc_exam_lifecycle_list_paper_draft_commit_heartbeat() {
     assert_eq!(heartbeat_called.load(Ordering::SeqCst), 1);
 
     // 5. 测试正式交卷
-    let submit_msg = service.submit_exam("42", "999", answers, Some(paper.questions)).await.unwrap();
+    let submit_msg = service.submit_exam("42", "999", answers, paper.questions).await.unwrap();
     assert_eq!(submit_msg, "考试提交成功");
     assert_eq!(committed_called.load(Ordering::SeqCst), 1);
 
@@ -1384,6 +1384,7 @@ async fn exam_save_and_commit_send_official_data_payload() {
             ],
             blanks: 1,
             images: vec![],
+            question_type_code: None,
         },
         Question {
             id: "1319250341".into(),
@@ -1396,6 +1397,7 @@ async fn exam_save_and_commit_send_official_data_payload() {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         },
         Question {
             id: "1319250342".into(),
@@ -1404,6 +1406,7 @@ async fn exam_save_and_commit_send_official_data_payload() {
             options: vec![],
             blanks: 1,
             images: vec![],
+            question_type_code: None,
         },
         Question {
             id: "1319250343".into(),
@@ -1412,6 +1415,7 @@ async fn exam_save_and_commit_send_official_data_payload() {
             options: vec![],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         },
     ];
     let mut answers = Answers::new();
@@ -1425,7 +1429,7 @@ async fn exam_save_and_commit_send_official_data_payload() {
         .await
         .unwrap();
     service
-        .submit_exam("42", "999", answers, Some(questions))
+        .submit_exam("42", "999", answers, questions)
         .await
         .unwrap();
 
@@ -1483,6 +1487,41 @@ async fn exam_save_and_commit_send_official_data_payload() {
     assert_payload(&commit_bodies.lock().unwrap(), true);
 
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn exam_data_fields_uses_type_code_for_read_marker_and_skips_non_numeric_ids() {
+    use super::quiz::model::{Answers, Kind, OptionItem, Question};
+
+    let subjective = |id: &str, code: Option<&str>| Question {
+        id: id.into(),
+        text: "问答题".into(),
+        kind: Kind::Subjective,
+        options: Vec::<OptionItem>::new(),
+        blanks: 0,
+        images: vec![],
+        question_type_code: code.map(str::to_string),
+    };
+    let questions = vec![
+        subjective("1001", Some("50")),
+        subjective("1002", Some("40")),
+        subjective("not-a-number", Some("50")),
+    ];
+    let fields = Service::exam_data_fields(&Answers::new(), &questions, None).unwrap();
+    let data: Value = serde_json::from_str(&fields[0].1).unwrap();
+    let entries = data.as_array().unwrap();
+    // 非数字 ID 被跳过，不再产生 qid:0；type 50 比 type 40 多一条 read 标记。
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["qid"], json!(1001_i64));
+    assert_eq!(entries[1], json!({"qid": 1001_i64, "answer": "read"}));
+    assert_eq!(
+        entries[2],
+        json!({"qid": 1002_i64, "answer": [], "options": []})
+    );
+    assert!(
+        !entries.iter().any(|e| e["qid"] == json!(0)),
+        "不应为非法 ID 生成 qid:0"
+    );
 }
 
 #[tokio::test]
@@ -1913,7 +1952,7 @@ async fn test_uooc_exam_601_auto_course_evaluation_and_retry() {
     assert!(eval_comment_called.load(Ordering::SeqCst) >= 1);
 
     // 2. 测试 submit_exam 遇到 601 时自动完成评价并重试成功
-    let msg = service.submit_exam("42", "task_exam_1", answers, None).await.unwrap();
+    let msg = service.submit_exam("42", "task_exam_1", answers, vec![]).await.unwrap();
     assert_eq!(msg, "考试提交成功");
     assert_eq!(commit_attempts.load(Ordering::SeqCst), 2); // 第一次 601，第二次成功
 
@@ -2100,6 +2139,7 @@ async fn prepare_course_bank_pulls_only_requested_cid_and_reports_stages() {
             }],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         }],
         Some(&move |prog: super::model::QaPrepareProgress| {
             p.lock().unwrap().push(prog.stage.clone());
@@ -2189,6 +2229,7 @@ async fn prepare_course_bank_skips_failing_task_group_and_keeps_remaining() {
             }],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         }],
         None,
     )

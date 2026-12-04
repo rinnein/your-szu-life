@@ -2615,6 +2615,11 @@ pub fn parse_task_paper_json(val: &serde_json::Value) -> Option<(Vec<Question>, 
             options,
             blanks: 0,
             images: Vec::new(),
+            // 保留官网原始题型代码，供提交时精确区分 type 40/50 的 read 标记。
+            question_type_code: item["type"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| item["type"].as_i64().map(|n| n.to_string())),
         });
     }
 
@@ -3127,6 +3132,8 @@ pub fn parse_exam_view_json_details_with_submitted(
             options,
             blanks: 0,
             images: Vec::new(),
+            // DOM 题单没有官网题型代码，read 标记走启发式兜底。
+            question_type_code: None,
         });
     }
 
@@ -3303,6 +3310,8 @@ fn parse_exam_view_html(html: &str) -> Option<(Vec<Question>, Answers)> {
             options,
             blanks: 0,
             images: Vec::new(),
+            // DOM 题单没有官网题型代码，read 标记走启发式兜底。
+            question_type_code: None,
         });
     }
 
@@ -3951,6 +3960,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         };
         // Answer given as option text content
         let answers_text = vec!["初等变换不改变矩阵的秩".to_string()];
@@ -3974,6 +3984,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         };
         let answers_judge = vec!["正确".to_string()];
         let upload_judge = build_qa_upload_question(&q_judge, Some(&answers_judge), None, false, &mut UploadContext::new());
@@ -3988,6 +3999,7 @@ mod tests {
             options: vec![],
             blanks: 1,
             images: vec![],
+            question_type_code: None,
         };
         let answers_fill = vec!["牛顿-莱布尼茨".to_string()];
         let upload_text = build_qa_upload_question(&q_text, Some(&answers_fill), None, false, &mut UploadContext::new());
@@ -4097,6 +4109,7 @@ mod tests {
                 ],
                 blanks: 0,
                 images: vec![],
+                question_type_code: None,
             },
             Question {
                 id: "q2".into(),
@@ -4108,6 +4121,7 @@ mod tests {
                 ],
                 blanks: 0,
                 images: vec![],
+                question_type_code: None,
             },
         ];
 
@@ -4144,6 +4158,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         }];
 
         // 1. Record passed quiz into local bank
@@ -4219,6 +4234,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         }];
         record_passed_quiz(&qa_db, "200", "100", &questions, &answers, None)
             .await
@@ -4360,6 +4376,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         }];
         record_passed_quiz(&qa_db, "10", "101", &questions1, &answers1, None).await.unwrap();
 
@@ -4376,6 +4393,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         }];
         record_passed_quiz(&qa_db, "10", "102", &questions2, &answers2, None).await.unwrap();
 
@@ -4490,6 +4508,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         }];
 
         let result = match_answers(&qa_questions, &local_shuffled_questions);
@@ -4522,6 +4541,8 @@ mod tests {
         let (tp_questions, tp_answers) = parse_task_paper(&raw).unwrap();
         assert_eq!(tp_questions.len(), 1);
         assert_eq!(tp_questions[0].id, "2057971114");
+        // 官网原始题型代码必须保留，供提交时精确区分 type 40/50 的 read 标记。
+        assert_eq!(tp_questions[0].question_type_code.as_deref(), Some("10"));
         assert_eq!(tp_answers.get("2057971114"), Some(&vec!["2".into()]));
 
         // DOM 解析出的临时 ID（如 q0:answers[1]）
@@ -4535,6 +4556,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         }];
 
         align_paper_with_task_paper(&mut dom_questions, &tp_questions);
@@ -4556,6 +4578,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         }];
 
         let mut answers = Answers::new();
@@ -4598,6 +4621,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         }];
         record_passed_quiz(&qa_db, "101", "201", &questions, &answers, None).await.unwrap();
 
@@ -4967,6 +4991,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         };
 
         // 阶段 1：最初未通过，仅有错误选项 C 和 D 被排除
@@ -5050,6 +5075,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         };
 
         let q2 = Question {
@@ -5062,6 +5088,7 @@ mod tests {
             ],
             blanks: 0,
             images: vec![],
+            question_type_code: None,
         };
 
         let mut sub_answers = Answers::new();

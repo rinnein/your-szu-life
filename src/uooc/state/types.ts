@@ -180,6 +180,8 @@ export type QuizQuestion = {
   options: { id: string; text: string }[];
   blanks: number;
   images: string[];
+  /** 官网原始题型代码（40/50 等）；缺失时后端回退到启发式判定 */
+  questionTypeCode?: string | null;
 };
 export type QuizAnswers = Record<string, string[]>;
 

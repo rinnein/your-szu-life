@@ -322,7 +322,7 @@ pub async fn submit_uooc_exam(
     cid: String,
     task_id: String,
     answers: super::quiz::model::Answers,
-    questions: Option<Vec<super::quiz::model::Question>>,
+    questions: Vec<super::quiz::model::Question>,
 ) -> Result<String, String> {
     let service = service(&app)?;
     let result = service.submit_exam(&cid, &task_id, answers, questions).await?;

@@ -1370,10 +1370,10 @@ impl Service {
 
     /// 官方客户端把整份试卷的答案编码为 `data` JSON 数组提交（源码 `getAnswerList()`）：
     /// 每题一条 `{qid, answer, options}`；多选题的 `answer` 按字典序排序；问答题（type 50）
-    /// 额外 push 一条 `{qid, answer: "read"}` 标记主题干已读。本地模型为扁平结构，无法还原
-    /// 子题层级，因此问答题用「无选项、无填空」启发式判定（type 40 简答也符合，官方对
-    /// type 40 不额外标记 read，这里会多出一条 read 标记；若服务端严格校验条目数需再收窄）。
-    /// `answer` 与 `options` 覆盖所有题目（未作答的题为空数组），服务端据此校验。
+    /// 额外 push 一条 `{qid, answer: "read"}` 标记主题干已读。题目携带官网原始 type 代码时
+    /// 严格按 `50` 判定；缺失代码（旧缓存/手工构造）时回退到「主观题 + 无选项 + 无填空」
+    /// 启发式并记录 debug 日志。`answer` 与 `options` 覆盖所有题目（未作答的题为空数组），
+    /// 服务端据此校验。非数字 ID 的题无法编码为官方 qid，跳过并记录 warn。
     fn exam_data_fields(
         answers: &quiz::model::Answers,
         questions: &[quiz::model::Question],
@@ -1401,15 +1401,31 @@ impl Service {
                     })
                 })
                 .collect();
-            let qid = q.id.parse::<i64>().unwrap_or(0);
+            let qid = match q.id.parse::<i64>() {
+                Ok(id) => id,
+                Err(_) => {
+                    log::warn!("试卷题目 ID 不是数字，跳过提交: {}", q.id);
+                    continue;
+                }
+            };
             data.push(serde_json::json!({
                 "qid": qid,
                 "answer": answer,
                 "options": options,
             }));
-            // type 50 问答题：官方对主题干额外标记已读。本地扁平模型无法区分 type 40/50，
-            // 用「主观题 + 无选项 + 无填空」作为保守近似。
-            if q.kind == Kind::Subjective && q.options.is_empty() && q.blanks == 0 {
+            // type 50 问答题：官方对主题干额外标记已读。优先使用官网原始题型代码；
+            // 老数据没有代码时退回「主观题 + 无选项 + 无填空」启发式（可能多标 type 40）。
+            let needs_read = match q.question_type_code.as_deref() {
+                Some(code) => code == "50",
+                None => {
+                    log::debug!(
+                        "题目 {} 缺少官网题型代码，read 标记使用启发式判定",
+                        q.id
+                    );
+                    q.kind == Kind::Subjective && q.options.is_empty() && q.blanks == 0
+                }
+            };
+            if needs_read {
                 data.push(serde_json::json!({"qid": qid, "answer": "read"}));
             }
         }
@@ -1458,12 +1474,12 @@ impl Service {
         cid: &str,
         task_id: &str,
         answers: quiz::model::Answers,
-        questions: Option<Vec<quiz::model::Question>>,
+        questions: Vec<quiz::model::Question>,
     ) -> Result<String, String> {
         let cancel = CancellationToken::new();
         let client = self.client.read().unwrap().clone();
         let clean_tid = quiz::qa::sanitize_task_id(task_id);
-        let fields = Self::exam_data_fields(&answers, questions.as_deref().unwrap_or(&[]), Some("用户提交"))?;
+        let fields = Self::exam_data_fields(&answers, &questions, Some("用户提交"))?;
         let mut res = client
             .exam_commit(Some(cid), clean_tid, &fields, &cancel)
             .await;
@@ -1480,24 +1496,22 @@ impl Service {
 
         let val = res.map_err(|e| format!("提交试卷失败: {}", e.message()))?;
 
-        if let Some(qs) = questions {
-            if !qs.is_empty() {
-                if let Ok(qa_db) = self.get_qa_db().await {
-                    let now_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as i64)
-                        .unwrap_or(0);
-                    let record = quiz::qa::SubmittedPaperRecord {
-                        cid: cid.to_string(),
-                        tid: clean_tid.to_string(),
-                        task_title: None,
-                        questions: qs,
-                        answers: answers.clone(),
-                        submitted_at_ms: now_ms,
-                    };
-                    if let Err(error) = qa_db.save_submitted_paper(&record).await {
-                        log::warn!("保存提交试卷快照失败: {error}");
-                    }
+        if !questions.is_empty() {
+            if let Ok(qa_db) = self.get_qa_db().await {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                let record = quiz::qa::SubmittedPaperRecord {
+                    cid: cid.to_string(),
+                    tid: clean_tid.to_string(),
+                    task_title: None,
+                    questions,
+                    answers: answers.clone(),
+                    submitted_at_ms: now_ms,
+                };
+                if let Err(error) = qa_db.save_submitted_paper(&record).await {
+                    log::warn!("保存提交试卷快照失败: {error}");
                 }
             }
         }

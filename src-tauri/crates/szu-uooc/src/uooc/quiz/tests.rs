@@ -470,6 +470,7 @@ async fn ai_injects_labeled_question_images_and_degrades_when_unsupported() {
             "data:image/png;base64,AAAA".into(),
             "data:image/png;base64,BBBB".into(),
         ],
+        question_type_code: None,
     };
 
     let (answers, reviews, _sessions, error) = ai::generate(
@@ -639,6 +640,7 @@ async fn generate_uses_local_bank_only_and_never_queries_remote_qa() {
         ],
         blanks: 0,
         images: vec![],
+        question_type_code: None,
     });
     service.change(|s| {
         s.quizzes.insert(
@@ -775,6 +777,7 @@ async fn match_qa_uses_local_bank_only_and_never_queries_remote_qa() {
         ],
         blanks: 0,
         images: vec![],
+        question_type_code: None,
     });
     service.change(|s| {
         s.quizzes.insert(
@@ -920,6 +923,7 @@ async fn prepare_course_bank_collects_wrong_options_from_freshly_landed_question
         ],
         blanks: 0,
         images: vec![],
+        question_type_code: None,
     }];
     let result = crate::uooc::quiz::prematch::prepare_course_bank(
         &db,
