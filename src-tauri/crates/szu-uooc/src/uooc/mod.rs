@@ -1494,6 +1494,20 @@ impl Service {
             }
         }
 
+        // 人机验证（业务码 110/107）需要用户在官网完成验证码，先把答案暂存到官网，
+        // 避免用户在官网重新作答；草稿保存失败只记日志，不掩盖真正的提交错误。
+        if let Err(error) = &res {
+            if error.is_captcha_required() {
+                log::warn!("提交试卷需要人机验证（{}），尝试暂存答案草稿", error.message());
+                if let Err(error) = self
+                    .save_exam_draft(cid, task_id, answers.clone(), questions.clone())
+                    .await
+                {
+                    log::warn!("人机验证时暂存答案草稿失败: {error}");
+                }
+            }
+        }
+
         let val = res.map_err(|e| format!("提交试卷失败: {}", e.message()))?;
 
         if !questions.is_empty() {
@@ -1954,6 +1968,10 @@ impl Service {
         .title("UOOC 官方试卷/任务页面");
         #[cfg(not(target_os = "android"))]
         let builder = builder.user_agent(user_agent::DESKTOP);
+        #[cfg(target_os = "android")]
+        let builder = builder
+            .activity_name("FeatureActivity")
+            .created_by_activity_name(parent.activity_name().map_err(|_| "无法确认父窗口")?);
         let window = builder.build().map_err(|_| "无法打开官方页面窗口")?;
         let copy = window.clone();
         let jar = self.client().jar.clone();

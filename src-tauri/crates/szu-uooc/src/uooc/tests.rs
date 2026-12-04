@@ -1975,6 +1975,56 @@ async fn test_uooc_exam_601_auto_course_evaluation_and_retry() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// 交卷遇到人机验证（业务码 110/107）时必须先暂存草稿，再把带指引的错误抛给前端。
+#[tokio::test]
+async fn submit_exam_stages_draft_when_captcha_is_required() {
+    let root = root();
+    let service = service_test(root.clone());
+
+    let save_called = Arc::new(AtomicUsize::new(0));
+    let save_called_clone = save_called.clone();
+    let commit_called = Arc::new(AtomicUsize::new(0));
+    let commit_called_clone = commit_called.clone();
+
+    let server = Server::new(move |request| {
+        if request.path.starts_with("/exam/save") {
+            save_called_clone.fetch_add(1, Ordering::SeqCst);
+            return ok(json!({ "msg": "草稿已保存" }));
+        }
+        if request.path.starts_with("/exam/commit") {
+            commit_called_clone.fetch_add(1, Ordering::SeqCst);
+            return json!({
+                "code": 110,
+                "msg": "请完成智能验证",
+                "data": []
+            });
+        }
+        ok(json!({}))
+    });
+
+    *service.client.write().unwrap() =
+        Arc::new(Client::with_base(session::load(None).unwrap(), &server.base).unwrap());
+    service.change(|s| {
+        s.session = SessionStatus::Ready;
+        s.user = Some(User { id: "7".into(), name: "test".into() });
+        s.courses = vec![course("42")];
+    });
+
+    let mut answers = super::quiz::model::Answers::new();
+    answers.insert("q1".into(), vec!["A".into()]);
+
+    let error = service
+        .submit_exam("42", "task_captcha", answers, vec![])
+        .await
+        .unwrap_err();
+    assert!(error.contains("人机验证"), "{error}");
+    assert!(error.contains("业务码 110"), "{error}");
+    assert_eq!(commit_called.load(Ordering::SeqCst), 1);
+    assert_eq!(save_called.load(Ordering::SeqCst), 1);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn learned_courses_page_includes_ended_courses_for_shared_bank_checks() {
     let rows = json!({"data": [

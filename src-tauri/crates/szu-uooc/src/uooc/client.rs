@@ -138,6 +138,11 @@ pub enum Error {
     Quiz(String),
 }
 impl Error {
+    /// UOOC 交卷时由阿里云智能验证返回的人机验证业务码。
+    pub fn is_captcha_required(&self) -> bool {
+        matches!(self, Self::Server(110 | 107, ..))
+    }
+
     pub fn message(&self) -> String {
         match self {
             Self::Cancelled => "任务已取消".into(),
@@ -147,6 +152,15 @@ impl Error {
             Self::Network => "UOOC 请求失败，请检查网络后重试".into(),
             Self::Invalid => "UOOC 返回数据格式无效".into(),
             Self::UnexpectedRedirect => "UOOC 返回了非登录重定向，请检查访问方式或网络".into(),
+            Self::Server(code @ (110 | 107), msg, details) => {
+                let detail_str = details.join("；");
+                let text = if detail_str.is_empty() { msg } else { &detail_str };
+                if text.is_empty() {
+                    format!("UOOC 要求人机验证：请在官网完成验证码后返回重试（业务码 {code}）")
+                } else {
+                    format!("UOOC 要求人机验证：{text}。请在官网完成验证码后返回重试（业务码 {code}）")
+                }
+            }
             Self::Server(601, msg, details) => {
                 let detail_str = details.join("；");
                 if detail_str.contains("评价") || msg.contains("评价") {
@@ -190,6 +204,21 @@ pub struct Client {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn captcha_required_business_codes_have_guidance_message() {
+        for code in [110, 107] {
+            let error = Error::Server(code, "请完成智能验证".into(), vec![]);
+            assert!(error.is_captcha_required());
+            let message = error.message();
+            assert!(message.contains("人机验证"), "{message}");
+            assert!(message.contains(&format!("业务码 {code}")), "{message}");
+        }
+
+        let other = Error::Server(601, "服务器验证错误".into(), vec![]);
+        assert!(!other.is_captcha_required());
+        assert!(!Error::Network.is_captcha_required());
+    }
 
     #[test]
     fn discussion_payload_helpers_accept_nested_realistic_shapes() {

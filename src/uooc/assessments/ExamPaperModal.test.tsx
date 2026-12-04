@@ -476,4 +476,45 @@ describe("ExamPaperModal", () => {
 
     expect(invoke).toHaveBeenCalledWith("open_uooc_task_portal", { taskId: "t101" });
   });
+
+  it("shows captcha guidance dialog on 110/107 and opens the official task portal", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_uooc_exam_paper") return Promise.resolve(mockPaper);
+      if (cmd === "submit_uooc_exam") {
+        return Promise.reject("提交试卷失败: UOOC 要求人机验证：请完成智能验证（业务码 110）");
+      }
+      return Promise.resolve();
+    });
+
+    render(<ExamPaperModal exam={mockExam} isOpen={true} onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("TCP 协议建立连接需要几次握手？")).toBeInTheDocument();
+    });
+
+    const submitBtn = screen.getByRole("button", { name: "提交试卷" });
+    await act(async () => {
+      fireEvent.click(submitBtn);
+    });
+    const confirmBtn = await screen.findByRole("button", { name: "确认提交" });
+    await act(async () => {
+      fireEvent.click(confirmBtn);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("需要人机验证")).toBeInTheDocument();
+      expect(
+        screen.getByText(/答案已自动暂存到官网。请在打开的官网页面完成验证码并提交试卷/),
+      ).toBeInTheDocument();
+    });
+
+    const portalBtn = screen.getByRole("button", { name: "前往官网完成验证并提交" });
+    await act(async () => {
+      fireEvent.click(portalBtn);
+    });
+    expect(invoke).toHaveBeenCalledWith("open_uooc_task_portal", { taskId: "t101" });
+    await waitFor(() => {
+      expect(screen.queryByText("需要人机验证")).not.toBeInTheDocument();
+    });
+  });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { Dialog, LoadingIndicator, Button } from "material/react";
@@ -37,6 +37,7 @@ export function ExamPaperModal({
   const [paper, setPaper] = useState<ExamPaper | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [evalRequiredAlert, setEvalRequiredAlert] = useState<string | null>(null);
+  const [captchaRequiredAlert, setCaptchaRequiredAlert] = useState<string | null>(null);
 
   const loadPaper = async () => {
     if (!exam) return;
@@ -61,6 +62,7 @@ export function ExamPaperModal({
       setPaper(null);
       setError(null);
       setEvalRequiredAlert(null);
+      setCaptchaRequiredAlert(null);
       return;
     }
     void loadPaper();
@@ -118,121 +120,174 @@ export function ExamPaperModal({
 
   if (!isOpen || typeof document === "undefined") return null;
 
-  return createPortal(
-    <Dialog
-      open={isOpen}
-      headline={exam?.title || "考核试卷"}
-      className="max-w-4xl"
-      onClose={onClose}
-    >
-      <div className="flex flex-col max-h-[85vh] overflow-y-auto">
-        {loading && (
-          <div className="flex flex-col items-center justify-center p-12 space-y-4">
-            <LoadingIndicator size={40} aria-label="正在加载试卷" />
-            <p className="text-sm text-muted">正在加载试卷内容与题目...</p>
-          </div>
-        )}
-        {!loading && error && (
-          <div className="flex flex-col items-center justify-center p-12 space-y-4">
-            <p className="text-sm text-danger font-medium">{error}</p>
-            <Button variant="tonal" size="xs" onClick={() => void loadPaper()}>
-              重试
-            </Button>
-          </div>
-        )}
-        {!loading && !error && quizState && exam && (
-          <QuizPanel
-            quiz={quizState}
-            isExam={!isHomework}
-            limitTime={paper?.limitTime || ("limitTime" in exam ? exam.limitTime : 0) || 0}
-            warningAlert={
-              evalRequiredAlert ? (
-                <Banner status="warning" className="mb-2">
-                  <Banner.Title>提示：需要先完成课程教学评价</Banner.Title>
-                  <Banner.Description>{evalRequiredAlert}</Banner.Description>
+  return (
+    <Fragment>
+      {createPortal(
+        <Dialog
+          open={isOpen}
+          headline={exam?.title || "考核试卷"}
+          className="max-w-4xl"
+          onClose={onClose}
+        >
+          <div className="flex flex-col max-h-[85vh] overflow-y-auto">
+            {loading && (
+              <div className="flex flex-col items-center justify-center p-12 space-y-4">
+                <LoadingIndicator size={40} aria-label="正在加载试卷" />
+                <p className="text-sm text-muted">正在加载试卷内容与题目...</p>
+              </div>
+            )}
+            {!loading && error && (
+              <div className="flex flex-col items-center justify-center p-12 space-y-4">
+                <p className="text-sm text-danger font-medium">{error}</p>
+                <Button variant="tonal" size="xs" onClick={() => void loadPaper()}>
+                  重试
+                </Button>
+              </div>
+            )}
+            {!loading && !error && quizState && exam && (
+              <QuizPanel
+                quiz={quizState}
+                isExam={!isHomework}
+                limitTime={paper?.limitTime || ("limitTime" in exam ? exam.limitTime : 0) || 0}
+                warningAlert={
+                  evalRequiredAlert ? (
+                    <Banner status="warning" className="mb-2">
+                      <Banner.Title>提示：需要先完成课程教学评价</Banner.Title>
+                      <Banner.Description>{evalRequiredAlert}</Banner.Description>
 
-                  <Button
-                    size="xs"
-                    variant="tonal"
-                    onClick={() => void invoke("open_uooc_task_portal", { taskId: exam.taskId })}
-                  >
-                    前往官网完成评价
-                  </Button>
-                </Banner>
-              ) : null
-            }
-            onMatchQa={async (questions: QuizQuestion[]) => {
-              const res = await invoke<[QuizAnswers, QuizReview[]]>("match_uooc_paper_qa", {
-                questions,
-              });
-              return { answers: res[0], reviews: res[1] };
-            }}
-            onPrepareQa={prepareQa}
-            onSolveAi={async (
-              questions: QuizQuestion[],
-              onSessionEntry?: (entry: AiSessionEntry) => void,
-              wrongOptions?: QuizAnswers,
-              qaEvidence?: QaMatchEvidence[],
-            ) => {
-              const channel = createTaskChannel<AiSessionEntry>((entry) => {
-                onSessionEntry?.(entry);
-              });
-              const res = await invoke<[QuizAnswers, QuizReview[]]>("solve_uooc_paper_ai", {
-                questions,
-                wrongOptions: wrongOptions ?? {},
-                onEvent: channel,
-                qaMatchEvidence: qaEvidence ?? [],
-              });
-              return { answers: res[0], reviews: res[1] };
-            }}
-            onSaveDraft={async (answers: QuizAnswers) => {
-              await invoke("save_uooc_exam_draft", {
-                cid: exam.cid,
-                taskId: exam.taskId,
-                answers,
-                questions: paper.questions,
-              });
-            }}
-            onSubmit={async (answers: QuizAnswers) => {
-              try {
-                await invoke("submit_uooc_exam", {
-                  cid: exam.cid,
-                  taskId: exam.taskId,
-                  answers,
-                  questions: paper.questions,
-                });
-                toast.success("试卷已成功提交");
-                onSubmitted?.();
-              } catch (err: unknown) {
-                const msg =
-                  typeof err === "string"
-                    ? err
-                    : (err as { message?: string })?.message || "提交失败";
-                if (msg.includes("课程评价") || msg.includes("601")) {
-                  setEvalRequiredAlert(msg);
+                      <Button
+                        size="xs"
+                        variant="tonal"
+                        onClick={() =>
+                          void invoke("open_uooc_task_portal", { taskId: exam.taskId })
+                        }
+                      >
+                        前往官网完成评价
+                      </Button>
+                    </Banner>
+                  ) : null
                 }
-                throw err;
-              }
-            }}
-            onOpenPortal={async () => {
-              await invoke("open_uooc_task_portal", { taskId: exam.taskId });
-            }}
-            onSyncPortal={async () => {
-              await loadPaper();
-            }}
-            onGenerateSubjective={async (question: QuizQuestion) => {
-              return await invoke<string>("generate_uooc_subjective", {
-                stem: question.text,
-                question,
-                context: null,
-                referenceExamples: null,
-              });
-            }}
-            onClose={onClose}
-          />
+                onMatchQa={async (questions: QuizQuestion[]) => {
+                  const res = await invoke<[QuizAnswers, QuizReview[]]>("match_uooc_paper_qa", {
+                    questions,
+                  });
+                  return { answers: res[0], reviews: res[1] };
+                }}
+                onPrepareQa={prepareQa}
+                onSolveAi={async (
+                  questions: QuizQuestion[],
+                  onSessionEntry?: (entry: AiSessionEntry) => void,
+                  wrongOptions?: QuizAnswers,
+                  qaEvidence?: QaMatchEvidence[],
+                ) => {
+                  const channel = createTaskChannel<AiSessionEntry>((entry) => {
+                    onSessionEntry?.(entry);
+                  });
+                  const res = await invoke<[QuizAnswers, QuizReview[]]>("solve_uooc_paper_ai", {
+                    questions,
+                    wrongOptions: wrongOptions ?? {},
+                    onEvent: channel,
+                    qaMatchEvidence: qaEvidence ?? [],
+                  });
+                  return { answers: res[0], reviews: res[1] };
+                }}
+                onSaveDraft={async (answers: QuizAnswers) => {
+                  await invoke("save_uooc_exam_draft", {
+                    cid: exam.cid,
+                    taskId: exam.taskId,
+                    answers,
+                    questions: paper!.questions,
+                  });
+                }}
+                onSubmit={async (answers: QuizAnswers) => {
+                  try {
+                    await invoke("submit_uooc_exam", {
+                      cid: exam.cid,
+                      taskId: exam.taskId,
+                      answers,
+                      questions: paper!.questions,
+                    });
+                    toast.success("试卷已成功提交");
+                    onSubmitted?.();
+                  } catch (err: unknown) {
+                    const msg =
+                      typeof err === "string"
+                        ? err
+                        : (err as { message?: string })?.message || "提交失败";
+                    if (msg.includes("课程评价") || msg.includes("601")) {
+                      setEvalRequiredAlert(msg);
+                    } else if (
+                      msg.includes("人机验证") ||
+                      msg.includes("业务码 110") ||
+                      msg.includes("业务码 107")
+                    ) {
+                      setCaptchaRequiredAlert(msg);
+                      // 答案已由后端暂存到官网，这里不重新抛出，避免重复的 danger toast。
+                      return;
+                    }
+                    throw err;
+                  }
+                }}
+                onOpenPortal={async () => {
+                  await invoke("open_uooc_task_portal", { taskId: exam.taskId });
+                }}
+                onSyncPortal={async () => {
+                  await loadPaper();
+                }}
+                onGenerateSubjective={async (question: QuizQuestion) => {
+                  return await invoke<string>("generate_uooc_subjective", {
+                    stem: question.text,
+                    question,
+                    context: null,
+                    referenceExamples: null,
+                  });
+                }}
+                onClose={onClose}
+              />
+            )}
+          </div>
+        </Dialog>,
+        document.body,
+      )}
+      {captchaRequiredAlert &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <Dialog
+            open
+            role="alertdialog"
+            headline="需要人机验证"
+            aria-label="需要人机验证"
+            className="max-w-md"
+            onClose={() => setCaptchaRequiredAlert(null)}
+          >
+            <Banner status="warning">
+              <Banner.Description>
+                答案已自动暂存到官网。请在打开的官网页面完成验证码并提交试卷；完成后可同步状态。
+              </Banner.Description>
+            </Banner>
+            <div slot="actions" className="flex flex-wrap justify-end gap-2 w-full">
+              <Button
+                variant="tonal"
+                onClick={() => {
+                  void loadPaper();
+                  setCaptchaRequiredAlert(null);
+                }}
+              >
+                我已在官网完成
+              </Button>
+              <Button
+                variant="filled"
+                onClick={() => {
+                  void invoke("open_uooc_task_portal", { taskId: exam?.taskId });
+                  setCaptchaRequiredAlert(null);
+                }}
+              >
+                前往官网完成验证并提交
+              </Button>
+            </div>
+          </Dialog>,
+          document.body,
         )}
-      </div>
-    </Dialog>,
-    document.body,
+    </Fragment>
   );
 }
