@@ -923,9 +923,74 @@ it("prepares local bank before AI and only sends unconfirmed questions", async (
       expect.arrayContaining([expect.objectContaining({ id: "q2" })]),
       expect.any(Function),
       expect.any(Object),
+      [],
     );
     expect(solveAi.mock.calls[0][0]).not.toContainEqual(expect.objectContaining({ id: "q1" }));
   });
+});
+
+it("passes fuzzy QA match evidence to AI but skips locked matches", async () => {
+  vi.mocked(invoke).mockResolvedValue(response(twoQuestionQuiz()));
+  const prepare = vi.fn(
+    async (
+      _qs: unknown,
+      _onProgress: (p: QaPrepareProgress) => void,
+    ): Promise<QaPrepareResult> => ({
+      answers: { q1: ["a"] },
+      reviews: [
+        {
+          questionId: "q1",
+          answers: ["a"],
+          probabilities: {},
+          message: "题库单题精确命中 (来自本地题库)",
+        },
+      ],
+      wrongOptions: {},
+      stats: { taskGroups: 1, questionsLoaded: 2, matched: 2 },
+      matches: {
+        q1: {
+          locked: true,
+          confidence: 1,
+          exact: true,
+          supportingAnswers: ["a"],
+          referenceStem: "锁定题参考题干",
+        },
+        q2: {
+          locked: false,
+          confidence: 0.82,
+          exact: false,
+          supportingAnswers: ["b", "a"],
+          referenceStem: "模糊题参考题干",
+        },
+      },
+    }),
+  );
+  const solveAi = vi.fn(async () => ({ answers: { q2: ["a"] }, reviews: [] }));
+  render(
+    <QuizPanel
+      quiz={twoQuestionQuiz()}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={prepare}
+      onSolveAi={solveAi}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "AI 答题" }));
+  await waitFor(() => {
+    expect(solveAi).toHaveBeenCalled();
+  });
+  const [questions, , , evidence] = solveAi.mock.calls[0];
+  expect(questions.map((q: { id: string }) => q.id)).toEqual(["q2"]);
+  expect(evidence).toEqual([
+    {
+      qid: "q2",
+      supportingAnswers: ["b", "a"],
+      referenceStem: "模糊题参考题干",
+      confidence: 0.82,
+    },
+  ]);
 });
 
 it("prepares local bank when clicking 匹配题库 and merges matches into answers", async () => {

@@ -26,6 +26,7 @@ import {
   isUoocSnapshot,
   newerSnapshot,
   type AiSessionEntry,
+  type QaMatchEvidence,
   type QaPrepareProgress,
   type QaPrepareResult,
   type QuizAnswers,
@@ -354,6 +355,7 @@ export default function UoocPage() {
     questions: QuizQuestion[],
     onSessionEntry?: (entry: AiSessionEntry) => void,
     wrongOptions?: QuizAnswers,
+    qaEvidence?: QaMatchEvidence[],
   ): Promise<{ answers: QuizAnswers; reviews: QuizReview[] }> => {
     const channel = createTaskChannel<AiSessionEntry>((entry) => {
       onSessionEntry?.(entry);
@@ -362,6 +364,7 @@ export default function UoocPage() {
       questions,
       wrongOptions: wrongOptions ?? {},
       onEvent: channel,
+      qaMatchEvidence: qaEvidence ?? [],
     });
     const revision = activeModalQuiz?.revision;
     const cid = activeModalQuiz?.cid;

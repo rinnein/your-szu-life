@@ -671,6 +671,7 @@ pub async fn solve_uooc_paper_ai(
     questions: Vec<super::quiz::model::Question>,
     wrong_options: Option<std::collections::BTreeMap<String, Vec<String>>>,
     on_event: tauri::ipc::Channel<super::quiz::model::AiSessionEntry>,
+    qa_match_evidence: Option<Vec<super::quiz::model::QaMatchEvidence>>,
 ) -> Result<(super::quiz::model::Answers, Vec<super::quiz::model::Review>), String> {
     let service = service(&app)?;
     service
@@ -678,6 +679,7 @@ pub async fn solve_uooc_paper_ai(
             questions,
             wrong_options.unwrap_or_default(),
             Some(on_event),
+            qa_match_evidence.as_deref().unwrap_or_default(),
         )
         .await
 }

@@ -10,6 +10,7 @@ import type {
   ExamPaper,
   ExamTask,
   HomeworkTask,
+  QaMatchEvidence,
   QaPrepareProgress,
   QaPrepareResult,
   QuizAnswers,
@@ -171,6 +172,7 @@ export function ExamPaperModal({
               questions: QuizQuestion[],
               onSessionEntry?: (entry: AiSessionEntry) => void,
               wrongOptions?: QuizAnswers,
+              qaEvidence?: QaMatchEvidence[],
             ) => {
               const channel = createTaskChannel<AiSessionEntry>((entry) => {
                 onSessionEntry?.(entry);
@@ -179,6 +181,7 @@ export function ExamPaperModal({
                 questions,
                 wrongOptions: wrongOptions ?? {},
                 onEvent: channel,
+                qaMatchEvidence: qaEvidence ?? [],
               });
               return { answers: res[0], reviews: res[1] };
             }}

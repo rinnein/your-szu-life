@@ -218,6 +218,17 @@ export interface QaMatchInfo {
   /** 未锁定模糊匹配的参考题干（供 AI prompt 参考） */
   referenceStem?: string;
 }
+/** 未锁定的题库模糊匹配证据，按题注入 AI prompt 作为辅助论据。 */
+export interface QaMatchEvidence {
+  /** 题目 ID，用于在批次内定位对应题目 */
+  qid: string;
+  /** 题库给出的辅助答案 */
+  supportingAnswers: string[];
+  /** 题库中相似题目的参考题干 */
+  referenceStem: string;
+  /** 模糊匹配置信度 0..1 */
+  confidence: number;
+}
 /** prepare_uooc_paper_qa 的返回结果。 */
 export interface QaPrepareResult {
   answers: QuizAnswers;

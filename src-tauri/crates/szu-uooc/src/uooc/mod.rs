@@ -1775,12 +1775,21 @@ impl Service {
         &self,
         questions: Vec<quiz::model::Question>,
         wrong_map: std::collections::BTreeMap<String, Vec<String>>,
+        qa_evidence: &[quiz::model::QaMatchEvidence],
     ) -> Result<(quiz::model::Answers, Vec<quiz::model::Review>), String> {
         let cancel = CancellationToken::new();
         let callback = |entry: &quiz::model::AiSessionEntry| {
             self.emit_ai_session(entry);
         };
-        let (answers, reviews, _, err) = ai::generate(self, &questions, &wrong_map, &cancel, Some(&callback)).await;
+        let (answers, reviews, _, err) = ai::generate(
+            self,
+            &questions,
+            &wrong_map,
+            &cancel,
+            Some(&callback),
+            qa_evidence,
+        )
+        .await;
         if let Some(e) = err {
             if answers.is_empty() && reviews.is_empty() {
                 return Err(format!("AI 答题失败: {e}"));
@@ -1794,9 +1803,10 @@ impl Service {
         questions: Vec<quiz::model::Question>,
         wrong_map: std::collections::BTreeMap<String, Vec<String>>,
         channel: Option<tauri::ipc::Channel<quiz::model::AiSessionEntry>>,
+        qa_evidence: &[quiz::model::QaMatchEvidence],
     ) -> Result<(quiz::model::Answers, Vec<quiz::model::Review>), String> {
         *self.ai_channel.lock().unwrap() = channel;
-        let res = self.solve_paper_ai(questions, wrong_map).await;
+        let res = self.solve_paper_ai(questions, wrong_map, qa_evidence).await;
         let _ = self.ai_channel.lock().unwrap().take();
         res
     }

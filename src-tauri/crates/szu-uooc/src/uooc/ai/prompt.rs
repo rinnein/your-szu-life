@@ -1,4 +1,4 @@
-use super::super::quiz::model::Question;
+use super::super::quiz::model::{QaMatchEvidence, Question};
 use super::super::quiz::qa::{InMemoryVectorStore, QuestionRagDocument};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -60,6 +60,7 @@ pub fn build_batch_payload(
     rag: Option<&InMemoryVectorStore<QuestionRagDocument>>,
     options: SolverOptions,
     include_images: bool,
+    qa_evidence: &[QaMatchEvidence],
 ) -> BuiltPrompt {
     let model_text = |raw: &str| -> String {
         super::super::quiz::richtext::strip_markdown_images(
@@ -121,6 +122,20 @@ pub fn build_batch_payload(
             if !references.is_empty() {
                 item["rag_verified_references"] = json!(references);
             }
+        }
+        let evidence: Vec<Value> = qa_evidence
+            .iter()
+            .filter(|item| item.qid == q.id)
+            .map(|item| {
+                json!({
+                    "supportingAnswers": item.supporting_answers,
+                    "referenceStem": item.reference_stem,
+                    "confidence": item.confidence,
+                })
+            })
+            .collect();
+        if !evidence.is_empty() {
+            item["qa_match_evidence"] = json!(evidence);
         }
         q_items.push(item);
     }
@@ -262,11 +277,12 @@ fn batch_system_prompt(options: &SolverOptions) -> String {
          1. 选择题必须返回选项的精确 id（如 [\"A\"] 或多选题 [\"A\", \"B\"]），绝对不要返回字母索引外的多余文字；\n\
          2. 重要：若某题目包含 excluded_options 字段，代表该选项已被题库或先前作答验证为错误选项，判题时绝对不可选择被排除的选项！\n\
          3. 若某题目包含 reference_examples 或 rag_verified_references 字段，代表前置题库匹配到了高度相似的历史考题与参考答案，请将其作为 Few-Shot 参考样例重点分析并辅助推导；\n\
-         4. 主观题/问答题/简答题请直接在 answers 数组中返回详实、论述清晰、专业的高分作答文本草稿；\n\
-         5. 文本填空题按 blanks 数量在数组中依次返回对应空的填空答案；\n\
-         6. 无法确定的题目返回空数组 []；\n\
-         7. 必须返回包含全部题目 ID 的 answers 对象；\n\
-         8. 用户消息中可能在题目 JSON 之后附带图片，每张图片前都有 `[题目 <id> 题干图片 n/N]` 或 `[题目 <id> 选项 X 图片 n/N]` 文本标注。图片只属于该标注对应的题目与位置，绝对不要把它用于其他题目；若题目没有图片标注，不要臆测图片内容；\n\
+         4. 若某题目包含 qa_match_evidence 字段，这是题库模糊匹配给出的辅助论据，仅作辅助论据，不得直接当作标准答案；若与你的判断冲突，以你的推理为准，但需说明差异；\n\
+         5. 主观题/问答题/简答题请直接在 answers 数组中返回详实、论述清晰、专业的高分作答文本草稿；\n\
+         6. 文本填空题按 blanks 数量在数组中依次返回对应空的填空答案；\n\
+         7. 无法确定的题目返回空数组 []；\n\
+         8. 必须返回包含全部题目 ID 的 answers 对象；\n\
+         9. 用户消息中可能在题目 JSON 之后附带图片，每张图片前都有 `[题目 <id> 题干图片 n/N]` 或 `[题目 <id> 选项 X 图片 n/N]` 文本标注。图片只属于该标注对应的题目与位置，绝对不要把它用于其他题目；若题目没有图片标注，不要臆测图片内容；\n\
          {search_instruction}"
     )
 }
@@ -410,6 +426,7 @@ mod tests {
                 reasoning_effort: "default".into(),
             },
             true,
+            &[],
         );
         assert!(built.text.contains("excluded_options"));
         assert_eq!(built.images.len(), 1);
@@ -419,6 +436,40 @@ mod tests {
         assert!(parsed.image_labels[0].contains("图片"));
         assert_eq!(parsed.mode, SolverMode::SolveBatch);
         assert!(parsed.model_input.contains("\"questions\""));
+    }
+
+    #[test]
+    fn payload_injects_qa_match_evidence_for_matching_question() {
+        use super::super::super::quiz::model::QaMatchEvidence;
+
+        let evidence = QaMatchEvidence {
+            qid: "q1".into(),
+            supporting_answers: vec!["A".into(), "C".into()],
+            reference_stem: "模糊参考题干".into(),
+            confidence: 0.82,
+        };
+        let built = build_batch_payload(
+            &[question("q1"), question("q2")],
+            &BTreeMap::new(),
+            None,
+            SolverOptions {
+                include_reasoning: true,
+                web_search: false,
+                reasoning_effort: "default".into(),
+            },
+            false,
+            &[evidence],
+        );
+        let parsed: SolverPayload = serde_json::from_str(&built.text).unwrap();
+        let model_input: Value = serde_json::from_str(&parsed.model_input).unwrap();
+        let q1 = &model_input["questions"][0];
+        let injected = &q1["qa_match_evidence"][0];
+        assert_eq!(injected["supportingAnswers"], json!(["A", "C"]));
+        assert_eq!(injected["referenceStem"], json!("模糊参考题干"));
+        assert_eq!(injected["confidence"], json!(0.82));
+        // qid 仅用于按题匹配，不进入模型上下文。
+        assert!(injected.get("qid").is_none());
+        assert!(model_input["questions"][1].get("qa_match_evidence").is_none());
     }
 
     #[test]
@@ -439,6 +490,18 @@ mod tests {
         let parsed: SolverPayload = serde_json::from_str(&built.text).unwrap();
         assert_eq!(parsed.image_labels.len(), 1);
         assert_eq!(parsed.mode, SolverMode::Subjective);
+    }
+
+    #[test]
+    fn system_prompt_treats_qa_match_evidence_as_auxiliary() {
+        let enabled = batch_system_prompt(&SolverOptions {
+            include_reasoning: true,
+            web_search: true,
+            reasoning_effort: "default".into(),
+        });
+        assert!(enabled.contains("qa_match_evidence"));
+        assert!(enabled.contains("辅助论据"));
+        assert!(enabled.contains("不得直接当作标准答案"));
     }
 
     #[test]

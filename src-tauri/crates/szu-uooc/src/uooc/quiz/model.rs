@@ -70,6 +70,20 @@ pub struct QaMatchInfo {
     pub reference_stem: String,
 }
 
+/// 未锁定的题库模糊匹配证据，按题注入 AI prompt 作为辅助论据。
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct QaMatchEvidence {
+    /// 题目 ID，用于在批次内定位对应题目
+    pub qid: String,
+    /// 题库给出的辅助答案
+    pub supporting_answers: Vec<String>,
+    /// 题库中相似题目的参考题干
+    pub reference_stem: String,
+    /// 模糊匹配置信度 0..1
+    pub confidence: f64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Review {

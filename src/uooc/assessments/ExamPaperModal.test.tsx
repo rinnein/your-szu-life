@@ -244,6 +244,7 @@ describe("ExamPaperModal", () => {
         ]),
         wrongOptions: {},
         onEvent: expect.any(Object),
+        qaMatchEvidence: [],
       });
       // 检查 q1 不在发送给 AI 的问题列表中
       const calls = vi

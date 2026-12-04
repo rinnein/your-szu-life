@@ -1203,7 +1203,11 @@ it("solves course quiz AI in the frontend and saves answers back", async () => {
 
   expect(invoke).toHaveBeenCalledWith(
     "solve_uooc_paper_ai",
-    expect.objectContaining({ questions: [questions[0]], wrongOptions: {} }),
+    expect.objectContaining({
+      questions: [questions[0]],
+      wrongOptions: {},
+      qaMatchEvidence: [],
+    }),
   );
   expect(invoke).toHaveBeenCalledWith("save_uooc_quiz_answers", {
     cid: "1588976494",

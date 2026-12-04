@@ -164,7 +164,7 @@ impl UnifiedSzuMcpService {
     ) -> Result<String, String> {
         let service = service(&self.app)?;
         let (answers, reviews) = service
-            .solve_paper_ai(params.questions, Default::default())
+            .solve_paper_ai(params.questions, Default::default(), &[])
             .await?;
         serde_json::to_string_pretty(&serde_json::json!({
             "answers": answers,

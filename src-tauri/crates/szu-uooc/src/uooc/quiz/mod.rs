@@ -592,7 +592,7 @@ async fn generate(
         tokio::select! {
             biased;
             _ = cancel.cancelled() => return false,
-            r = ai::generate(service, &needed, &wrong_options_map, cancel, Some(&callback)) => r,
+            r = ai::generate(service, &needed, &wrong_options_map, cancel, Some(&callback), &[]) => r,
         }
     };
 

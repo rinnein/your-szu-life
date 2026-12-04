@@ -4,7 +4,7 @@ mod prompt;
 mod solver;
 mod tools;
 
-use super::quiz::model::{AiSessionEntry, Answers, Question, Review};
+use super::quiz::model::{AiSessionEntry, Answers, QaMatchEvidence, Question, Review};
 use super::Service;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{LazyLock, Mutex};
@@ -48,6 +48,7 @@ pub async fn generate(
     wrong_options_map: &BTreeMap<String, Vec<String>>,
     cancel: &CancellationToken,
     progress_callback: Option<&(dyn Fn(&AiSessionEntry) + Send + Sync)>,
+    qa_evidence: &[QaMatchEvidence],
 ) -> (Answers, Vec<Review>, Vec<AiSessionEntry>, Option<String>) {
     let prefs = service.ai_prefs.lock().unwrap().clone().normalized();
     let global = match szu_ai::store::load(service.credentials.as_ref()) {
@@ -117,12 +118,18 @@ pub async fn generate(
             reasoning_effort: prefs.reasoning_effort.clone(),
         };
         let include_images = !vision_is_disabled(&provider, &model);
+        let batch_qa_evidence: Vec<QaMatchEvidence> = qa_evidence
+            .iter()
+            .filter(|item| chunk.iter().any(|question| question.id == item.qid))
+            .cloned()
+            .collect();
         let built = prompt::build_batch_payload(
             chunk,
             wrong_options_map,
             in_memory_rag.as_ref(),
             options.clone(),
             include_images,
+            &batch_qa_evidence,
         );
         session_entry.prompt = built.text.clone();
         if built.rag_count > 0 {

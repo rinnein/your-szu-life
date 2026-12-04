@@ -19,6 +19,7 @@ import { useHtmlTagVisibility } from "./DimmedHtmlText";
 import { RichText, countRichImages, plainTextFromRich } from "./RichText";
 import type {
   AiSessionEntry,
+  QaMatchEvidence,
   QaPrepareProgress,
   QaPrepareResult,
   QuizAnswers,
@@ -280,6 +281,7 @@ export interface QuizPanelProps {
     questions: QuizQuestion[],
     onSessionEntry?: (entry: AiSessionEntry) => void,
     wrongOptions?: QuizAnswers,
+    qaEvidence?: QaMatchEvidence[],
   ) => Promise<{ answers: QuizAnswers; reviews: QuizReview[] }>;
   onSubmit?: (answers: QuizAnswers) => Promise<void>;
   onSaveDraft?: (answers: QuizAnswers) => Promise<void>;
@@ -928,6 +930,24 @@ export function QuizPanel({
           return;
         }
 
+        const qaEvidence: QaMatchEvidence[] = [];
+        const aiQuestionIds = new Set(questionsForAi.map((q) => q.id));
+        for (const qid of aiQuestionIds) {
+          const info = bankResult?.prepared?.matches?.[qid];
+          if (
+            info &&
+            !info.locked &&
+            ((info.supportingAnswers?.length ?? 0) > 0 || Boolean(info.referenceStem))
+          ) {
+            qaEvidence.push({
+              qid,
+              supportingAnswers: info.supportingAnswers ?? [],
+              referenceStem: info.referenceStem ?? "",
+              confidence: info.confidence,
+            });
+          }
+        }
+
         setProgress({ stage: "ai", current: 0, total: 0, message: "正在调用 AI 答题…" });
         const result = await onSolveAi(
           questionsForAi,
@@ -944,6 +964,7 @@ export function QuizPanel({
             });
           },
           wrongOptions,
+          qaEvidence,
         );
         const nextAnswers = { ...(bankResult ? { ...answers, ...bankResult.answers } : answers) };
         const nextSources: AnswerSourceMap = { ...answerSourcesRef.current };

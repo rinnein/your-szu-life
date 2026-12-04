@@ -478,6 +478,7 @@ async fn ai_injects_labeled_question_images_and_degrades_when_unsupported() {
         &std::collections::BTreeMap::new(),
         &CancellationToken::new(),
         None,
+        &[],
     )
     .await;
 
