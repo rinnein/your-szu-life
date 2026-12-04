@@ -1762,7 +1762,7 @@ impl Service {
         questions: Vec<quiz::model::Question>,
     ) -> Result<(quiz::model::Answers, Vec<quiz::model::Review>), String> {
         let qa_db = self.get_qa_db().await?;
-        let (answers, reviews, _wrong) = crate::uooc::quiz::prematch::match_against_local_bank(
+        let (answers, reviews, _wrong, _matches) = crate::uooc::quiz::prematch::match_against_local_bank(
             &qa_db,
             &questions,
             None,

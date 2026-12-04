@@ -205,12 +205,27 @@ export type QaReview = {
   probabilities: Record<string, number>;
   message: string;
 };
+/** 题库预匹配的单题结构化信息：锁定状态、置信度与模糊匹配证据。 */
+export interface QaMatchInfo {
+  /** 是否为准确/锁定匹配（前端据此锁定题目、跳过 AI） */
+  locked: boolean;
+  /** 匹配置信度 0..1（精确命中为 1.0） */
+  confidence: number;
+  /** 是否精确 ID 命中 */
+  exact: boolean;
+  /** 未锁定模糊匹配的辅助答案证据（供 AI prompt 参考） */
+  supportingAnswers?: string[];
+  /** 未锁定模糊匹配的参考题干（供 AI prompt 参考） */
+  referenceStem?: string;
+}
 /** prepare_uooc_paper_qa 的返回结果。 */
 export interface QaPrepareResult {
   answers: QuizAnswers;
   reviews: QaReview[];
   wrongOptions: QuizAnswers;
   stats: QaPrepareStats;
+  /** 题号到本地题库匹配信息（可选，兼容旧缓存与测试） */
+  matches?: Record<string, QaMatchInfo>;
 }
 export type AiSessionEntry = {
   batchIndex: number;

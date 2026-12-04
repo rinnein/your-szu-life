@@ -51,6 +51,25 @@ pub struct Question {
     pub images: Vec<String>,
 }
 pub type Answers = BTreeMap<String, Vec<String>>;
+
+/// 本地题库预匹配的结构化结果（按题号索引）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QaMatchInfo {
+    /// 是否为准确/锁定匹配（前端据此锁定题目、跳过 AI）
+    pub locked: bool,
+    /// 匹配置信度 0..1（精确命中为 1.0）
+    pub confidence: f64,
+    /// 是否精确 ID 命中
+    pub exact: bool,
+    /// 未锁定模糊匹配的辅助答案证据（供 AI prompt 参考）
+    #[serde(default)]
+    pub supporting_answers: Vec<String>,
+    /// 未锁定模糊匹配的参考题干（供 AI prompt 参考）
+    #[serde(default)]
+    pub reference_stem: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Review {

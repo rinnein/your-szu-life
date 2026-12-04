@@ -140,7 +140,7 @@ impl UnifiedSzuMcpService {
 
     #[tool(
         name = "uooc_prepare_qa",
-        description = "按课程 ID 从题库分享服务拉取该课程全部题组并保存到本地题库，再只用本地题库匹配题目答案；返回命中答案、匹配理由、错误选项与统计信息"
+        description = "按课程 ID 从题库分享服务拉取该课程全部题组并保存到本地题库，再只用本地题库匹配题目答案；返回命中答案、匹配理由、错误选项、统计信息及每题的锁定状态/置信度/辅助证据（matches）"
     )]
     pub async fn uooc_prepare_qa(
         &self,

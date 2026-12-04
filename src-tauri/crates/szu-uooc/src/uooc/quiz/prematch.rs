@@ -1,5 +1,5 @@
 use crate::uooc::quiz::db::QaDatabase;
-use crate::uooc::quiz::model::{Answers, Question, Review};
+use crate::uooc::quiz::model::{Answers, QaMatchInfo, Question, Review};
 use crate::uooc::quiz::qa::{
     build_embedding_text, compute_local_embedding, http_client, is_option_match,
     query_task_answers, resolve_api_base, search_questions_local_only, QaUploadOption,
@@ -160,7 +160,7 @@ pub async fn prepare_course_bank(
     }
 
     // 3. 纯本地匹配
-    let (answers, reviews, wrong_options) = match_against_local_bank(
+    let (answers, reviews, wrong_options, matches) = match_against_local_bank(
         qa_db,
         questions,
         Some(&|cur, total| emit("matching", cur, total, format!("本地匹配 {cur}/{total}"))),
@@ -176,19 +176,27 @@ pub async fn prepare_course_bank(
         reviews,
         wrong_options,
         stats,
+        matches,
     })
 }
 
-/// 仅用本地题库匹配：精确 ID 命中 + 本地向量相似；返回 (答案, 理由, 错误选项)
+/// 仅用本地题库匹配：精确 ID 命中 + 本地向量相似。
+/// 返回 (答案, 理由, 错误选项, 题号→结构化匹配信息)。
 pub async fn match_against_local_bank(
     qa_db: &QaDatabase,
     questions: &[Question],
     on_progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
-) -> (Answers, Vec<Review>, Answers) {
+) -> (
+    Answers,
+    Vec<Review>,
+    Answers,
+    std::collections::BTreeMap<String, QaMatchInfo>,
+) {
     let local_bank = qa_db.load_all_bank_questions().await.unwrap_or_default();
     let mut answers = Answers::new();
     let mut reviews = Vec::new();
     let mut wrong_options = Answers::new();
+    let mut matches = std::collections::BTreeMap::new();
     for (idx, q) in questions.iter().enumerate() {
         if let Some(bank_q) = local_bank
             .get(&q.id)
@@ -222,13 +230,23 @@ pub async fn match_against_local_bank(
                     probabilities: Default::default(),
                     message: "题库单题ID精确命中 (来自本地题库)".into(),
                 });
+                matches.insert(
+                    q.id.clone(),
+                    QaMatchInfo {
+                        locked: true,
+                        confidence: 1.0,
+                        exact: true,
+                        ..Default::default()
+                    },
+                );
             }
             for ans in &bank_q.answers {
                 if !ans.is_correct {
-                    wrong_options
-                        .entry(q.id.clone())
-                        .or_default()
-                        .extend(ans.values.iter().filter_map(|v| v.as_str().map(String::from)));
+                    wrong_options.entry(q.id.clone()).or_default().extend(
+                        ans.values
+                            .iter()
+                            .filter_map(|v| v.as_str().map(String::from)),
+                    );
                 }
             }
             if let Some(cb) = on_progress {
@@ -265,8 +283,20 @@ pub async fn match_against_local_bank(
                             question_id: q.id.clone(),
                             answers: mapped,
                             probabilities: Default::default(),
-                            message: format!("题库单题向量命中 (相似度 {:.0}%)", top.similarity * 100.0),
+                            message: format!(
+                                "题库单题向量命中 (相似度 {:.0}%)",
+                                top.similarity * 100.0
+                            ),
                         });
+                        matches.insert(
+                            q.id.clone(),
+                            QaMatchInfo {
+                                locked: true,
+                                confidence: top.similarity,
+                                exact: false,
+                                ..Default::default()
+                            },
+                        );
                     }
                 } else if top.similarity > 0.70 {
                     reviews.push(Review {
@@ -278,6 +308,16 @@ pub async fn match_against_local_bank(
                             top.similarity * 100.0
                         ),
                     });
+                    matches.insert(
+                        q.id.clone(),
+                        QaMatchInfo {
+                            locked: false,
+                            confidence: top.similarity,
+                            exact: false,
+                            supporting_answers: top.answers.clone(),
+                            reference_stem: top.stem.clone(),
+                        },
+                    );
                 }
             }
         }
@@ -285,7 +325,7 @@ pub async fn match_against_local_bank(
             cb(idx + 1, questions.len());
         }
     }
-    (answers, reviews, wrong_options)
+    (answers, reviews, wrong_options, matches)
 }
 
 #[cfg(test)]
@@ -314,6 +354,44 @@ mod tests {
         }
     }
 
+    /// Build a unit vector whose cosine similarity with `query` (a unit vector)
+    /// is approximately `target`. Used to exercise the vector/fuzzy branches
+    /// without relying on unpredictable natural-language embedding scores.
+    fn controlled_embedding(query: &[f32], target: f64) -> Vec<f32> {
+        let mut v: Vec<f32> = query.iter().map(|x| x * target as f32).collect();
+        // Pick an orthogonal direction via Gram-Schmidt on the smallest component axis.
+        let mut idx = 0;
+        for i in 1..query.len() {
+            if query[i].abs() < query[idx].abs() {
+                idx = i;
+            }
+        }
+        let mut ortho = vec![0.0f32; query.len()];
+        ortho[idx] = 1.0;
+        let dot: f32 = query.iter().zip(ortho.iter()).map(|(a, b)| a * b).sum();
+        for i in 0..query.len() {
+            ortho[i] -= dot * query[i];
+        }
+        let norm: f32 = ortho.iter().map(|x| x * x).sum::<f32>().sqrt();
+        let scale = (1.0 - target * target).sqrt() as f32 / norm;
+        for i in 0..query.len() {
+            v[i] += ortho[i] * scale;
+        }
+        v
+    }
+
+    fn query_embedding(q: &crate::uooc::quiz::model::Question) -> Vec<f32> {
+        let opts: Vec<QaUploadOption> = q
+            .options
+            .iter()
+            .map(|o| QaUploadOption {
+                id: o.id.clone(),
+                text: o.text.clone(),
+            })
+            .collect();
+        compute_local_embedding(&build_embedding_text(Some(&q.text), Some(&opts)))
+    }
+
     #[tokio::test]
     async fn matches_exact_bank_id_and_reports_progress() {
         let dir = tempfile::tempdir().unwrap();
@@ -339,7 +417,7 @@ mod tests {
 
         let progress = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = progress.clone();
-        let (answers, reviews, _wrong) = match_against_local_bank(
+        let (answers, reviews, _wrong, matches) = match_against_local_bank(
             &qa_db,
             &[question("q1", "题目一")],
             Some(&|cur, total| seen.lock().unwrap().push((cur, total))),
@@ -351,5 +429,97 @@ mod tests {
         );
         assert!(reviews.iter().any(|r| r.message.contains("题库")));
         assert_eq!(*progress.lock().unwrap(), vec![(1, 1)]);
+        let info = matches
+            .get("q1")
+            .expect("exact ID hit must record match info");
+        assert!(info.locked);
+        assert!(info.exact);
+        assert_eq!(info.confidence, 1.0);
+        assert!(info.supporting_answers.is_empty());
+        assert!(info.reference_stem.is_empty());
+    }
+
+    #[tokio::test]
+    async fn vector_high_similarity_is_locked_with_confidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let qa_db = QaDatabase::open(&dir.path().join("qa.db")).await.unwrap();
+        let q = question("vector-q", "向量命中测试题干");
+        let query = query_embedding(&q);
+        // 0.95 > 0.85 confirm threshold; high-similarity branch must lock.
+        let embedding = controlled_embedding(&query, 0.95);
+        qa_db
+            .upsert_server_question(
+                Some("42"),
+                "100",
+                "bank-vector",
+                "single",
+                "向量命中测试题干",
+                None,
+                &[],
+                &["A".into()],
+                &embedding,
+            )
+            .await
+            .unwrap();
+
+        let (answers, _reviews, _wrong, matches) =
+            match_against_local_bank(&qa_db, &[q], None).await;
+        assert_eq!(
+            answers.get("vector-q").map(|v| v.as_slice()),
+            Some(&["a".to_string()][..])
+        );
+        let info = matches
+            .get("vector-q")
+            .expect("vector hit must record match info");
+        assert!(info.locked);
+        assert!(!info.exact);
+        assert!(
+            (info.confidence - 0.95).abs() < 0.01,
+            "confidence={}",
+            info.confidence
+        );
+    }
+
+    #[tokio::test]
+    async fn fuzzy_similarity_exposes_supporting_evidence_without_locking() {
+        let dir = tempfile::tempdir().unwrap();
+        let qa_db = QaDatabase::open(&dir.path().join("qa.db")).await.unwrap();
+        let q = question("fuzzy-q", "模糊参考测试题干");
+        let query = query_embedding(&q);
+        // 0.80 lies in the 0.70..=0.85 fuzzy band: no answer, but evidence recorded.
+        let embedding = controlled_embedding(&query, 0.80);
+        qa_db
+            .upsert_server_question(
+                Some("42"),
+                "100",
+                "bank-fuzzy",
+                "single",
+                "模糊参考测试题干",
+                None,
+                &[],
+                &["A".into()],
+                &embedding,
+            )
+            .await
+            .unwrap();
+
+        let (answers, _reviews, _wrong, matches) =
+            match_against_local_bank(&qa_db, &[q], None).await;
+        assert!(
+            answers.get("fuzzy-q").is_none(),
+            "fuzzy hit must not fill an answer"
+        );
+        let info = matches
+            .get("fuzzy-q")
+            .expect("fuzzy hit must record match info");
+        assert!(!info.locked);
+        assert!(!info.exact);
+        assert!(
+            (info.confidence - 0.80).abs() < 0.01,
+            "confidence={}",
+            info.confidence
+        );
+        assert_eq!(info.supporting_answers, vec!["A".to_string()]);
+        assert_eq!(info.reference_stem, "模糊参考测试题干");
     }
 }

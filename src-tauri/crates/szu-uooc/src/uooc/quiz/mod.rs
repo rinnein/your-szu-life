@@ -533,7 +533,7 @@ async fn generate(
 
     // 2. 只用本地题库匹配确认答案与排除选项（不访问远端题库）
     if let Ok(qa_db) = service.get_qa_db().await {
-        let (bank_answers, bank_reviews, bank_wrong) =
+        let (bank_answers, bank_reviews, bank_wrong, _matches) =
             crate::uooc::quiz::prematch::match_against_local_bank(qa_db, &q.questions, None).await;
         for (qid, wrongs) in bank_wrong {
             let entry = wrong_options_map.entry(qid).or_default();
@@ -827,14 +827,14 @@ async fn match_qa_action(service: &Arc<Service>, ctx: &Context, cancel: &Cancell
     let q = state(service, ctx);
 
     // 只查本地题库，不访问远端题库，也不上传本地题目。
-    let (bank_answers, bank_reviews, wrong) = if let Ok(qa_db) = service.get_qa_db().await {
+    let (bank_answers, bank_reviews, wrong, _matches) = if let Ok(qa_db) = service.get_qa_db().await {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => return,
             r = prematch::match_against_local_bank(qa_db, &q.questions, None) => r,
         }
     } else {
-        (Answers::new(), vec![], Answers::new())
+        (Answers::new(), vec![], Answers::new(), Default::default())
     };
     if !current(service, ctx) {
         return;

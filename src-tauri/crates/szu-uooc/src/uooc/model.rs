@@ -542,6 +542,9 @@ pub struct QaPrepareResult {
     pub wrong_options: BTreeMap<String, Vec<String>>,
     /// 本次预匹配统计
     pub stats: QaPrepareStats,
+    /// 题号到本地题库匹配信息（锁定状态、置信度与模糊匹配证据）
+    #[serde(default)]
+    pub matches: std::collections::BTreeMap<String, crate::uooc::quiz::model::QaMatchInfo>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
