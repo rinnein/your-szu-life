@@ -278,6 +278,21 @@ async fn run_prompt(
     let system = super::prompt::system_prompt(payload.mode, &payload.options);
     let use_tools = payload.options.web_search && payload.mode == SolverMode::SolveBatch;
     let has_images = !images.is_empty();
+    log::info!(
+        "UOOC 答题子部件: model={}/{}（名称 {}）, use_tools={}, registered_tools={}",
+        state.settings.provider.id,
+        state.settings.model,
+        state
+            .settings
+            .provider
+            .models
+            .iter()
+            .find(|item| item.id == state.settings.model)
+            .map(|item| item.name.as_str())
+            .unwrap_or(""),
+        use_tools,
+        if use_tools { 2 } else { 0 },
+    );
 
     let mut message = build_message(&payload, &images, true);
     let mut images_omitted = false;
@@ -355,6 +370,20 @@ async fn run_once(
         builder = builder.options(GenerationOptions::new().reasoning(effort));
     }
     if use_tools {
+        let model_name = state
+            .settings
+            .provider
+            .models
+            .iter()
+            .find(|item| item.id == state.settings.model)
+            .map(|item| item.name.as_str())
+            .unwrap_or("");
+        log::info!(
+            "UOOC 答题工具注册: model={}/{}（名称 {}）, use_tools={use_tools}, registered_tools=2 (web_search, web_fetch)",
+            state.settings.provider.id,
+            state.settings.model,
+            model_name
+        );
         builder = builder
             .dynamic_tool(tools::web_search_tool(progress_tx.clone()))
             .dynamic_tool(tools::web_fetch_tool(progress_tx.clone()));

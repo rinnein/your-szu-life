@@ -373,13 +373,20 @@ impl Config {
     }
 
     pub fn selected(&self) -> Option<(&ProviderConfig, String)> {
+        self.selected_model_config()
+            .map(|(provider, model)| (provider, model.id.clone()))
+    }
+
+    /// 默认模型及其完整配置（含 `tool_calling` / `vision` 能力）。`selected()`
+    /// 只返回模型 id 字符串，调用方无法读取能力位；需要按能力开关功能时用这里。
+    pub fn selected_model_config(&self) -> Option<(&ProviderConfig, &ModelConfig)> {
         let default = self.default.as_ref()?;
         let provider = self.provider(&default.provider_id)?;
         let model = provider
             .models
             .iter()
             .find(|model| model.id == default.model)?;
-        Some((provider, model.id.clone()))
+        Some((provider, model))
     }
 
     pub fn upsert(&mut self, input: UpsertProviderInput) -> Result<(), String> {
@@ -1002,6 +1009,32 @@ mod tests {
         );
         assert_eq!(config.default.as_ref().unwrap().model, "gpt-4.1");
         assert!(config.providers.iter().any(|provider| provider.id == second.id));
+    }
+
+    #[test]
+    fn selected_model_config_exposes_capabilities_of_default_model() {
+        let mut config = Config::builtin();
+        let (provider, model) = config.selected_model_config().unwrap();
+        assert_eq!(provider.id, BUILTIN_DIFY_PROVIDER_ID);
+        assert_eq!(model.id, DIFY_MODEL_ID);
+        assert!(!model.tool_calling);
+        assert!(!model.vision);
+
+        config
+            .upsert(UpsertProviderInput {
+                model: Some("gpt-4.1".into()),
+                ..input(Vendor::OpenAi, "https://api.openai.com/v1")
+            })
+            .unwrap();
+        let (provider, model) = config.selected_model_config().unwrap();
+        assert_eq!(model.id, "gpt-4.1");
+        assert!(model.tool_calling);
+        assert!(model.vision);
+        assert_eq!(model.id, config.selected().unwrap().1);
+        assert_eq!(provider.id, config.default.as_ref().unwrap().provider_id);
+
+        config.default = None;
+        assert!(config.selected_model_config().is_none());
     }
 
     #[test]

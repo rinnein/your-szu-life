@@ -221,19 +221,31 @@ pub async fn generate(
         Ok(config) => config,
         Err(error) => return fail(error),
     };
-    let Some((provider, model)) = global
-        .selected()
-        .map(|(provider, model)| (provider.clone(), model))
-    else {
+    let Some((provider, model_config)) = global.selected_model_config() else {
         return fail("请先在设置 → AI 配置中添加模型提供商并选择默认模型".into());
     };
+    let (provider, model) = (provider.clone(), model_config.id.clone());
+    let model_tool_calling = model_config.tool_calling;
+    let model_vision = model_config.vision;
+    let web_search_ok = prefs.web_search && model_tool_calling;
+    let include_images = model_vision && !vision_is_disabled(&provider, &model);
     if prefs.web_search && provider.vendor.needs_api_key() && provider.api_key.is_empty() {
         return fail("默认 AI 提供商缺少 API Key，请到设置 → AI 配置补全".into());
     }
+    log::info!(
+        "UOOC AI 能力守卫: model={model}, tool_calling={model_tool_calling}, vision={model_vision}, web_search={web_search_ok}, include_images={include_images}"
+    );
 
     let batch_size = prefs.batch_size.clamp(1, 20);
     let mut all_answers = Answers::new();
     let mut all_reviews = Vec::new();
+    if prefs.web_search && !web_search_ok {
+        all_reviews.extend(questions.iter().map(|question| Review {
+            question_id: question.id.clone(),
+            message: "当前模型不支持工具调用，联网搜索已关闭".into(),
+            ..Default::default()
+        }));
+    }
     let mut all_sessions = Vec::new();
     let in_memory_rag = if let Ok(qa_db) = service.get_qa_db().await {
         qa_db.build_in_memory_rag_store(None, None).await.ok()
@@ -285,10 +297,9 @@ pub async fn generate(
 
         let options = SolverOptions {
             include_reasoning: prefs.include_reasoning,
-            web_search: prefs.web_search,
+            web_search: web_search_ok,
             reasoning_effort: prefs.reasoning_effort.clone(),
         };
-        let include_images = !vision_is_disabled(&provider, &model);
         let batch_qa_evidence: Vec<QaMatchEvidence> = qa_evidence
             .iter()
             .filter(|item| chunk.iter().any(|question| question.id == item.qid))
@@ -444,13 +455,16 @@ pub async fn generate_subjective_answer(
 ) -> Result<String, String> {
     let prefs = service.ai_prefs.lock().unwrap().clone().normalized();
     let global = szu_ai::store::load(service.credentials.as_ref())?;
-    let Some((provider, model)) = global
-        .selected()
-        .map(|(provider, model)| (provider.clone(), model))
-    else {
+    let Some((provider, model_config)) = global.selected_model_config() else {
         return Err("请先在设置 → AI 配置中添加模型提供商并选择默认模型".into());
     };
-    let include_images = !vision_is_disabled(&provider, &model);
+    let (provider, model) = (provider.clone(), model_config.id.clone());
+    let include_images = model_config.vision && !vision_is_disabled(&provider, &model);
+    log::info!(
+        "UOOC 主观题 AI 能力守卫: model={model}, tool_calling={}, vision={}, include_images={include_images}",
+        model_config.tool_calling,
+        model_config.vision
+    );
     let options = SolverOptions {
         include_reasoning: prefs.include_reasoning,
         web_search: false,

@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Card, Checkbox, LoadingIndicator, Select, SelectOption, Button } from "material/react";
-import { Banner, NumberField, SettingList, SettingRow, toast } from "../../ui";
+import { Banner, Chip, NumberField, SettingList, SettingRow, toast } from "../../ui";
 import { errorMessage, useAsyncLoad } from "../../async-state";
 import { usePending } from "../../use-pending";
 import type { QuizMode, UoocAiConfig } from "../state/types";
-import { aiVendorNeedsKey } from "../../ai/types";
+import { aiVendorNeedsKey, type AiConfigView, type AiModelConfig } from "../../ai/types";
 
 export const modeLabels: Record<QuizMode, string> = {
   supervised: "手动答题",
@@ -96,6 +96,7 @@ export function AiSettings({
   onOpenAiSettings: () => void;
 }) {
   const { state, reload } = useAsyncLoad<UoocAiConfig>(() => invoke("get_uooc_ai_config"));
+  const { state: aiConfigState } = useAsyncLoad<AiConfigView>(() => invoke("get_ai_config"));
   const [draft, setDraft] = useState<UoocAiConfig>();
   const pending = usePending();
   const saving = pending.isPending("save");
@@ -159,6 +160,14 @@ export function AiSettings({
   }
 
   const provider = draft.provider;
+  // 复用全局 AI 配置命令：默认模型的 toolCalling/vision 决定 UOOC 答题是否启用工具/图片。
+  let defaultModel: AiModelConfig | undefined;
+  if (aiConfigState.status === "ready" && aiConfigState.data?.default) {
+    const { providerId, model: modelId } = aiConfigState.data.default;
+    defaultModel = aiConfigState.data.providers
+      .find((item) => item.id === providerId)
+      ?.models.find((model) => model.id === modelId);
+  }
 
   return (
     <Card variant="outlined">
@@ -235,6 +244,20 @@ export function AiSettings({
           在遇到有疑问的题目或冷门知识点时，允许 AI 自动发起 web_search
           检索互联网权威资料后再作答；模型不支持工具调用时会自动降级。
         </p>
+        {defaultModel && (
+          <div className="flex flex-wrap items-center gap-2" aria-label="默认模型能力">
+            <Chip
+              aria-label="工具调用"
+              color={defaultModel.toolCalling ? "success" : "warning"}
+              size="sm"
+            >
+              工具调用: {defaultModel.toolCalling ? "支持" : "不支持"}
+            </Chip>
+            <Chip aria-label="视觉" color={defaultModel.vision ? "success" : "warning"} size="sm">
+              视觉: {defaultModel.vision ? "支持" : "不支持"}
+            </Chip>
+          </div>
+        )}
         <QuizModePicker
           value={draft.defaultMode}
           disabled={saving}

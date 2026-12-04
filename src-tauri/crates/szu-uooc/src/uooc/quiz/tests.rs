@@ -31,7 +31,13 @@ fn ready(service: &Service) {
     });
 }
 
-fn set_ai(service: &Service, base_url: &str, key: &str) {
+fn set_ai_with_capabilities(
+    service: &Service,
+    base_url: &str,
+    key: &str,
+    tool_calling: bool,
+    vision: bool,
+) {
     let mut config = szu_ai::Config::default();
     config
         .upsert(szu_ai::UpsertProviderInput {
@@ -43,6 +49,8 @@ fn set_ai(service: &Service, base_url: &str, key: &str) {
             clear_key: false,
             models: Some(vec![szu_ai::ModelConfig {
                 id: "test".into(),
+                tool_calling,
+                vision,
                 ..szu_ai::ModelConfig::default()
             }]),
             model: Some("test".into()),
@@ -51,6 +59,10 @@ fn set_ai(service: &Service, base_url: &str, key: &str) {
     let id = config.providers[0].id.clone();
     config.set_default(&id, "test").unwrap();
     szu_ai::store::save(service.credentials.as_ref(), &config).unwrap();
+}
+
+fn set_ai(service: &Service, base_url: &str, key: &str) {
+    set_ai_with_capabilities(service, base_url, key, false, false);
 }
 #[test]
 fn parses_verified_form_without_exposing_hidden_fields_or_executing_script() {
@@ -448,7 +460,8 @@ async fn ai_injects_labeled_question_images_and_degrades_when_unsupported() {
         )
     });
     {
-        set_ai(&service, &server.base, "main-key");
+        // Reactive vision fallback still needs a model advertised as vision-capable.
+        set_ai_with_capabilities(&service, &server.base, "main-key", false, true);
         service.ai_prefs.lock().unwrap().web_search = false;
     }
     let question = Question {
@@ -502,6 +515,110 @@ async fn ai_injects_labeled_question_images_and_degrades_when_unsupported() {
         .iter()
         .any(|review| review.message.contains("不支持图片输入")));
 
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn ai_disables_web_search_and_reviews_when_model_lacks_tool_calling() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = bodies.clone();
+    let server = Server::bytes(move |request| {
+        if !request.path.ends_with("/chat/completions") {
+            return (404, b"".to_vec(), String::new());
+        }
+        recorded.lock().unwrap().push(request.body.clone());
+        json_response(completion("a"))
+    });
+    set_ai_with_capabilities(&service, &server.base, "key", false, false);
+    service.ai_prefs.lock().unwrap().web_search = true;
+    let question = Question {
+        id: "q1".into(),
+        text: "2+2?".into(),
+        kind: Kind::Single,
+        options: vec![
+            OptionItem { id: "A".into(), text: "4".into() },
+            OptionItem { id: "B".into(), text: "5".into() },
+        ],
+        blanks: 0,
+        images: Vec::new(),
+        question_type_code: None,
+    };
+
+    let (answers, reviews, sessions, error) = ai::generate(
+        &service,
+        &[question],
+        &std::collections::BTreeMap::new(),
+        &CancellationToken::new(),
+        None,
+        &[],
+    )
+    .await;
+
+    assert!(error.is_none());
+    assert_eq!(answers["q1"], ["A"]);
+    // One warning review per question plus the normal AI recommendation review.
+    assert_eq!(reviews.len(), 2);
+    assert!(reviews.iter().any(|review| review.question_id == "q1"
+        && review.message.contains("不支持工具调用")));
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 1);
+    let body = &bodies[0];
+    assert!(!body.contains("web_search"), "tools must not be advertised: {body}");
+    assert!(!sessions.is_empty());
+    assert!(!sessions[0].prompt.contains("web_search"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn ai_skips_images_upfront_when_model_lacks_vision() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = bodies.clone();
+    let server = Server::bytes(move |request| {
+        if !request.path.ends_with("/chat/completions") {
+            return (404, b"".to_vec(), String::new());
+        }
+        recorded.lock().unwrap().push(request.body.clone());
+        json_response(completion("a"))
+    });
+    set_ai_with_capabilities(&service, &server.base, "key", false, false);
+    service.ai_prefs.lock().unwrap().web_search = false;
+    let question = Question {
+        id: "q1".into(),
+        text: "如图 ![图](https://www.uooc.net.cn/a.png)".into(),
+        kind: Kind::Single,
+        options: vec![
+            OptionItem { id: "A".into(), text: "4".into() },
+            OptionItem { id: "B".into(), text: "5".into() },
+        ],
+        blanks: 0,
+        images: vec!["data:image/png;base64,AAAA".into()],
+        question_type_code: None,
+    };
+
+    let (answers, reviews, _sessions, error) = ai::generate(
+        &service,
+        &[question],
+        &std::collections::BTreeMap::new(),
+        &CancellationToken::new(),
+        None,
+        &[],
+    )
+    .await;
+
+    assert!(error.is_none());
+    assert_eq!(answers["q1"], ["A"]);
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 1, "no reactive fallback should be needed");
+    let body = &bodies[0];
+    assert!(!body.contains("image_url"), "images must not be sent: {body}");
+    assert!(!body.contains("data:image"));
+    assert!(reviews.iter().any(|review| review.message.contains("不支持图片输入")));
     std::fs::remove_dir_all(root).unwrap();
 }
 

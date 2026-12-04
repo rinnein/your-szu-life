@@ -69,6 +69,39 @@ it("keeps connection fields out of UOOC and saves only runtime preferences", asy
   await waitFor(() => expect(successSpy).toHaveBeenCalledWith("测验 AI 设置已保存"));
 });
 
+it("shows the default model capability chips next to the web search toggle", async () => {
+  vi.mocked(invoke).mockImplementation(async (command) =>
+    command === "get_ai_config"
+      ? {
+          providers: [
+            {
+              id: "p",
+              vendor: "openai",
+              name: "Provider",
+              protocol: "openAiCompatible",
+              baseUrl: "https://example.org/v1",
+              models: [
+                {
+                  id: "m1",
+                  name: "M1",
+                  url: "https://example.org/v1/chat/completions",
+                  toolCalling: true,
+                  vision: false,
+                },
+              ],
+              hasKey: true,
+              builtin: false,
+            },
+          ],
+          default: { providerId: "p", model: "m1" },
+        }
+      : config,
+  );
+  render(<AiSettings onMode={vi.fn()} onOpenAiSettings={vi.fn()} />);
+  expect(await screen.findByLabelText("工具调用")).toHaveTextContent("工具调用: 支持");
+  expect(screen.getByLabelText("视觉")).toHaveTextContent("视觉: 不支持");
+});
+
 it("opens the global AI configuration from the default model row", async () => {
   const onOpenAiSettings = vi.fn();
   render(<AiSettings onMode={vi.fn()} onOpenAiSettings={onOpenAiSettings} />);
