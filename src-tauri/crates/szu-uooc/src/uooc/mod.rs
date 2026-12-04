@@ -1266,7 +1266,11 @@ impl Service {
         // 官方页面打开试卷后会自动存一次草稿，之后 /exam/getTaskPaper 才返回稳定顺序。
         // 只在本地 marker 不存在时执行：重复保存空草稿会覆盖用户在官网已存答案。
         if questions.is_empty() && !is_submitted {
-            let marker = self.path.join(format!("exam_order_stable_{}.marker", clean_tid));
+            // 用 tid 哈希作文件名，避免任意 tid（含 ? 或 ..）造成路径穿越。
+            let marker = self.path.join(format!(
+                "exam_order_stable_{}.marker",
+                szu_core::hex::encode(&<sha1::Sha1 as sha1::Digest>::digest(clean_tid.as_bytes()))
+            ));
             if !marker.exists() {
                 if let Ok(p) = quiz::paper(&client, clean_tid, &cancel).await {
                     if !p.fields.is_empty() {
