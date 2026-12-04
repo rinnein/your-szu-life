@@ -146,6 +146,7 @@ permissions = [
   "allow-clear-uooc-local-bank",
   "allow-get-uooc-course-title",
   "allow-build-uooc-local-bank",
+  "allow-ensure-uooc-bank-groups",
   "allow-uooc-qa-http-request",
   "allow-get-app-content-snapshot",
   "allow-refresh-app-content",

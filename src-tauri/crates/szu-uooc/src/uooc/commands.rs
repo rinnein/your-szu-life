@@ -28,13 +28,18 @@ pub async fn subscribe_uooc_assessments(
         service.assessments(),
     )));
     service.assessment_subscribers.subscribe(channel);
-    // 挂载时补一次远端数据；后续更新由后端刷新后经 Channel 推送。
-    service.refresh_assessments().await
+    // 挂载时补一次远端数据；随后补齐本地题库缺失的已批改题组。
+    service.refresh_assessments().await?;
+    let _ = service.ensure_missing_graded_banks().await;
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn refresh_uooc_assessments(app: tauri::AppHandle) -> Result<(), String> {
-    service(&app)?.refresh_assessments().await
+    let service = service(&app)?;
+    service.refresh_assessments().await?;
+    let _ = service.ensure_missing_graded_banks().await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -744,6 +749,20 @@ pub async fn build_uooc_local_bank(
     let result = service.build_local_bank_with_channel(Some(on_progress)).await?;
     szu_core::settings_sync_signal::mark_dirty(szu_core::settings_sync_items::UOOC_QA_BANK);
     Ok(result)
+}
+
+/// 补齐本地题库中缺失的「已批改/已完成」题组（后台增量建库并同步 uooc-qa-share）。
+/// 返回本次调度的题组数量；不做全量重建。
+#[tauri::command]
+pub async fn ensure_uooc_bank_groups(app: tauri::AppHandle) -> Result<usize, String> {
+    let service = service(&app)?;
+    // 先刷新考试/作业列表，确保能发现新近批改的题组，再做增量补齐。
+    service.refresh_assessments().await?;
+    let scheduled = service.ensure_missing_graded_banks().await?;
+    if scheduled > 0 {
+        szu_core::settings_sync_signal::mark_dirty(szu_core::settings_sync_items::UOOC_QA_BANK);
+    }
+    Ok(scheduled)
 }
 
 #[tauri::command]

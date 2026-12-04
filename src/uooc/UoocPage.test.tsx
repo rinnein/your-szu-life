@@ -408,28 +408,15 @@ it("displays and saves qa server url field on qa tab", async () => {
   );
 });
 
-it("builds the local bank when it is empty on entering a ready session", async () => {
+it("ensures missing graded bank groups on entering a ready session", async () => {
   vi.mocked(invoke).mockImplementation(async (name) => {
     if (name === "get_uooc_snapshot") return structuredClone(snapshot);
-    if (name === "get_uooc_local_bank_count") return 0;
+    if (name === "ensure_uooc_bank_groups") return 1;
     return undefined;
   });
   mount("/study/uooc");
-  await waitFor(() =>
-    expect(invoke).toHaveBeenCalledWith("build_uooc_local_bank", {
-      onProgress: expect.any(Object),
-    }),
-  );
-});
-
-it("does not rebuild the local bank when questions already exist", async () => {
-  vi.mocked(invoke).mockImplementation(async (name) => {
-    if (name === "get_uooc_snapshot") return structuredClone(snapshot);
-    if (name === "get_uooc_local_bank_count") return 42;
-    return undefined;
-  });
-  mount("/study/uooc");
-  await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_uooc_local_bank_count"));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("ensure_uooc_bank_groups"));
+  // 不再自动触发全量重建：增量补齐由后端按已批改题组决定。
   expect(invoke).not.toHaveBeenCalledWith("build_uooc_local_bank", expect.anything());
 });
 

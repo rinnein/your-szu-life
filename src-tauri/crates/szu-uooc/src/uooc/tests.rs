@@ -3043,3 +3043,158 @@ fn unsubmitted_portal_polls_and_checks_only_once_after_leaving_paper() {
     assert!(page_load_should_check(&target, "https://www.uooc.net.cn/home"));
     assert!(!page_load_should_check(&target, "https://www.uooc.net.cn/home"));
 }
+
+#[tokio::test]
+async fn bank_tids_counts_only_groups_with_answers() {
+    // 未批改时先写入的空题组不能算作「已入库」，否则批改后不会再补答案。
+    let root = root();
+    let service = service_test(root.clone());
+    let db = service.get_qa_db().await.unwrap();
+    let base = super::quiz::qa::LocalBankQuestion {
+        cid: "42".into(),
+        course_name: None,
+        tid: "empty".into(),
+        task_name: None,
+        question_id: "q1".into(),
+        question_type: "single".into(),
+        stem: Some("题干".into()),
+        options: None,
+        blanks: 0,
+        answers: vec![],
+        correct_answers: vec![],
+        images: vec![],
+        uploaded: false,
+        updated_at_ms: 1,
+    };
+    db.upsert_bank_question(&base, Some("42"), Some("empty"))
+        .await
+        .unwrap();
+    assert!(
+        !db.bank_tids_for_course("42").await.unwrap().contains("empty"),
+        "无答案的空题组不应算作已入库"
+    );
+
+    let mut answered = base.clone();
+    answered.question_id = "q2".into();
+    answered.tid = "done".into();
+    answered.correct_answers = vec!["A".into()];
+    db.upsert_bank_question(&answered, Some("42"), Some("done"))
+        .await
+        .unwrap();
+    let tids = db.bank_tids_for_course("42").await.unwrap();
+    assert!(tids.contains("done"));
+    assert!(!tids.contains("empty"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn hw_task(cid: &str, tid: &str, status_code: i32, commit_time: Option<&str>) -> HomeworkTask {
+    HomeworkTask {
+        id: tid.into(),
+        title: "作业".into(),
+        cid: cid.into(),
+        course_name: "课程".into(),
+        start_time: String::new(),
+        end_time: String::new(),
+        status: status_code,
+        status_text: if status_code >= 20 { "已批改".into() } else { "未开始".into() },
+        status_code,
+        can_do: status_code < 20,
+        can_view: true,
+        can_eval: false,
+        chance: 0,
+        submit_count: 0,
+        score: None,
+        paper_id: None,
+        task_id: tid.into(),
+        has_eval: false,
+        eval_status: None,
+        chapter_text: None,
+        section_text: None,
+        res_id: None,
+        commit_time: commit_time.map(str::to_string),
+        do_time: None,
+    }
+}
+
+#[test]
+fn finished_but_unbanked_lists_only_active_course_missing_groups() {
+    let service = service_test(root());
+    service.change(|s| s.courses = vec![course("42")]);
+    let pool = Assessments {
+        exams: vec![],
+        homeworks: vec![
+            // 已批改、题库缺失 → 需要补齐
+            hw_task("42", "471668951", 20, Some("2026-12-04 21:45:31")),
+            // 已批改、题库已有 → 跳过
+            hw_task("42", "already", 20, Some("2026-12-01 00:00:00")),
+            // 未完成 → 跳过
+            hw_task("42", "ongoing", 0, None),
+            // 非开课中课程 → 跳过
+            hw_task("99", "other", 20, Some("2026-12-04 00:00:00")),
+        ],
+        loaded: true,
+    };
+    let mut banked = std::collections::HashMap::new();
+    banked.insert(
+        "42".to_string(),
+        std::collections::HashSet::from(["already".to_string()]),
+    );
+
+    let missing = service.finished_but_unbanked(&pool, &banked);
+    assert_eq!(
+        missing,
+        vec![("42".to_string(), "471668951".to_string())],
+        "只应补齐开课中课程里已批改且题库缺失的题组"
+    );
+}
+
+#[tokio::test]
+async fn ensure_task_bank_builds_missing_graded_group_once() {
+    // 官网提交（验证码流程）不经过 submit_exam，打开答卷时应由这里增量入库。
+    let root = root();
+    let service = service_test(root.clone());
+    let views = Arc::new(AtomicUsize::new(0));
+    let observed = views.clone();
+    let server = Server::new(move |request| {
+        if request.path.starts_with("/exam/view") {
+            observed.fetch_add(1, Ordering::SeqCst);
+            return json!({"code":1,"data":{"task":{"name":"艺术的星空"},"questions":[
+                {"id":111,"type":"10","question":"Q1",
+                 "options_app":[{"key":"A","value":"a"},{"key":"B","value":"b"}],
+                 "answer":["A"],"student_answer":["A"],
+                 "score":"1.50","grade_score":"1.50"}
+            ]}});
+        }
+        ok(json!({"data":[],"page":{"pages":1}}))
+    });
+    *service.client.write().unwrap() =
+        Arc::new(Client::with_base(session::load(None).unwrap(), &server.base).unwrap());
+    service.change(|s| {
+        s.session = SessionStatus::Ready;
+        s.user = Some(User { id: "7".into(), name: "test".into() });
+        s.courses = vec![course("42")];
+        // 不让测试访问真实 uooc-qa-share。
+        s.settings.qa_server_url = "http://127.0.0.1:1".into();
+    });
+
+    let built = service
+        .ensure_task_bank_inner("42".into(), "471668951".into())
+        .await
+        .unwrap();
+    assert!(built, "题库缺失时应构建");
+    let db = service.get_qa_db().await.unwrap();
+    assert!(
+        db.bank_tids_for_course("42").await.unwrap().contains("471668951"),
+        "已批改题组应写入本地题库"
+    );
+    assert!(views.load(Ordering::SeqCst) >= 1, "应通过 /exam/view 解析答案");
+
+    // 已入库后不应重复构建/重复上传。
+    let built_again = service
+        .ensure_task_bank_inner("42".into(), "471668951".into())
+        .await
+        .unwrap();
+    assert!(!built_again, "已入库的题组不应重复构建");
+    std::fs::remove_dir_all(root).unwrap();
+}
+

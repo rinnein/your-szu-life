@@ -209,6 +209,7 @@ const mockHandlers: Record<string, MockHandler> = {
   set_ai_default: () => mockAiConfig,
   get_debug_mode: () => ({ enabled: false }),
   get_uooc_local_bank_count: () => 12,
+  ensure_uooc_bank_groups: () => 0,
   get_uooc_embedding_status: () => ({
     status: "ready",
     cachedCount: 12,

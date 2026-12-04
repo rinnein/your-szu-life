@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use super::model::{Answers, Question};
 use super::qa::{hash_stem, LocalBankAnswer, LocalBankQuestion, QaUploadOption, SubmittedPaperRecord};
@@ -445,6 +445,40 @@ impl QaDatabase {
             .await
             .map_err(|e| format!("统计题库总数失败: {e}"))?;
         Ok(all.len())
+    }
+
+    /// 某课程本地题库中「已含答案」的题组（tid）集合。用于判断已批改题组是否还需入库。
+    /// 只把含正确答案或已记录排除项的题组算作已入库：未批改时可能已写入空题组，
+    /// 这类空壳不能挡住批改后的再次构建。
+    pub async fn bank_tids_for_course(&self, cid: &str) -> Result<HashSet<String>, String> {
+        let mut map = self.bank_tids_by_course().await?;
+        Ok(map.remove(cid).unwrap_or_default())
+    }
+
+    /// 一次性读取全部课程「已含答案」的题组集合，避免逐课程重复全表扫描。
+    pub async fn bank_tids_by_course(&self) -> Result<HashMap<String, HashSet<String>>, String> {
+        let mut db = self.db.clone();
+        let rows = BankQuestion::all()
+            .exec(&mut db)
+            .await
+            .map_err(|e| format!("查询题库题组失败: {e}"))?;
+        let mut map: HashMap<String, HashSet<String>> = HashMap::new();
+        for row in rows {
+            let Some(cid) = row.cid else { continue };
+            let has_correct = row
+                .correct_answers_json
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty() && s.trim() != "[]");
+            let has_answers = !row.answers_json.trim().is_empty() && row.answers_json.trim() != "[]";
+            if !(has_correct || has_answers) {
+                continue;
+            }
+            let Some(tid) = row.tid else { continue };
+            map.entry(cid)
+                .or_default()
+                .insert(super::qa::sanitize_task_id(&tid).to_string());
+        }
+        Ok(map)
     }
 
     /// 读取全部题库为 BTreeMap

@@ -401,6 +401,7 @@ pub(crate) fn run() {
             uooc::commands::clear_uooc_local_bank,
             uooc::commands::get_uooc_course_title,
             uooc::commands::build_uooc_local_bank,
+            uooc::commands::ensure_uooc_bank_groups,
             uooc::commands::uooc_qa_http_request,
             app_content::commands::get_app_content_snapshot,
             app_content::commands::refresh_app_content,

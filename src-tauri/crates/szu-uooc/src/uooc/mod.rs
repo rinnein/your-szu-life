@@ -119,6 +119,8 @@ pub struct Service {
     ai_permits: Semaphore,
     discussion_lock: tokio::sync::Mutex<()>,
     pub bank_building: Arc<tokio::sync::Mutex<()>>,
+    /// 正在后台增量建库的题组（"cid:tid"），避免刷新与打开试卷重复触发上传。
+    bank_task_inflight: Mutex<std::collections::HashSet<String>>,
     pub qa_db: tokio::sync::OnceCell<quiz::db::QaDatabase>,
     bank_channel: Mutex<Option<tauri::ipc::Channel<model::BankRebuildProgress>>>,
     ai_channel: Mutex<Option<tauri::ipc::Channel<quiz::model::AiSessionEntry>>>,
@@ -219,6 +221,7 @@ impl Service {
             ai_permits: Semaphore::new(2),
             discussion_lock: tokio::sync::Mutex::new(()),
             bank_building: Arc::new(tokio::sync::Mutex::new(())),
+            bank_task_inflight: Mutex::new(std::collections::HashSet::new()),
             qa_db: tokio::sync::OnceCell::new(),
             bank_channel: Mutex::new(None),
             ai_channel: Mutex::new(None),
@@ -657,6 +660,142 @@ impl Service {
         let _ = self.bank_channel.lock().unwrap().take();
         res
     }
+
+    /// 已批改/已完成、但本地题库尚无对应题组的任务列表。
+    /// 只看开课中/复习模式课程（status 31/33），避免为历史课程制造无意义请求。
+    fn finished_but_unbanked(
+        &self,
+        pool: &Assessments,
+        banked: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    ) -> Vec<(String, String)> {
+        let active: std::collections::HashSet<String> = {
+            let r = self.runtime.lock().unwrap();
+            r.snapshot
+                .courses
+                .iter()
+                .filter(|c| c.status == "31" || c.status == "33")
+                .map(|c| c.id.clone())
+                .collect()
+        };
+        let mut out = Vec::new();
+        let mut push = |cid: &str, tid: &str| {
+            let clean = quiz::qa::sanitize_task_id(tid).to_string();
+            if clean.is_empty() || !active.contains(cid) {
+                return;
+            }
+            let already = banked
+                .get(cid)
+                .is_some_and(|set| set.contains(&clean));
+            if !already {
+                out.push((cid.to_string(), clean));
+            }
+        };
+        for exam in &pool.exams {
+            if exam.status_code >= 20 {
+                push(&exam.cid, &exam.task_id);
+            }
+        }
+        for hw in &pool.homeworks {
+            if hw.status_code >= 20 || hw.commit_time.is_some() {
+                push(&hw.cid, &hw.task_id);
+            }
+        }
+        // 课程测验：从运行时快照里已判定 Passed 的题组补充（官网提交的测验）。
+        {
+            let r = self.runtime.lock().unwrap();
+            for q in r.snapshot.quizzes.values() {
+                if q.stage == quiz::model::Stage::Passed {
+                    push(&q.cid, &q.task_id);
+                }
+            }
+        }
+        out
+    }
+
+    /// 补齐本地题库缺失的已批改题组：后台增量建库并同步 uooc-qa-share。
+    /// 返回本次调度构建的题组数量。
+    pub async fn ensure_missing_graded_banks(self: &Arc<Self>) -> Result<usize, String> {
+        if self.snapshot().session != SessionStatus::Ready {
+            return Ok(0);
+        }
+        // 缓存为空/过期时先刷新一次，确保能发现新批改的任务。
+        if !self.assessments().loaded {
+            self.refresh_assessments().await?;
+        }
+        self.spawn_missing_graded_banks().await
+    }
+
+    /// 使用当前已缓存的考试/作业列表补齐缺失题组（不重新拉取列表）。
+    async fn spawn_missing_graded_banks(self: &Arc<Self>) -> Result<usize, String> {
+        let pool = self.assessments();
+        let qa_db = self.get_qa_db().await?;
+        let banked = qa_db.bank_tids_by_course().await?;
+        let missing = self.finished_but_unbanked(&pool, &banked);
+        for (cid, tid) in &missing {
+            self.ensure_task_bank(cid.clone(), tid.clone());
+        }
+        Ok(missing.len())
+    }
+
+    /// 后台确保某题组已进入本地题库；已存在或在途时直接跳过。
+    pub fn ensure_task_bank(self: &Arc<Self>, cid: String, tid: String) {
+        let svc = self.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = svc.ensure_task_bank_inner(cid, tid).await {
+                log::debug!("UOOC 增量建库失败: {error}");
+            }
+        });
+    }
+
+    /// 增量建库的实现：本地题库缺失该题组时才构建并上传，返回是否真正执行了构建。
+    async fn ensure_task_bank_inner(
+        self: &Arc<Self>,
+        cid: String,
+        tid: String,
+    ) -> Result<bool, String> {
+        if self.snapshot().session != SessionStatus::Ready {
+            return Ok(false);
+        }
+        let clean = quiz::qa::sanitize_task_id(&tid).to_string();
+        if clean.is_empty() {
+            return Ok(false);
+        }
+        let qa_db = self.get_qa_db().await?;
+        if qa_db
+            .bank_tids_for_course(&cid)
+            .await?
+            .contains(&clean)
+        {
+            return Ok(false);
+        }
+        let key = format!("{cid}:{clean}");
+        {
+            let mut inflight = self.bank_task_inflight.lock().map_err(|_| "题库任务锁失败")?;
+            if !inflight.insert(key.clone()) {
+                return Ok(false);
+            }
+        }
+        let account = self.snapshot().user.as_ref().map(|u| u.id.clone());
+        if self.snapshot().user.as_ref().map(|u| u.id.clone()) != account {
+            if let Ok(mut inflight) = self.bank_task_inflight.lock() {
+                inflight.remove(&key);
+            }
+            return Ok(false);
+        }
+        let result = quiz::build_single_task_group(
+            self,
+            &cid,
+            &clean,
+            Some(true),
+            quiz::BankSyncMode::Active,
+        )
+        .await;
+        if let Ok(mut inflight) = self.bank_task_inflight.lock() {
+            inflight.remove(&key);
+        }
+        result.map(|_| true).map_err(|e| e)
+    }
+
     /// 拉取指定课程的题组落库，并对给定题目做本地预匹配（带进度推送）。
     pub async fn prepare_qa(
         &self,
@@ -1315,7 +1454,7 @@ impl Service {
         Ok(task_info_submitted(&value))
     }
 
-    pub async fn get_exam_paper(&self, cid: &str, task_id: &str) -> Result<ExamPaper, String> {
+    pub async fn get_exam_paper(self: &Arc<Self>, cid: &str, task_id: &str) -> Result<ExamPaper, String> {
         let cancel = CancellationToken::new();
         let client = self.client.read().unwrap().clone();
         {
@@ -1471,6 +1610,13 @@ impl Service {
         // 题干/选项中的 Markdown 图片在展示与 AI 作答前水合为 data URI；
         // 单张失败不阻塞整张试卷。
         let _ = quiz::hydrate_question_images(&client, &mut questions, &cancel, false).await;
+
+        // 已提交试卷：若本地题库尚无该题组，后台增量建库并同步 uooc-qa-share。
+        // 官网提交（验证码流程）不经过应用内 submit_exam，需要这条触发兜底。
+        // 仅在已解析出判分数据（正确答案或排除项）时构建，避免把未批改的空题组先写进题库。
+        if is_submitted && (!correct_answers.is_empty() || !wrong_answers.is_empty()) {
+            self.ensure_task_bank(cid.to_string(), task_id.to_string());
+        }
 
         // 打开试卷时不执行阻断式匹配题库与向量嵌入搜索，保持毫秒级打开；用户进入试卷后可手动点击“匹配题库”
         Ok(ExamPaper {
@@ -2294,6 +2440,8 @@ async fn finish_portal_submitted(app: tauri::AppHandle, label: String, target: P
     if let Err(error) = service.refresh_assessments().await {
         log::warn!("自动关闭官网试卷后刷新考试/作业列表失败: {error}");
     }
+    // 刚在官网提交完成的题组立即增量入库并同步 uooc-qa-share。
+    service.ensure_task_bank(target.cid.clone(), target.task_id.clone());
     {
         let mut runtime = service.runtime.lock().unwrap();
         service.publish(&mut runtime);

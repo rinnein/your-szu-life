@@ -59,12 +59,9 @@ let bankCheckedAt = 0;
 async function ensureLocalBank(): Promise<void> {
   if (Date.now() - bankCheckedAt < BANK_CHECK_TTL_MS) return;
   bankCheckedAt = Date.now();
-  const count = await invoke<number>("get_uooc_local_bank_count").catch(() => -1);
-  // 读取失败（-1）或已有题目（>0）时都不要重建。
-  if (count !== 0) return;
-  await invoke("build_uooc_local_bank", {
-    onProgress: createTaskChannel(() => {}),
-  }).catch(() => {});
+  // 只补齐「已批改/已完成但本地题库缺失」的题组，不做全量重建。
+  // 全量重建会重扫所有课程，代价大；增量补齐由后端按考试/作业列表判断。
+  await invoke<number>("ensure_uooc_bank_groups").catch(() => {});
 }
 
 async function refreshProgressIfStale(apply: (snapshot: UoocSnapshot) => void): Promise<void> {

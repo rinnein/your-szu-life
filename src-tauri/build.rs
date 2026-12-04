@@ -392,6 +392,7 @@ fn main() {
             "clear_uooc_local_bank",
             "get_uooc_course_title",
             "build_uooc_local_bank",
+            "ensure_uooc_bank_groups",
             "uooc_qa_http_request",
             "get_app_content_snapshot",
             "refresh_app_content",

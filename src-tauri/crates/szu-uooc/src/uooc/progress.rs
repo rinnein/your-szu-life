@@ -516,12 +516,12 @@ pub fn start_updates(service: &Arc<Service>) {
                 last_progress = Instant::now();
             }
 
-            // 只在有前端订阅时刷新考试/作业，避免无人查看时产生无意义的远端请求。
-            if !service.assessment_subscribers.is_empty()
-                && last_assessments_refresh.elapsed() >= assessment_interval
-            {
+            // 定时刷新考试/作业并补齐本地题库缺失的已批改题组（即使无人查看也保持题库更新）。
+            // 未登录时 refresh_assessments / ensure_missing_graded_banks 都会直接返回，不产生请求。
+            if last_assessments_refresh.elapsed() >= assessment_interval {
                 last_assessments_refresh = Instant::now();
                 let _ = service.refresh_assessments().await;
+                let _ = service.ensure_missing_graded_banks().await;
             }
 
             // 分块睡眠让打开 UOOC 页/回到前台时最多一个块后就能提速。
