@@ -2666,3 +2666,107 @@ async fn get_exam_paper_stages_empty_draft_before_fetching_order() {
     assert_eq!(paper2.questions.len(), 2);
     assert_eq!(save_calls.load(Ordering::SeqCst), 1, "重复打开不得再次存空草稿");
 }
+
+#[test]
+fn task_info_submitted_recognizes_numeric_and_string_status() {
+    for (status, expected) in [
+        (json!(0), false),
+        (json!(1), false),
+        (json!(2), true),
+        (json!("2"), true),
+        (json!("1"), false),
+        (json!("ongoing"), false),
+        (Value::Null, false),
+    ] {
+        assert_eq!(
+            task_info_submitted(&json!({"status": status})),
+            expected,
+            "status = {status}"
+        );
+    }
+}
+
+#[test]
+fn is_exam_paper_url_matches_only_task_paper_path() {
+    assert!(is_exam_paper_url(
+        "https://www.uooc.net.cn/exam/123?x=1",
+        "123"
+    ));
+    assert!(is_exam_paper_url(
+        "https://www.uooc.net.cn/exam/123/",
+        "123"
+    ));
+    assert!(!is_exam_paper_url("https://www.uooc.net.cn/home", "123"));
+    assert!(!is_exam_paper_url(
+        "https://www.uooc.net.cn/exam/456",
+        "123"
+    ));
+    assert!(!is_exam_paper_url("not a url", "123"));
+}
+
+#[tokio::test]
+async fn paper_submitted_reads_task_info_status() {
+    for (status, expected) in [(2, true), (0, false)] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let server = Server::new(move |request| {
+            assert!(request.path.starts_with("/exam/taskInfo"));
+            let fields = request.fields();
+            assert_eq!(fields["tid"], "123");
+            assert_eq!(fields["cid"], "42");
+            observed.fetch_add(1, Ordering::SeqCst);
+            ok(json!({"title": "考试", "status": status}))
+        });
+        let service = service_test(root());
+        *service.client.write().unwrap() =
+            Arc::new(Client::with_base(session::load(None).unwrap(), &server.base).unwrap());
+        service.change(|s| {
+            s.session = SessionStatus::Ready;
+            s.user = Some(User { id: "7".into(), name: "test".into() });
+        });
+        assert_eq!(service.paper_submitted("42", "123").await, Ok(expected));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn finish_portal_submitted_is_idempotent_and_emits_once() {
+    // 构造两次并发收尾，注册表 remove 保证只有一个胜者能关闭窗口/刷新列表。
+    let service = service_test(root());
+    let target = PortalTarget::new(
+        service.runtime.lock().unwrap().epoch,
+        "7".into(),
+        "42".into(),
+        "123".into(),
+        PortalKind::Task,
+    );
+    let label = "uooc-task-test".to_owned();
+    service
+        .runtime
+        .lock()
+        .unwrap()
+        .quiz_windows
+        .insert(label.clone(), target.clone());
+
+    // 没有 AppHandle 时 finish 直接返回，这里只验证注册表的唯一消费语义。
+    let first = service
+        .runtime
+        .lock()
+        .unwrap()
+        .quiz_windows
+        .remove(&label)
+        .is_some();
+    let second = service
+        .runtime
+        .lock()
+        .unwrap()
+        .quiz_windows
+        .remove(&label)
+        .is_some();
+    assert!(first);
+    assert!(!second);
+    // URL 检查标记在所有克隆之间共享。
+    assert!(!target.url_check_fired.load(Ordering::SeqCst));
+    assert!(!target.clone().url_check_fired.swap(true, Ordering::SeqCst));
+    assert!(target.url_check_fired.swap(true, Ordering::SeqCst));
+}

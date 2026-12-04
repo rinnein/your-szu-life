@@ -18,6 +18,7 @@ mod session;
 mod user_agent;
 
 use serde::Serialize;
+use serde_json::{json, Value};
 
 use szu_core::storage::SharedCredentialStore;
 use client::{Client, Error};
@@ -26,7 +27,11 @@ use model::*;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock, RwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock, RwLock,
+    },
+    time::Duration,
 };
 use tauri::{Emitter, Manager};
 use tokio::sync::Semaphore;
@@ -53,7 +58,7 @@ pub struct Runtime {
     background_generation: u64,
     background_active: bool,
     checkins: checkin::Checkins,
-    quiz_windows: HashMap<String, (u64, String)>,
+    quiz_windows: HashMap<String, PortalTarget>,
     discussion: DiscussionStoreState,
     qa_api_key: Option<String>,
     initial_qa_bootstrapped_accounts: HashSet<String>,
@@ -62,6 +67,38 @@ pub struct Runtime {
     /// 否则一次读取失败就会永久覆盖真实数据。
     persistence_blocked: bool,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PortalKind {
+    Quiz,
+    Task,
+}
+
+/// 已经打开、需要在用户提交后自动关闭的官网试卷/任务窗口。
+#[derive(Clone)]
+pub struct PortalTarget {
+    pub epoch: u64,
+    pub account: String,
+    pub cid: String,
+    pub task_id: String,
+    pub kind: PortalKind,
+    /// 离开试卷页的 URL 检查只允许触发一次，避免重复关闭窗口。
+    url_check_fired: Arc<AtomicBool>,
+}
+
+impl PortalTarget {
+    fn new(epoch: u64, account: String, cid: String, task_id: String, kind: PortalKind) -> Self {
+        Self {
+            epoch,
+            account,
+            cid,
+            task_id,
+            kind,
+            url_check_fired: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
 pub struct Service {
     app: Option<tauri::AppHandle>,
     credentials: SharedCredentialStore,
@@ -307,8 +344,9 @@ impl Service {
             let stale: Vec<_> = runtime
                 .quiz_windows
                 .iter()
-                .filter(|(_, (epoch, _))| {
-                    *epoch != runtime.epoch || runtime.snapshot.session != SessionStatus::Ready
+                .filter(|(_, target)| {
+                    target.epoch != runtime.epoch
+                        || runtime.snapshot.session != SessionStatus::Ready
                 })
                 .map(|(label, _)| label.clone())
                 .collect();
@@ -1205,6 +1243,48 @@ impl Service {
         Ok(all_tasks)
     }
 
+    /// 从已缓存的考试/作业列表里定位任务所属课程。
+    async fn cid_for_task(&self, task_id: &str) -> Result<String, String> {
+        let assessments = self.assessments();
+        let cid = assessments
+            .exams
+            .iter()
+            .find(|task| task.task_id == task_id)
+            .map(|task| task.cid.clone())
+            .or_else(|| {
+                assessments
+                    .homeworks
+                    .iter()
+                    .find(|task| task.task_id == task_id)
+                    .map(|task| task.cid.clone())
+            });
+        if let Some(cid) = cid {
+            return Ok(cid);
+        }
+        // 列表可能尚未加载完成，兜底走一次远端查询（不使用空列表误判为不存在）。
+        let exams = self.list_exams(None).await?;
+        if let Some(exam) = exams.into_iter().find(|exam| exam.task_id == task_id) {
+            return Ok(exam.cid);
+        }
+        let homeworks = self.list_homeworks(None).await?;
+        homeworks
+            .into_iter()
+            .find(|hw| hw.task_id == task_id)
+            .map(|hw| hw.cid)
+            .ok_or_else(|| "未找到该任务所属课程".into())
+    }
+
+    /// 查询官网任务状态，判断试卷/任务是否已提交。
+    pub async fn paper_submitted(&self, cid: &str, task_id: &str) -> Result<bool, String> {
+        let cancel = CancellationToken::new();
+        let client = self.client();
+        let value = client
+            .exam_task_info(task_id, cid, &cancel)
+            .await
+            .map_err(|error| error.message())?;
+        Ok(task_info_submitted(&value))
+    }
+
     pub async fn get_exam_paper(&self, cid: &str, task_id: &str) -> Result<ExamPaper, String> {
         let cancel = CancellationToken::new();
         let client = self.client.read().unwrap().clone();
@@ -1230,10 +1310,7 @@ impl Service {
             .filter(|&t| t > 0)
             .or_else(|| info.as_ref().map(|v| number(&v["exam_time"]) as u64))
             .unwrap_or(0);
-        let is_submitted = info.as_ref()
-            .map(|v| number(&v["status"]) as i64)
-            .map(|s| s >= 2)
-            .unwrap_or(false);
+        let is_submitted = info.as_ref().is_some_and(task_info_submitted);
 
         let mut questions = Vec::new();
         let mut answers = quiz::model::Answers::new();
@@ -2009,6 +2086,7 @@ impl Service {
         if task_id.trim().is_empty() {
             return Err("任务编号无效".into());
         }
+        let cid = self.cid_for_task(&task_id).await?;
         let label = format!("uooc-task-{}", uuid::Uuid::new_v4());
         let builder = tauri::WebviewWindowBuilder::new(
             parent.app_handle(),
@@ -2039,6 +2117,34 @@ impl Service {
             let _ = window.destroy();
             return Err("会话恢复失败或账户已变化".into());
         }
+        {
+            let mut r = self.runtime.lock().unwrap();
+            if r.epoch != epoch || r.snapshot.session != SessionStatus::Ready {
+                let _ = window.destroy();
+                return Err("会话已变化，请重试".into());
+            }
+            r.quiz_windows.insert(
+                label.clone(),
+                PortalTarget::new(
+                    epoch,
+                    account.clone(),
+                    cid.clone(),
+                    task_id.clone(),
+                    PortalKind::Task,
+                ),
+            );
+        }
+        start_portal_poll(
+            parent.app_handle(),
+            label.clone(),
+            PortalTarget::new(
+                epoch,
+                account.clone(),
+                cid.clone(),
+                task_id.clone(),
+                PortalKind::Task,
+            ),
+        );
         window
             .navigate(
                 format!("https://www.uooc.net.cn/exam/{task_id}")
@@ -2083,6 +2189,115 @@ pub fn window_closed(app: &tauri::AppHandle, label: &str) {
         login::window_closed(&service, label);
         quiz::window_closed(&service, label);
     }
+}
+
+/// 官网提交完成后的统一收尾：注册表先摘除，保证轮询与 URL 离开检查只有一个胜者。
+async fn finish_portal_submitted(app: tauri::AppHandle, label: String, target: PortalTarget) {
+    let Ok(service) = service(&app) else {
+        return;
+    };
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        if runtime.quiz_windows.remove(&label).is_none() {
+            return;
+        }
+    }
+    if target.kind == PortalKind::Quiz {
+        // 与用户手动关闭测验窗口走同一条检查路径，避免自动关闭后后台任务仍在运行。
+        quiz::check_portal_closed(&service, &target);
+    }
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.destroy();
+    }
+    if let Err(error) = service.refresh_assessments().await {
+        log::warn!("自动关闭官网试卷后刷新考试/作业列表失败: {error}");
+    }
+    {
+        let mut runtime = service.runtime.lock().unwrap();
+        service.publish(&mut runtime);
+    }
+    let _ = app.emit(
+        "uooc-paper-submitted",
+        json!({"cid": target.cid, "taskId": target.task_id}),
+    );
+    log::info!(
+        "UOOC 官网试卷已提交，自动关闭窗口 {label}（任务 {}）",
+        target.task_id
+    );
+}
+
+/// 启动有界轮询：最多 3 分钟，每 4 秒查一次 taskInfo；窗口关闭或会话变化即退出。
+fn start_portal_poll(app: &tauri::AppHandle, label: String, target: PortalTarget) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..45 {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            if app.get_webview_window(&label).is_none() {
+                break;
+            }
+            let Ok(service) = service(&app) else {
+                break;
+            };
+            {
+                let runtime = service.runtime.lock().unwrap();
+                if runtime.epoch != target.epoch
+                    || runtime
+                        .snapshot
+                        .user
+                        .as_ref()
+                        .is_none_or(|user| user.id != target.account)
+                    || !runtime.quiz_windows.contains_key(&label)
+                {
+                    break;
+                }
+            }
+            match service.paper_submitted(&target.cid, &target.task_id).await {
+                Ok(true) => {
+                    finish_portal_submitted(app.clone(), label.clone(), target.clone()).await;
+                    break;
+                }
+                Ok(false) => {}
+                Err(error) => log::debug!("UOOC 官网提交状态查询失败，稍后重试: {error}"),
+            }
+        }
+    });
+}
+
+/// 官网窗口离开试卷页（例如跳到提交成功页）时，立即查一次 taskInfo 并自动关闭。
+pub fn on_page_load(window: &tauri::Webview, payload: &tauri::webview::PageLoadPayload<'_>) {
+    if !matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+        return;
+    }
+    let app = window.app_handle().clone();
+    let Ok(service) = service(&app) else {
+        return;
+    };
+    let Some(target) = service
+        .runtime
+        .lock()
+        .unwrap()
+        .quiz_windows
+        .get(window.label())
+        .cloned()
+    else {
+        return;
+    };
+    let url = payload.url().as_str();
+    // about:blank 是窗口创建时的初始页，不能算「离开试卷页」。
+    if url.starts_with("about:")
+        || is_exam_paper_url(url, &target.task_id)
+        || target.url_check_fired.swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn(async move {
+        match service.paper_submitted(&target.cid, &target.task_id).await {
+            Ok(true) => finish_portal_submitted(app.clone(), label, target).await,
+            Ok(false) => {}
+            Err(error) => log::debug!("UOOC 官网离开试卷页后查询提交状态失败: {error}"),
+        }
+    });
 }
 
 /// 设备同步：读取可同步的 UOOC 运行设置。
@@ -2224,6 +2439,20 @@ pub async fn qa_sync_apply_papers(
         db.save_submitted_paper(&paper).await?;
     }
     Ok(())
+}
+
+/// 与 `get_exam_paper` 共用同一个提交判定规则：taskInfo 的 status >= 2 视为已提交。
+fn task_info_submitted(value: &Value) -> bool {
+    (number(&value["status"]) as i64) >= 2
+}
+
+/// 官网试卷页的 URL 必须是 `/exam/{task_id}`；允许尾部斜杠与查询串。
+fn is_exam_paper_url(url: &str, task_id: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let path = parsed.path().trim_end_matches('/');
+    path == format!("/exam/{task_id}")
 }
 
 impl Service {

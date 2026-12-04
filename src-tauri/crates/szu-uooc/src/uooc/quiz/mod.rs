@@ -11,7 +11,7 @@ use super::{
     ai,
     client::{Client, Error},
     model::{id, number, text, SessionStatus, TaskStatus, Video},
-    Service,
+    PortalKind, PortalTarget, Service,
 };
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
@@ -1141,7 +1141,10 @@ impl Service {
             if r.epoch != epoch || r.snapshot.session != SessionStatus::Ready {
                 return Err("会话已变化，请重试".into());
             }
-            r.quiz_windows.insert(label.clone(), (epoch, cid.clone()));
+            r.quiz_windows.insert(
+                label.clone(),
+                PortalTarget::new(epoch, account.clone(), cid.clone(), task.clone(), PortalKind::Quiz),
+            );
         }
         #[cfg(target_os = "android")]
         let navigation = {
@@ -1207,6 +1210,11 @@ impl Service {
             let _ = window.destroy();
             return Err("会话恢复失败或账户已变化".into());
         }
+        super::start_portal_poll(
+            parent.app_handle(),
+            label.clone(),
+            PortalTarget::new(epoch, account.clone(), cid.clone(), task.clone(), PortalKind::Quiz),
+        );
         window
             .navigate(
                 format!("https://www.uooc.net.cn/exam/{task}")
@@ -1368,32 +1376,53 @@ impl Service {
 }
 pub fn window_closed(service: &Arc<Service>, label: &str) {
     let closed = service.runtime.lock().unwrap().quiz_windows.remove(label);
-    if let Some((epoch, cid)) = closed {
-        let revision = {
-            let r = service.runtime.lock().unwrap();
-            if r.epoch != epoch {
-                return;
-            }
-            if r.snapshot
-                .tasks
-                .iter()
-                .find(|t| t.course.id == cid)
-                .is_none_or(|t| !t.desired_running)
-            {
-                return;
-            }
-            r.snapshot
+    if let Some(target) = closed {
+        check_portal_closed(service, &target);
+    }
+}
+
+/// 测验官网窗口被关闭（用户手动或提交后自动）时，触发一次后台状态检查。
+pub fn check_portal_closed(service: &Arc<Service>, target: &PortalTarget) {
+    if target.kind != PortalKind::Quiz {
+        return;
+    }
+    let revision = {
+        let r = service.runtime.lock().unwrap();
+        if r.epoch != target.epoch
+            || r.snapshot
                 .user
                 .as_ref()
-                .and_then(|u| r.snapshot.quizzes.get(&key(&u.id, &cid)))
-                .map(|q| q.revision)
-        };
-        if let Some(revision) = revision {
-            let svc = service.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = svc.quiz_action(cid, revision, Action::Check).await;
-            });
+                .is_none_or(|u| u.id != target.account)
+        {
+            return;
         }
+        if r.snapshot
+            .tasks
+            .iter()
+            .find(|t| t.course.id == target.cid)
+            .is_none_or(|t| !t.desired_running)
+        {
+            return;
+        }
+        r.snapshot
+            .user
+            .as_ref()
+            .and_then(|u| r.snapshot.quizzes.get(&key(&u.id, &target.cid)))
+            .map(|q| q.revision)
+    };
+    if let Some(revision) = revision {
+        let svc = service.clone();
+        let cid = target.cid.clone();
+        let account = target.account.clone();
+        tauri::async_runtime::spawn(async move {
+            let still_valid = {
+                let r = svc.runtime.lock().unwrap();
+                r.snapshot.user.as_ref().is_some_and(|u| u.id == account)
+            };
+            if still_valid {
+                let _ = svc.quiz_action(cid, revision, Action::Check).await;
+            }
+        });
     }
 }
 

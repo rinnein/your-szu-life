@@ -340,6 +340,7 @@ fn main() {
             "subscribe_uooc_state",
             "subscribe_uooc_assessments",
             "refresh_uooc_assessments",
+            "uooc_paper_submitted",
             "get_uooc_ai_config",
             "save_uooc_ai_preferences",
             "save_uooc_quiz_mode",

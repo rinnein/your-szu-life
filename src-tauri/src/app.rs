@@ -349,6 +349,7 @@ pub(crate) fn run() {
             uooc::commands::subscribe_uooc_state,
             uooc::commands::subscribe_uooc_assessments,
             uooc::commands::refresh_uooc_assessments,
+            uooc::commands::uooc_paper_submitted,
             uooc::commands::get_uooc_ai_config,
             uooc::commands::save_uooc_ai_preferences,
             uooc::commands::save_uooc_quiz_mode,
@@ -504,6 +505,7 @@ pub(crate) fn run() {
         ])
         .on_page_load(|window, payload| {
             szu_enrollment::enrollment::portal::on_page_load(window, payload);
+            uooc::on_page_load(window, payload);
             if !campus_payments::on_page_load(window, payload) && window.label() == "main" {
                 auth::webview::on_page_load(window, payload);
             }

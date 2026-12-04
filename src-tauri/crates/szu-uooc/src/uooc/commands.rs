@@ -38,6 +38,15 @@ pub async fn refresh_uooc_assessments(app: tauri::AppHandle) -> Result<(), Strin
 }
 
 #[tauri::command]
+pub async fn uooc_paper_submitted(
+    app: tauri::AppHandle,
+    cid: String,
+    task_id: String,
+) -> Result<bool, String> {
+    service(&app)?.paper_submitted(&cid, &task_id).await
+}
+
+#[tauri::command]
 pub fn get_uooc_ai_config(
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,

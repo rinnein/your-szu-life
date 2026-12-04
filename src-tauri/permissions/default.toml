@@ -243,6 +243,7 @@ permissions = [
   "allow-subscribe-uooc-state",
   "allow-subscribe-uooc-assessments",
   "allow-refresh-uooc-assessments",
+  "allow-uooc-paper-submitted",
   "allow-set-active-module",
   "allow-get-appearance",
   "allow-save-appearance",
