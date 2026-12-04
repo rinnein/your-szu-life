@@ -509,6 +509,10 @@ pub fn start_updates(service: &Arc<Service>) {
                 ActivityTier::Foreground => Duration::from_secs(900),
                 ActivityTier::Background => Duration::from_secs(3600),
             };
+            // 档位可能随时变化：每轮都同步当前间隔，题库页据此计算「下次时间」。
+            service
+                .bank_sync_interval_sec
+                .store(assessment_interval.as_secs(), std::sync::atomic::Ordering::SeqCst);
 
             if first_progress || last_progress.elapsed() >= progress_interval {
                 first_progress = false;
@@ -545,9 +549,6 @@ pub fn start_updates(service: &Arc<Service>) {
                         .unwrap_or(0),
                     std::sync::atomic::Ordering::SeqCst,
                 );
-                service
-                    .bank_sync_interval_sec
-                    .store(assessment_interval.as_secs(), std::sync::atomic::Ordering::SeqCst);
                 let _ = service.refresh_assessments().await;
                 let _ = service.ensure_missing_graded_banks().await;
             }
