@@ -33,8 +33,10 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 type PrepareQa = NonNullable<QuizPanelProps["onPrepareQa"]>;
-const { prepareQaState } = vi.hoisted(() => ({
+type SolveAi = NonNullable<QuizPanelProps["onSolveAi"]>;
+const { prepareQaState, solveAiState } = vi.hoisted(() => ({
   prepareQaState: { current: undefined as PrepareQa | undefined },
+  solveAiState: { current: undefined as SolveAi | undefined },
 }));
 vi.mock("./quiz/QuizPanel", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./quiz/QuizPanel")>();
@@ -42,6 +44,7 @@ vi.mock("./quiz/QuizPanel", async (importOriginal) => {
     ...actual,
     QuizPanel: (props: QuizPanelProps) => {
       prepareQaState.current = props.onPrepareQa;
+      solveAiState.current = props.onSolveAi;
       return <actual.QuizPanel {...props} />;
     },
   };
@@ -64,6 +67,7 @@ function mount(path = "/study/uooc") {
 beforeEach(() => {
   vi.clearAllMocks();
   prepareQaState.current = undefined;
+  solveAiState.current = undefined;
   mockElementRects({ "adaptive-tabs": 1200 });
   resetUoocPageCaches();
   onState = undefined;
@@ -840,7 +844,7 @@ it("prepares course quiz bank with questions: undefined when matching from modal
     "prepare_uooc_paper_qa",
     expect.objectContaining({
       cid: "1588976494",
-      questions: undefined,
+      questions: expect.any(Array),
       onProgress: expect.any(Object),
     }),
   );
@@ -1107,4 +1111,103 @@ it("renders the connection error banner with retry when the service cannot be re
   fireEvent.click(screen.getByRole("button", { name: "重试" }));
   await waitFor(() => expect(screen.getByText("人工智能")).toBeInTheDocument());
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("solves course quiz AI in the frontend and saves answers back", async () => {
+  snapshot.tasks = [
+    {
+      course: snapshot.courses[0],
+      accountId: "7",
+      desiredRunning: true,
+      generation: 1,
+      status: "running",
+      message: "",
+      videos: [
+        {
+          resourceId: "v1",
+          title: "视频一",
+          status: "completed",
+          position: 60,
+          duration: 60,
+          message: "",
+        },
+        {
+          resourceId: "v2",
+          title: "视频二",
+          status: "queued",
+          position: 0,
+          duration: 120,
+          message: "",
+        },
+      ],
+    },
+  ];
+  snapshot.quizzes = {
+    "7:1588976494": {
+      accountId: "7",
+      cid: "1588976494",
+      taskId: "task-quiz-1",
+      resourceId: "res-quiz-1",
+      title: "第一章测验",
+      mode: "supervised",
+      stage: "awaitingChoice",
+      revision: 1,
+      questions: [
+        {
+          id: "q1",
+          text: "1+1等于几？",
+          kind: "single",
+          options: [
+            { id: "opt1", text: "2" },
+            { id: "opt2", text: "3" },
+          ],
+          blanks: 0,
+          images: [],
+        },
+      ],
+      answers: {},
+      reviews: [],
+      message: "请选择自主答题或 AI 答题",
+      gated: true,
+      videoComplete: false,
+      passed: [],
+    },
+  };
+  snapshot.progress = {
+    "1588976494": {
+      data: {
+        ...progress(),
+        test: { percent: 0, count: 0, total: 10, weight: 20, score: 0 },
+      },
+      updatedAtMs: 123,
+      refreshing: false,
+      error: null,
+    },
+  };
+  mount("/study/uooc?tab=courses");
+  await expandCourseActions("人工智能");
+  const quizRow = await screen.findByRole("button", {
+    name: "测验：第一章测验，点击打开测验",
+  });
+  fireEvent.click(quizRow);
+  await screen.findByRole("dialog", { name: "第一章测验" });
+  await waitFor(() => expect(solveAiState.current).toBeDefined());
+
+  vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+    if (cmd === "solve_uooc_paper_ai") return [{ q1: ["opt1"] }, []];
+    return structuredClone(snapshot);
+  });
+
+  const questions = snapshot.quizzes!["7:1588976494"].questions;
+  await solveAiState.current!([questions[0]], undefined, {});
+
+  expect(invoke).toHaveBeenCalledWith(
+    "solve_uooc_paper_ai",
+    expect.objectContaining({ questions: [questions[0]], wrongOptions: {} }),
+  );
+  expect(invoke).toHaveBeenCalledWith("save_uooc_quiz_answers", {
+    cid: "1588976494",
+    revision: 1,
+    answers: { q1: ["opt1"] },
+  });
 });

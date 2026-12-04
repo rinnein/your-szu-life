@@ -20,13 +20,15 @@ import { CoursesTab } from "./courses/CoursesTab";
 import { AssessmentsTab } from "./assessments/AssessmentsTab";
 import { BankTab } from "./bank/BankTab";
 import { SettingsTab } from "./settings/SettingsTab";
-import { QuizPanel } from "./quiz/QuizPanel";
+import { QuizPanel, type QuizReview } from "./quiz/QuizPanel";
 import { taskActive } from "./state/status";
 import {
   isUoocSnapshot,
   newerSnapshot,
+  type AiSessionEntry,
   type QaPrepareProgress,
   type QaPrepareResult,
+  type QuizAnswers,
   type QuizQuestion,
   type UoocAiConfig,
   type QuizMode,
@@ -331,17 +333,46 @@ export default function UoocPage() {
       : null;
 
   const prepareCourseQa = async (
-    _questions: QuizQuestion[],
+    questions: QuizQuestion[],
     onProgress: (p: QaPrepareProgress) => void,
-  ): Promise<void> => {
+  ): Promise<QaPrepareResult> => {
     const cid = activeModalQuiz?.cid;
-    if (!cid) return;
+    if (!cid) {
+      throw new Error("尚未加载课程测验");
+    }
     const channel = createTaskChannel<QaPrepareProgress>(onProgress);
-    await invoke<QaPrepareResult>("prepare_uooc_paper_qa", {
+    return invoke<QaPrepareResult>("prepare_uooc_paper_qa", {
       cid,
-      questions: undefined,
+      questions,
       onProgress: channel,
     });
+  };
+
+  // 课程测验前端接管 AI：QuizPanel 完成筛题与答案合并后，这里负责调用 AI 与
+  // 将结果写回服务端（quiz_edit 会把 stage 置为 AwaitingApproval，使题目显示）。
+  const solveCourseQuizAi = async (
+    questions: QuizQuestion[],
+    onSessionEntry?: (entry: AiSessionEntry) => void,
+    wrongOptions?: QuizAnswers,
+  ): Promise<{ answers: QuizAnswers; reviews: QuizReview[] }> => {
+    const channel = createTaskChannel<AiSessionEntry>((entry) => {
+      onSessionEntry?.(entry);
+    });
+    const result = await invoke<[QuizAnswers, QuizReview[]]>("solve_uooc_paper_ai", {
+      questions,
+      wrongOptions: wrongOptions ?? {},
+      onEvent: channel,
+    });
+    const revision = activeModalQuiz?.revision;
+    const cid = activeModalQuiz?.cid;
+    if (cid && revision !== undefined) {
+      await invoke<UoocSnapshot>("save_uooc_quiz_answers", {
+        cid,
+        revision,
+        answers: result[0],
+      });
+    }
+    return { answers: result[0], reviews: result[1] };
   };
 
   const tabItems = useMemo(
@@ -552,6 +583,7 @@ export default function UoocPage() {
                 dryRun={snapshot?.settings.dryRun ?? false}
                 onSnapshot={apply}
                 onPrepareQa={prepareCourseQa}
+                onSolveAi={solveCourseQuizAi}
                 onClose={closeDialog}
               />
             </div>

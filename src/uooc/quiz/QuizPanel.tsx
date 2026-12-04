@@ -65,14 +65,20 @@ export function clearQuizCache(key: string): void {
   }
 }
 
-export type AnswerSourceKind = "user" | "qa" | "ai";
+export type AnswerSourceKind = "user" | "qa" | "ai" | "user-unlocked";
 export interface AnswerSource {
   source: AnswerSourceKind;
   exact?: boolean; // QA exact ID hit
   confidence?: number; // QA similarity 0..1
   reason?: string; // AI per-question reason
+  locked?: boolean; // 题库准确匹配后锁定，用户解锁前禁止编辑
 }
 export type AnswerSourceMap = Record<string, AnswerSource>;
+
+/** 题目是否被题库准确匹配锁定（用户解锁后 source 变为 user-unlocked，不再锁定）。 */
+export function isQuestionLocked(qid: string, sources: AnswerSourceMap): boolean {
+  return sources[qid]?.locked === true && sources[qid]?.source === "qa";
+}
 
 export function getQuizSourcesKey(cacheKey: string): string {
   return `${cacheKey}_sources`;
@@ -338,13 +344,13 @@ export function QuizPanel({
   useEffect(() => {
     setReviews(quiz.reviews ?? []);
   }, [quiz.reviews]);
+  const answerSourcesRef = useRef(answerSources);
+  answerSourcesRef.current = answerSources;
   const persistSources = (next: AnswerSourceMap) => {
+    answerSourcesRef.current = next;
     setAnswerSources(next);
     saveQuizSources(sourcesKey, next);
   };
-
-  const answerSourcesRef = useRef(answerSources);
-  answerSourcesRef.current = answerSources;
 
   const [showHtmlTags, setShowHtmlTags] = useHtmlTagVisibility();
   const [actionModal, setActionModal] = useState<{
@@ -468,7 +474,8 @@ export function QuizPanel({
           ? { ...quiz.answers, ...cached }
           : { ...quiz.answers };
     const nextAnswers: QuizAnswers = { ...baseAnswers };
-    const nextSources: AnswerSourceMap = { ...answerSourcesRef.current };
+    const loadedSources = answerSourcesRef.current;
+    const nextSources: AnswerSourceMap = { ...loadedSources };
     if (isPassed && quiz.studentAnswers && Object.keys(quiz.studentAnswers).length > 0) {
       for (const qid of Object.keys(quiz.studentAnswers)) {
         nextSources[qid] = { source: "user" };
@@ -523,8 +530,16 @@ export function QuizPanel({
         if (!prev || prev.length !== mapped.length || prev.some((v, i) => v !== mapped[i])) {
           nextAnswers[q.id] = mapped;
           hasAutoSelected = true;
-          nextSources[q.id] = source;
-          sourcesChanged = true;
+          // 用户手选 / 用户解锁 / 已有 AI 答案的题优先级高于题库与旧 review。
+          const prior = loadedSources[q.id];
+          const userDecided =
+            prior?.source === "user" ||
+            prior?.source === "user-unlocked" ||
+            (prior?.source === "ai" && (prev?.length ?? 0) > 0);
+          if (!userDecided) {
+            nextSources[q.id] = source;
+            sourcesChanged = true;
+          }
         }
       } else {
         const curr = nextAnswers[q.id];
@@ -721,6 +736,7 @@ export function QuizPanel({
         reviews: QuizReview[];
         wrongOptions: QuizAnswers;
         matched?: number;
+        prepared?: QaPrepareResult;
       };
       let bankResult: BankResult | undefined;
       const usesPrepare = Boolean(onPrepareQa && (action === "matchQa" || action === "generate"));
@@ -735,6 +751,7 @@ export function QuizPanel({
             reviews: prepared.reviews,
             wrongOptions: prepared.wrongOptions,
             matched: prepared.stats.matched,
+            prepared,
           };
         }
       } else if (action === "matchQa" && onMatchQa) {
@@ -753,17 +770,66 @@ export function QuizPanel({
         );
         const nextAnswers = { ...answers, ...bankResult.answers };
         const nextSources: AnswerSourceMap = { ...answerSourcesRef.current };
+        // 用户手选/解锁（不论是否作答）以及已有 AI 答案的题，题库匹配不得覆盖其来源。
+        const userDecidedQids = new Set(
+          Object.entries(nextSources)
+            .filter(
+              ([qid, s]) =>
+                s.source === "user" ||
+                s.source === "user-unlocked" ||
+                (s.source === "ai" && (nextAnswers[qid]?.length ?? 0) > 0),
+            )
+            .map(([qid]) => qid),
+        );
         for (const q of quiz.questions) {
           const matchedRev = bankResult.reviews.find(
             (r) => r.questionId === q.id && r.answers.length > 0 && !r.message.includes("排除"),
           );
+          const matchInfo = bankResult.prepared?.matches?.[q.id];
+          const userUnlocked = userDecidedQids.has(q.id);
           if (matchedRev) {
             nextAnswers[q.id] = matchedRev.answers.map((ans) =>
               findMatchingOptionId(q.options, ans),
             );
-            nextSources[q.id] = sourceFromReview(matchedRev);
+            if (userUnlocked) {
+              // 用户手选/解锁或已有 AI 答案的题保留原有来源，题库匹配不得覆盖其优先级。
+              // 答案值仍由题库刷新，避免 AI 旧答案残留；来源与锁定状态保持最高优先级。
+            } else {
+              nextSources[q.id] = {
+                ...sourceFromReview(matchedRev),
+                ...(matchInfo
+                  ? {
+                      locked: matchInfo.locked,
+                      ...(matchInfo.exact ? { exact: true } : {}),
+                      ...(matchInfo.confidence !== undefined
+                        ? { confidence: matchInfo.confidence }
+                        : {}),
+                    }
+                  : {}),
+              };
+              if (matchInfo && !matchInfo.locked) {
+                nextSources[q.id].locked = false;
+              }
+            }
           } else if (bankResult.answers[q.id]) {
-            nextSources[q.id] = { source: "qa" };
+            if (!userUnlocked) {
+              nextSources[q.id] = {
+                source: "qa",
+                ...(matchInfo
+                  ? {
+                      ...(matchInfo.exact ? { exact: true } : {}),
+                      confidence: matchInfo.confidence,
+                    }
+                  : {}),
+              };
+            }
+          } else if (matchInfo && !userUnlocked) {
+            // 模糊匹配即使没有给出确定答案，也记录置信度供 AI 与展示使用。
+            nextSources[q.id] = {
+              source: "qa",
+              confidence: matchInfo.confidence,
+              locked: false,
+            };
           }
         }
         setAnswers(nextAnswers);
@@ -810,11 +876,36 @@ export function QuizPanel({
               })),
             ]
           : reviews;
-        const confirmedQids = new Set(
-          effectiveReviews
-            .filter((r) => r.answers.length > 0 && !r.message.includes("排除"))
-            .map((r) => r.questionId),
-        );
+        const currentSources = answerSourcesRef.current;
+        const storedSources = loadQuizSources(sourcesKey);
+        const effectiveSources: AnswerSourceMap = { ...currentSources, ...storedSources };
+        const confirmedQids = new Set<string>();
+        // 优先级：用户解锁 > 题库准确锁定 > 用户手选 > AI 判题 > 题库模糊。
+        // 逐题核对结构化来源来决定是否跳过 AI；用户解锁但未作答的题即使题库给出
+        // review，也要重新进入 AI 判题，保证解锁字段是最高优先级。
+        for (const q of quiz.questions) {
+          const src = effectiveSources[q.id];
+          const hasReview = effectiveReviews.some(
+            (r) => r.questionId === q.id && r.answers.length > 0 && !r.message.includes("排除"),
+          );
+          if (src?.source === "user-unlocked") {
+            if ((answers[q.id]?.length ?? 0) > 0) confirmedQids.add(q.id);
+            continue;
+          }
+          if (src?.source === "user") {
+            confirmedQids.add(q.id);
+            continue;
+          }
+          if (src?.source === "ai" && (answers[q.id]?.length ?? 0) > 0) {
+            confirmedQids.add(q.id);
+            continue;
+          }
+          if (src?.source === "qa" && src.locked === true) {
+            confirmedQids.add(q.id);
+            continue;
+          }
+          if (hasReview) confirmedQids.add(q.id);
+        }
         const wrongOptions: QuizAnswers = {};
         for (const review of effectiveReviews) {
           if (review.answers.length > 0 && review.message.includes("排除")) {
@@ -1282,6 +1373,7 @@ export function QuizPanel({
               nextImageOffset += countRichImages(option.text);
             }
             const consumedImages = nextImageOffset;
+            const questionLocked = isQuestionLocked(q.id, answerSources);
 
             return (
               <div
@@ -1323,6 +1415,21 @@ export function QuizPanel({
                           </Chip>
                         );
                       })()}
+                    {questionLocked && (
+                      <Button
+                        variant="text"
+                        size="xs"
+                        onClick={() => {
+                          persistSources({
+                            ...answerSourcesRef.current,
+                            [q.id]: { source: "user-unlocked", locked: false },
+                          });
+                          toast.success("已解锁该题，可手动修改或重新加入 AI 判题");
+                        }}
+                      >
+                        解锁
+                      </Button>
+                    )}
                   </div>
                   <span className="font-mono text-xs text-muted">ID: {q.id}</span>
                 </div>
@@ -1354,7 +1461,7 @@ export function QuizPanel({
                       const val = e.detail?.value ?? e.target?.value;
                       if (val !== undefined && val !== "") set(q.id, [val]);
                     }}
-                    disabled={disabled || quiz.stage === "passed"}
+                    disabled={disabled || quiz.stage === "passed" || questionLocked}
                     className="grid grid-cols-[minmax(0,1fr)] gap-2"
                   >
                     {q.options.map((o) => {
@@ -1442,7 +1549,7 @@ export function QuizPanel({
                           value={o.id}
                           aria-label={plainTextFromRich(o.text) || o.id}
                           checked={isBoxChecked}
-                          disabled={disabled || quiz.stage === "passed"}
+                          disabled={disabled || quiz.stage === "passed" || questionLocked}
                           onChange={(e: any) => {
                             const checked = Boolean(e.detail?.checked ?? e.target?.checked);
                             const current = getSelectedCheckboxValues(q);
@@ -1521,7 +1628,7 @@ export function QuizPanel({
                           type="multiline"
                           label={`第 ${i + 1} 题 · 第 ${blank + 1} 空`}
                           value={answers[q.id]?.[blank] ?? ""}
-                          disabled={disabled || quiz.stage === "passed"}
+                          disabled={disabled || quiz.stage === "passed" || questionLocked}
                           {...bindField((value) => {
                             const values = Array.from(
                               { length: q.blanks },
@@ -1544,7 +1651,7 @@ export function QuizPanel({
                           <Button
                             size="xs"
                             variant="tonal"
-                            disabled={disabled}
+                            disabled={disabled || questionLocked}
                             onClick={() => void handleSubjectiveAi(q)}
                           >
                             <LuSparkles className="mr-1 text-accent size-3.5" /> AI 解答
@@ -1566,7 +1673,7 @@ export function QuizPanel({
                       type="multiline"
                       label={`第 ${i + 1} 题作答`}
                       value={answers[q.id]?.[0] ?? ""}
-                      disabled={disabled || quiz.stage === "passed"}
+                      disabled={disabled || quiz.stage === "passed" || questionLocked}
                       {...bindField((value) => set(q.id, [value]))}
                       className="w-full"
                     />

@@ -1197,3 +1197,209 @@ it("shows AI answer chip and per-question reason when AI reviews provide 理由/
   expect(document.querySelector('.md-chip[data-color="accent"]')).toBeInTheDocument();
   expect(screen.getAllByText("AI 答题").length).toBeGreaterThan(1);
 });
+
+// --- Task C2: 优先级 / 锁定 / 解锁 ---
+
+function prepareWithMatches(
+  matches: Record<string, { locked: boolean; confidence: number; exact: boolean }>,
+): (questions: unknown, onProgress: (p: QaPrepareProgress) => void) => Promise<QaPrepareResult> {
+  return async () => ({
+    answers: { q1: ["b"] },
+    reviews: [
+      {
+        questionId: "q1",
+        answers: ["b"],
+        probabilities: {},
+        message: "题库单题ID精确命中 (来自本地题库)",
+      },
+    ],
+    wrongOptions: {},
+    stats: { taskGroups: 1, questionsLoaded: 2, matched: 1 },
+    matches,
+  });
+}
+
+it("locks exactly matched questions after 匹配题库 and allows unlocking", async () => {
+  const two = twoQuestionQuiz();
+  const cacheKey = getQuizCacheKey(two.accountId, two.cid, two.taskId, two.resourceId);
+  render(
+    <QuizPanel
+      quiz={two}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={prepareWithMatches({ q1: { locked: true, confidence: 1, exact: true } })}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "匹配题库" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "解锁" })).toBeInTheDocument());
+  expect(screen.getByRole("radio", { name: "4" })).toBeDisabled();
+  expect(loadQuizSources(getQuizSourcesKey(cacheKey)).q1).toEqual({
+    source: "qa",
+    exact: true,
+    confidence: 1,
+    locked: true,
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "解锁" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "解锁" })).toBeNull());
+  expect(screen.getByRole("radio", { name: "4" })).toBeEnabled();
+  expect(loadQuizSources(getQuizSourcesKey(cacheKey)).q1).toEqual({
+    source: "user-unlocked",
+    locked: false,
+  });
+});
+
+it("does not lock fuzzy QA matches", async () => {
+  const two = twoQuestionQuiz();
+  render(
+    <QuizPanel
+      quiz={two}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={prepareWithMatches({ q1: { locked: false, confidence: 0.8, exact: false } })}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "匹配题库" }));
+  await waitFor(() =>
+    expect(
+      loadQuizSources(
+        getQuizSourcesKey(getQuizCacheKey(two.accountId, two.cid, two.taskId, two.resourceId)),
+      ).q1,
+    ).toBeDefined(),
+  );
+  expect(screen.queryByRole("button", { name: "解锁" })).toBeNull();
+  expect(screen.getByRole("radio", { name: "4" })).toBeEnabled();
+});
+
+it("does not re-lock a user-unlocked question without an answer during AI matching", async () => {
+  const two = twoQuestionQuiz();
+  const cacheKey = getQuizCacheKey(two.accountId, two.cid, two.taskId, two.resourceId);
+  localStorage.setItem(
+    getQuizSourcesKey(cacheKey),
+    JSON.stringify({ q1: { source: "user-unlocked", locked: false } }),
+  );
+  const solveAi = vi.fn(async () => ({ answers: {}, reviews: [] }));
+  render(
+    <QuizPanel
+      quiz={two}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={prepareWithMatches({ q1: { locked: true, confidence: 1, exact: true } })}
+      onSolveAi={solveAi}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "AI 答题" }));
+  await waitFor(() => expect(solveAi).toHaveBeenCalled());
+  expect(solveAi.mock.calls[0][0].map((q: { id: string }) => q.id)).toContain("q1");
+  expect(loadQuizSources(getQuizSourcesKey(cacheKey)).q1).toEqual({
+    source: "user-unlocked",
+    locked: false,
+  });
+  expect(screen.queryByRole("button", { name: "解锁" })).toBeNull();
+});
+
+it("skips user-unlocked questions that already have an answer", async () => {
+  const two = twoQuestionQuiz();
+  const cacheKey = getQuizCacheKey(two.accountId, two.cid, two.taskId, two.resourceId);
+  localStorage.setItem(
+    getQuizSourcesKey(cacheKey),
+    JSON.stringify({ q1: { source: "user-unlocked", locked: false } }),
+  );
+  // q1 has an answer in the cached quiz answers; the user made it before unlocking.
+  const q = { ...two, answers: { q1: ["b"] } };
+  const solveAi = vi.fn(async () => ({ answers: {}, reviews: [] }));
+  render(
+    <QuizPanel
+      quiz={q}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={async () => ({
+        answers: {},
+        reviews: [],
+        wrongOptions: {},
+        stats: { taskGroups: 1, questionsLoaded: 2, matched: 0 },
+      })}
+      onSolveAi={solveAi}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "AI 答题" }));
+  await waitFor(() => expect(solveAi).toHaveBeenCalled());
+  expect(solveAi.mock.calls[0][0].map((item: { id: string }) => item.id)).not.toContain("q1");
+});
+
+it("skips user-answered questions when selecting AI questions", async () => {
+  const two = twoQuestionQuiz();
+  const cacheKey = getQuizCacheKey(two.accountId, two.cid, two.taskId, two.resourceId);
+  localStorage.setItem(getQuizSourcesKey(cacheKey), JSON.stringify({ q2: { source: "user" } }));
+  const solveAi = vi.fn(async () => ({ answers: {}, reviews: [] }));
+  render(
+    <QuizPanel
+      quiz={two}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={async () => ({
+        answers: {},
+        reviews: [],
+        wrongOptions: {},
+        stats: { taskGroups: 1, questionsLoaded: 2, matched: 0 },
+      })}
+      onSolveAi={solveAi}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "AI 答题" }));
+  await waitFor(() => expect(solveAi).toHaveBeenCalled());
+  expect(solveAi.mock.calls[0][0].map((q: { id: string }) => q.id)).not.toContain("q2");
+  expect(solveAi.mock.calls[0][0].map((q: { id: string }) => q.id)).toContain("q1");
+});
+
+it("sends fuzzy QA matched questions to AI with supporting evidence retained", async () => {
+  const two = twoQuestionQuiz();
+  const prepare = vi.fn(async (): Promise<QaPrepareResult> => ({
+    answers: {},
+    reviews: [
+      {
+        questionId: "q1",
+        answers: [],
+        probabilities: {},
+        message: "测验相似考点参考 (相似度 80%)",
+      },
+    ],
+    wrongOptions: {},
+    stats: { taskGroups: 1, questionsLoaded: 2, matched: 0 },
+    matches: {
+      q1: {
+        locked: false,
+        confidence: 0.8,
+        exact: false,
+        supportingAnswers: ["A"],
+        referenceStem: "2+2?",
+      },
+    },
+  }));
+  const solveAi = vi.fn(async () => ({ answers: {}, reviews: [] }));
+  render(
+    <QuizPanel
+      quiz={two}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={prepare}
+      onSolveAi={solveAi}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "AI 答题" }));
+  await waitFor(() => expect(solveAi).toHaveBeenCalled());
+  expect(solveAi.mock.calls[0][0].map((q: { id: string }) => q.id)).toContain("q1");
+  expect(solveAi.mock.calls[0][2]).toEqual({});
+});
