@@ -1757,13 +1757,18 @@ it("shows official correct/wrong diffs read-only on a passed quiz without changi
   expect(screen.getByRole("radio", { name: /4/ })).not.toBeChecked();
 });
 
-it("shows the explicit correct answer (with option text) on a passed paper", () => {
+it("marks standard and excluded options directly on a passed single-choice paper", () => {
   const passed: QuizState = {
     ...twoQuestionQuiz(),
     stage: "passed",
     answers: { q1: ["b"], q2: ["a"] },
     studentAnswers: { q1: ["b"], q2: ["a"] },
-    correctAnswers: { q1: ["a"], q2: ["a", "b"] },
+    correctAnswers: { q1: ["a"] },
+    // 官网只公布了正确答案；用户错选的 B 由逐题判分结果推出并标记为排除。
+    questionResults: {
+      q1: { correct: false, earned: 0, total: 1.5 },
+      q2: { correct: true, earned: 1.5, total: 1.5 },
+    },
     reviews: [],
   };
   vi.mocked(invoke).mockResolvedValue(undefined);
@@ -1772,12 +1777,16 @@ it("shows the explicit correct answer (with option text) on a passed paper", () 
     <QuizPanel quiz={passed} active={false} dryRun={false} weight={20} onSnapshot={vi.fn()} />,
   );
 
-  expect(screen.getAllByText("正确答案：")).toHaveLength(2);
-  expect(screen.getByText("A. 4")).toBeInTheDocument();
-  expect(screen.getByText("A. 6、B. 7")).toBeInTheDocument();
+  // 标准答案/排除答案直接标注在对应选项上，而不是题目下方的整体徽标。
+  expect(screen.getByText("标准答案")).toBeInTheDocument();
+  expect(screen.getByText("排除答案")).toBeInTheDocument();
+  // 单选选项仍是可访问的 radio，且保留用户提交时的选择。
+  const chosen = screen.getByRole("radio", { name: /5/ });
+  expect(chosen).toBeChecked();
+  expect(chosen).toBeDisabled();
 });
 
-it("falls back to the QA bank for the explicit correct answer when official answers are hidden", async () => {
+it("falls back to the QA bank to mark the correct option when official answers are hidden", async () => {
   const passed: QuizState = {
     ...quiz(),
     stage: "passed",
@@ -1801,9 +1810,8 @@ it("falls back to the QA bank for the explicit correct answer when official answ
   );
 
   await waitFor(() => {
-    expect(screen.getByText("正确答案：")).toBeInTheDocument();
+    expect(screen.getByText("标准答案")).toBeInTheDocument();
   });
-  expect(screen.getByText("A. 4")).toBeInTheDocument();
 });
 
 it("shows per-question correct/wrong verdicts from official grading on a passed paper", () => {

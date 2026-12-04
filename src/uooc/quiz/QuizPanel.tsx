@@ -7,8 +7,6 @@ import {
   Dialog,
   LoadingIndicator,
   Progress,
-  Radio,
-  Radios,
   Switch,
   TextField,
   Button,
@@ -1369,9 +1367,17 @@ export function QuizPanel({
     );
     const cleanOptText = stripHtml(optText);
     const officialWrong = quiz.wrongAnswers?.[q.id] ?? [];
+    // 已提交且本题被判错：官网往往只公布正确答案、不单列错误选项，此时把用户
+    // 实际所选且非标准的选项直接标成「排除答案」，让对错落在具体选项上。
+    const outcome = quiz.questionResults?.[q.id];
+    const wrongPick =
+      isPassed &&
+      outcome?.correct === false &&
+      currentSelected.some((ans) => isOptionMatch(optObj, ans));
     const isExcluded =
       !isStandard &&
-      (officialWrong.some((ans) => isOptionMatch(optObj, ans)) ||
+      (wrongPick ||
+        officialWrong.some((ans) => isOptionMatch(optObj, ans)) ||
         (excludeReview
           ? excludeReview.answers.some((ans) => isOptionMatch(optObj, ans)) ||
             excludeReview.message.includes(optId.toUpperCase()) ||
@@ -1565,21 +1571,6 @@ export function QuizPanel({
                 r.answers.length > 0,
             );
 
-            // 正确答案：优先官网公布的标准答案，其次题库匹配结果（两者都来自评卷数据）。
-            // 排除类题库说明记录的是错误选项，不能当作正确答案。
-            const officialCorrect = quiz.correctAnswers?.[q.id] ?? [];
-            const bankCorrect =
-              bankReview && !bankReview.message.includes("排除") ? bankReview.answers : [];
-            const resolvedCorrect = officialCorrect.length > 0 ? officialCorrect : bankCorrect;
-            const correctAnswerLabel = resolvedCorrect
-              .map((ans) => {
-                const opt = q.options.find((o) => isOptionMatch(o, ans));
-                return opt
-                  ? `${opt.id.toUpperCase()}. ${stripHtml(plainTextFromRich(opt.text))}`
-                  : stripHtml(ans);
-              })
-              .join("、");
-
             const stemImageCount = countRichImages(q.text);
             const optionImageOffsets = new Map<string, number>();
             let nextImageOffset = stemImageCount;
@@ -1691,19 +1682,17 @@ export function QuizPanel({
 
                 {/* 2 & 3 & 4. 选项列表交互：标注器直接显示在选项旁边 */}
                 {q.kind === "single" ? (
-                  <Radios
+                  // material 的 m-radios 没有 <slot>，嵌套在 m-radio 里的「标准答案/排除答案」
+                  // 在真实浏览器里不可见，因此单选改用原生 radio 行，与多选题结构一致。
+                  <div
+                    role="radiogroup"
                     aria-label={`第 ${i + 1} 题答案`}
-                    value={getSelectedRadioValue(q)}
-                    onChange={(e: any) => {
-                      const val = e.detail?.value ?? e.target?.value;
-                      if (val !== undefined && val !== "") set(q.id, [val]);
-                    }}
-                    disabled={disabled || quiz.stage === "passed" || questionLocked}
                     className="grid grid-cols-[minmax(0,1fr)] gap-2"
                   >
                     {q.options.map((o) => {
                       const badges = getOptionBadges(q, o.id, o.text, answers[q.id] ?? []);
                       const isRadioChecked = getSelectedRadioValue(q) === o.id;
+                      const optionDisabled = disabled || quiz.stage === "passed" || questionLocked;
                       const borderStyle = badges.isStandard
                         ? "border-success/50 bg-success/10"
                         : badges.isExcluded
@@ -1715,12 +1704,21 @@ export function QuizPanel({
                               : "border-separator/40 bg-surface/30 hover:border-separator";
 
                       return (
-                        <Radio
+                        <label
                           key={o.id}
-                          value={o.id}
-                          label={plainTextFromRich(o.text) || o.id}
-                          className={`flex items-start gap-2.5 rounded-lg border p-2.5 transition-colors cursor-pointer ${borderStyle}`}
+                          data-disabled={optionDisabled ? "" : undefined}
+                          className={`flex items-start gap-2.5 rounded-lg border p-2.5 transition-colors ${optionDisabled ? "cursor-not-allowed" : "cursor-pointer"} ${borderStyle}`}
                         >
+                          <input
+                            type="radio"
+                            name={`quiz-${quiz.cid}-${quiz.taskId}-${q.id}`}
+                            value={o.id}
+                            checked={isRadioChecked}
+                            disabled={optionDisabled}
+                            aria-label={plainTextFromRich(o.text) || o.id}
+                            onChange={() => set(q.id, [o.id])}
+                            className="mt-0.5 size-4 shrink-0 accent-primary"
+                          />
                           <span
                             aria-hidden="true"
                             data-option-prefix={`${o.id.toUpperCase()}.`}
@@ -1757,10 +1755,10 @@ export function QuizPanel({
                               </span>
                             )}
                           </div>
-                        </Radio>
+                        </label>
                       );
                     })}
-                  </Radios>
+                  </div>
                 ) : q.kind === "multiple" ? (
                   <div
                     role="group"
@@ -1914,16 +1912,6 @@ export function QuizPanel({
                       {...bindField((value) => set(q.id, [value]))}
                       className="w-full"
                     />
-                  </div>
-                )}
-
-                {/* 选择题：在选项之外醒目展示正确答案（官网标准答案或题库匹配，若有） */}
-                {(q.kind === "single" || q.kind === "multiple") && correctAnswerLabel && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <span className="font-medium text-foreground">正确答案：</span>
-                    <Chip size="sm" color="success">
-                      {correctAnswerLabel}
-                    </Chip>
                   </div>
                 )}
 
