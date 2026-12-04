@@ -3198,3 +3198,50 @@ async fn ensure_task_bank_builds_missing_graded_group_once() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[tokio::test]
+async fn ensure_task_bank_does_not_retry_no_answer_group_within_session() {
+    // 官方隐藏答案且无法判定时，构建后仍无答案；同一会话不应每个周期反复拉取/上传。
+    let root = root();
+    let service = service_test(root.clone());
+    let views = Arc::new(AtomicUsize::new(0));
+    let observed = views.clone();
+    let server = Server::new(move |request| {
+        if request.path.starts_with("/exam/view") {
+            observed.fetch_add(1, Ordering::SeqCst);
+            return json!({"code":1,"data":{"questions":[
+                {"id":111,"type":"10","question":"Q1",
+                 "options_app":[{"key":"A","value":"a"},{"key":"B","value":"b"}]}
+            ]}});
+        }
+        ok(json!({"data":[],"page":{"pages":1}}))
+    });
+    *service.client.write().unwrap() =
+        Arc::new(Client::with_base(session::load(None).unwrap(), &server.base).unwrap());
+    service.change(|s| {
+        s.session = SessionStatus::Ready;
+        s.user = Some(User { id: "7".into(), name: "test".into() });
+        s.courses = vec![course("42")];
+        s.settings.qa_server_url = "http://127.0.0.1:1".into();
+    });
+
+    let first = service
+        .ensure_task_bank_inner("42".into(), "noanswer".into())
+        .await
+        .unwrap();
+    assert!(first, "首次仍应尝试构建");
+    let views_after_first = views.load(Ordering::SeqCst);
+    assert!(views_after_first >= 1);
+
+    let second = service
+        .ensure_task_bank_inner("42".into(), "noanswer".into())
+        .await
+        .unwrap();
+    assert!(!second, "同会话内不再重复构建无答案题组");
+    assert_eq!(
+        views.load(Ordering::SeqCst),
+        views_after_first,
+        "不应再次请求 /exam/view"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+

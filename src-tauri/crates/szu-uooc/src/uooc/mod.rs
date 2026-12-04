@@ -121,6 +121,10 @@ pub struct Service {
     pub bank_building: Arc<tokio::sync::Mutex<()>>,
     /// 正在后台增量建库的题组（"cid:tid"），避免刷新与打开试卷重复触发上传。
     bank_task_inflight: Mutex<std::collections::HashSet<String>>,
+    /// 定时增量建库是否已有工作线程在跑：串行执行，避免一次性并发打爆官网/题库服务。
+    bank_sync_running: std::sync::atomic::AtomicBool,
+    /// 本次会话中「已尝试但未解析出答案」的题组（epoch, keys），避免每个刷新周期反复重试。
+    bank_no_answer: Mutex<(u64, std::collections::HashSet<String>)>,
     pub qa_db: tokio::sync::OnceCell<quiz::db::QaDatabase>,
     bank_channel: Mutex<Option<tauri::ipc::Channel<model::BankRebuildProgress>>>,
     ai_channel: Mutex<Option<tauri::ipc::Channel<quiz::model::AiSessionEntry>>>,
@@ -222,6 +226,8 @@ impl Service {
             discussion_lock: tokio::sync::Mutex::new(()),
             bank_building: Arc::new(tokio::sync::Mutex::new(())),
             bank_task_inflight: Mutex::new(std::collections::HashSet::new()),
+            bank_sync_running: std::sync::atomic::AtomicBool::new(false),
+            bank_no_answer: Mutex::new((0, std::collections::HashSet::new())),
             qa_db: tokio::sync::OnceCell::new(),
             bank_channel: Mutex::new(None),
             ai_channel: Mutex::new(None),
@@ -726,15 +732,37 @@ impl Service {
     }
 
     /// 使用当前已缓存的考试/作业列表补齐缺失题组（不重新拉取列表）。
+    /// 串行处理：同一时刻只跑一个补库线程，避免一次补齐几十个题组时并发打爆官网与题库服务。
     async fn spawn_missing_graded_banks(self: &Arc<Self>) -> Result<usize, String> {
+        if self.app.is_none() {
+            return Ok(0);
+        }
         let pool = self.assessments();
         let qa_db = self.get_qa_db().await?;
         let banked = qa_db.bank_tids_by_course().await?;
         let missing = self.finished_but_unbanked(&pool, &banked);
-        for (cid, tid) in &missing {
-            self.ensure_task_bank(cid.clone(), tid.clone());
+        if missing.is_empty() {
+            return Ok(0);
         }
-        Ok(missing.len())
+        if self
+            .bank_sync_running
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            // 已有补库线程在跑，本次直接跳过（它在处理同一批缓存）。
+            return Ok(0);
+        }
+        let scheduled = missing.len();
+        let svc = self.clone();
+        tauri::async_runtime::spawn(async move {
+            for (cid, tid) in missing {
+                if let Err(error) = svc.ensure_task_bank_inner(cid.clone(), tid.clone()).await {
+                    log::debug!("UOOC 定时增量建库失败 [{cid}/{tid}]: {error}");
+                }
+            }
+            svc.bank_sync_running
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+        Ok(scheduled)
     }
 
     /// 后台确保某题组已进入本地题库；已存在或在途时直接跳过。
@@ -773,6 +801,22 @@ impl Service {
             return Ok(false);
         }
         let key = format!("{cid}:{clean}");
+        // 同一会话内已尝试过但仍解析不出答案的题组（例如官方隐藏答案且非满分），
+        // 不再每个刷新周期重复拉取/上传；账号或会话变化时清空重试。
+        let epoch = self.runtime.lock().map_err(|_| "UOOC 状态锁失败")?.epoch;
+        {
+            let mut guard = self
+                .bank_no_answer
+                .lock()
+                .map_err(|_| "题库任务锁失败")?;
+            if guard.0 != epoch {
+                guard.0 = epoch;
+                guard.1.clear();
+            }
+            if guard.1.contains(&key) {
+                return Ok(false);
+            }
+        }
         {
             let mut inflight = self.bank_task_inflight.lock().map_err(|_| "题库任务锁失败")?;
             if !inflight.insert(key.clone()) {
@@ -796,6 +840,24 @@ impl Service {
         .await;
         if let Ok(mut inflight) = self.bank_task_inflight.lock() {
             inflight.remove(&key);
+        }
+        match &result {
+            Ok(_) => {
+                // 构建后仍无答案（未批改/答案隐藏）就记下来，避免周期性反复重试。
+                let still_missing = qa_db
+                    .bank_tids_for_course(&cid)
+                    .await
+                    .map(|set| !set.contains(&clean))
+                    .unwrap_or(true);
+                if still_missing {
+                    if let Ok(mut guard) = self.bank_no_answer.lock() {
+                        if guard.0 == epoch {
+                            guard.1.insert(key);
+                        }
+                    }
+                }
+            }
+            Err(_) => {}
         }
         result.map(|_| true).map_err(|e| e)
     }
