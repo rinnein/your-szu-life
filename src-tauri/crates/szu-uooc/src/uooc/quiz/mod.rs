@@ -677,7 +677,7 @@ async fn submit(
     let Some(action) = &fresh.action else {
         update(service, ctx, |q| {
             q.stage = Stage::Manual;
-            q.message = "试卷需要官网验证或使用尚未核实的动态提交协议，请在官方窗口提交".into();
+            q.message = "试卷需要官网验证或使用尚未核实的动态提交协议，请在官方窗口提交\n需要在官网完成验证后提交".into();
         });
         return Ok(TaskStatus::AwaitingDecision);
     };
@@ -695,6 +695,28 @@ async fn submit(
         .await;
     if sent == Err(Error::Unauthorized) {
         return Err(Error::Unauthorized);
+    }
+    // 验证码/AFS 业务错误不能再按「提交成功但结果不确定」轮询 5×2s：
+    // 先把答案暂存为官网草稿，再标记 Manual，供首页 Banner/todos 提示批量手动完成。
+    if let Err(ref e) = sent {
+        if e.is_captcha_required() {
+            if let Err(err) = service
+                .save_exam_draft(&ctx.cid, &q.task_id, q.answers.clone(), q.questions.clone())
+                .await
+            {
+                // 只警告草稿保存失败，绝不记录凭据或 AI 判定内容。
+                log::warn!("自动测验提交遇验证码，暂存草稿失败: {err}");
+            }
+            update(service, ctx, |q| {
+                q.stage = Stage::Manual;
+                q.submission_uncertain = false;
+                q.message = format!(
+                    "{}\n答案已自动暂存到官网，请在官网完成验证码并提交（本门课程已暂停自动提交）。",
+                    e.message()
+                );
+            });
+            return Ok(TaskStatus::AwaitingDecision);
+        }
     }
     if !current(service, ctx) {
         return Err(Error::Cancelled);

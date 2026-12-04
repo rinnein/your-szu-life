@@ -199,6 +199,108 @@ async fn approval_flow_is_atomic_and_never_leaks_credentials_to_ai() {
     assert!(service.snapshot().quizzes.is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
+// 自动测验遇验证码时：暂存官网草稿 + 标记 Manual；正常通过路径不受影响。
+// 两个用例共用同一套 mock，只有 /exam/commit 的响应不同。
+async fn drive_submit_with_commit_response(commit_response: Value) -> (Arc<Service>, Value, Vec<String>) {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = seen.clone();
+    let passed = Arc::new(AtomicBool::new(false));
+    let marked = passed.clone();
+    let server = Server::bytes(move |request| {
+        recorded.lock().unwrap().push(format!("{} {}", request.method, request.path));
+        if request.path.ends_with("/chat/completions") {
+            return json_response(completion("a"));
+        }
+        if request.path.starts_with("/home/course/progress?") {
+            return json_response(ok(
+                json!({"video_progress_value":100,"test":20,"test_progress_value":if marked.load(Ordering::SeqCst){100}else{0}}),
+            ));
+        }
+        if request.path.starts_with("/home/task/testList?") {
+            return json_response(ok(
+                json!({"data":[{"res_id":21,"chapter_id":10,"section_id":11}],"page":{"pages":1}}),
+            ));
+        }
+        if request.path.starts_with("/home/learn/getUnitLearn?") {
+            return json_response(ok(
+                json!([{"id":21,"type":80,"task_id":99,"title":"测验","finished":if marked.load(Ordering::SeqCst){1}else{0}}]),
+            ));
+        }
+        if request.path.starts_with("/exam/getTaskPaper") {
+            return (404, b"".to_vec(), String::new());
+        }
+        if request.path == "/exam/99" {
+            return (200, HTML.as_bytes().to_vec(), "Content-Type: text/html\r\n".into());
+        }
+        if request.path.starts_with("/home/learn/getCatalogList") {
+            return json_response(ok(json!([])));
+        }
+        if request.path.starts_with("/exam/view") {
+            return json_response(ok(json!({})));
+        }
+        if request.path == "/exam/save" {
+            assert_eq!(request.method, "POST");
+            assert!(request.fields().contains_key("data"), "草稿必须带上答案 data 字段");
+            return json_response(ok(json!({})));
+        }
+        if request.path == "/exam/commit" {
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.fields()["answers[1]"], "a");
+            marked.store(true, Ordering::SeqCst);
+            return json_response(commit_response.clone());
+        }
+        panic!("unexpected route {}", request.path)
+    });
+    *service.client.write().unwrap() = Arc::new(
+        Client::with_base(crate::uooc::session::load(None).unwrap(), &server.base).unwrap(),
+    );
+    set_ai(&service, &server.base, "test-ai-key");
+    service.ai_prefs.lock().unwrap().default_mode = Mode::Approval;
+    service.start(vec!["42".into()]).unwrap();
+    wait_finished(&service).await;
+    let q = service.snapshot().quizzes["7/42"].clone();
+    service.quiz_edit("42".into(), q.revision, q.answers.clone()).unwrap();
+    let q = service.snapshot().quizzes["7/42"].clone();
+    service.quiz_action("42".into(), q.revision, Action::Submit).await.unwrap();
+    wait_finished(&service).await;
+    let final_q = service.snapshot().quizzes["7/42"].clone();
+    let recorded = seen.lock().unwrap().clone();
+    // 清理临时目录（Server 需在 service 之后释放，借用其 base 的客户端已持有绝对 URL）。
+    std::fs::remove_dir_all(root).unwrap();
+    (service, serde_json::to_value(final_q).unwrap(), recorded)
+}
+
+#[tokio::test]
+async fn quiz_submit_on_captcha_stages_draft_and_marks_manual() {
+    let (service, state, seen) = drive_submit_with_commit_response(json!({
+        "code": 601,
+        "msg": "服务器验证错误",
+        "data": ["The Afs SessionId field is required"]
+    })).await;
+    let q: QuizState = serde_json::from_value(state).unwrap();
+    assert_eq!(q.stage, Stage::Manual);
+    assert!(!q.submission_uncertain);
+    assert!(q.message.contains("人机验证") || q.message.contains("验证码"), "{}", q.message);
+    assert!(q.message.contains("答案已自动暂存"), "{}", q.message);
+    assert!(seen.iter().any(|p| p == "POST /exam/commit"));
+    assert!(seen.iter().any(|p| p == "POST /exam/save"), "{seen:?}");
+    assert_eq!(service.snapshot().tasks[0].status, TaskStatus::AwaitingDecision);
+}
+
+#[tokio::test]
+async fn quiz_submit_with_normal_verdict_still_passes() {
+    let (_service, state, seen) = drive_submit_with_commit_response(json!({
+        "code": 1, "msg": "测验通过"
+    })).await;
+    let q: QuizState = serde_json::from_value(state).unwrap();
+    assert_eq!(q.stage, Stage::Passed);
+    assert!(!q.submission_uncertain);
+    assert!(!seen.iter().any(|p| p == "POST /exam/save"), "{seen:?}");
+}
+
 #[tokio::test]
 async fn supervised_dry_run_never_calls_ai_or_submits_without_user_choice() {
     let root = root();

@@ -300,6 +300,87 @@ mod tests {
         assert!(message.contains("服务器验证错误"), "{message}");
     }
 
+    fn business_code_server(body: Value) -> (String, crate::uooc::tests::Server) {
+        let server = crate::uooc::tests::Server::bytes(move |request| {
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.path, "/exam/commit");
+            (
+                200,
+                serde_json::to_vec(&body).unwrap(),
+                "Content-Type: application/json\r\n".into(),
+            )
+        });
+        (server.base.clone(), server)
+    }
+
+    #[tokio::test]
+    async fn quiz_http_parses_afs_captcha_business_code() {
+        let (base, _server) = business_code_server(json!({
+            "code": 601,
+            "msg": "服务器验证错误",
+            "data": ["The Afs SessionId field is required"]
+        }));
+        let client =
+            Client::with_base(crate::uooc::session::load(None).unwrap(), &base).unwrap();
+        let error = client
+            .quiz_http(
+                &format!("{base}/exam/commit"),
+                Some(&[("answers[1]".into(), "a".into())]),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.is_captcha_required(), "{error:?}");
+        assert!(error.message().contains("人机验证"), "{}", error.message());
+        assert_eq!(
+            error,
+            Error::Server(
+                601,
+                "服务器验证错误".into(),
+                vec!["The Afs SessionId field is required".into()]
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn quiz_http_parses_numeric_captcha_business_code() {
+        for code in [110, 107] {
+            let (base, _server) = business_code_server(json!({
+                "code": code,
+                "msg": "请完成智能验证",
+                "data": []
+            }));
+            let client =
+                Client::with_base(crate::uooc::session::load(None).unwrap(), &base).unwrap();
+            let error = client
+                .quiz_http(
+                    &format!("{base}/exam/commit"),
+                    Some(&[("answers[1]".into(), "a".into())]),
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap_err();
+            assert!(error.is_captcha_required(), "{error:?}");
+            assert_eq!(error, Error::Server(code, "请完成智能验证".into(), vec![]));
+        }
+    }
+
+    #[tokio::test]
+    async fn quiz_http_accepts_success_business_code() {
+        let (base, _server) = business_code_server(json!({"code": 1, "msg": "测验通过"}));
+        let client =
+            Client::with_base(crate::uooc::session::load(None).unwrap(), &base).unwrap();
+        let bytes = client
+            .quiz_http(
+                &format!("{base}/exam/commit"),
+                Some(&[("answers[1]".into(), "a".into())]),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("测验通过"));
+    }
+
     #[test]
     fn discussion_payload_helpers_accept_nested_realistic_shapes() {
         let value = json!({
@@ -705,7 +786,26 @@ impl Client {
             }
             match response.status().as_u16(){401=>return Err(Error::Unauthorized),403=>return Err(Error::Forbidden),200..=299=>{},_=>return Err(Error::Network)}
             let mut bytes=vec![];while let Some(chunk)=response.chunk().await.map_err(|_|Error::Network)? {if bytes.len()+chunk.len()>4*1024*1024{return Err(Error::Invalid);}bytes.extend_from_slice(&chunk);}
-            if serde_json::from_slice::<Value>(&bytes).ok().is_some_and(|v|text(&v["code"])=="401"){return Err(Error::Unauthorized);}
+            if let Ok(value)=serde_json::from_slice::<Value>(&bytes) {
+                match text(&value["code"]).parse::<i64>() {
+                    Ok(401)=>return Err(Error::Unauthorized),
+                    // 只有 POST 提交类请求才解析业务码：GET 抓卷返回的是 HTML 或
+                    // 非标准 JSON，不能被误判为业务失败。
+                    Ok(code) if fields.is_some() && code!=1 => {
+                        let msg=text(&value["msg"]);
+                        let details:Vec<String>=if let Some(arr)=value["data"].as_array() {
+                            arr.iter().map(text).filter(|s|!s.is_empty()).collect()
+                        } else if let Some(obj)=value["data"].as_object() {
+                            obj.values().map(text).filter(|s|!s.is_empty()).collect()
+                        } else {
+                            let d=text(&value["data"]);
+                            if d.is_empty(){vec![]}else{vec![d]}
+                        };
+                        return Err(Error::Server(code,msg,details));
+                    }
+                    _=>{}
+                }
+            }
             Ok(bytes)
         }=>r}
     }
