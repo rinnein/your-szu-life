@@ -1262,14 +1262,20 @@ impl Service {
             }
         }
 
-        // 2. 未提交试卷：先保存一次空草稿以固定官网题序，再拉题单。
+        // 2. 未提交试卷：首次打开时保存一次空草稿固定官网题序，再拉题单。
         // 官方页面打开试卷后会自动存一次草稿，之后 /exam/getTaskPaper 才返回稳定顺序。
-        // 失败时静默继续，仍用未固定的题单，不影响打开试卷。
+        // 只在本地 marker 不存在时执行：重复保存空草稿会覆盖用户在官网已存答案。
         if questions.is_empty() && !is_submitted {
-            if let Ok(p) = quiz::paper(&client, clean_tid, &cancel).await {
-                if !p.fields.is_empty() {
-                    let save_url = format!("{}/exam/{}", client.origin(), clean_tid);
-                    let _ = client.quiz_http(&save_url, Some(&p.fields), &cancel).await;
+            let marker = self.path.join(format!("exam_order_stable_{}.marker", clean_tid));
+            if !marker.exists() {
+                if let Ok(p) = quiz::paper(&client, clean_tid, &cancel).await {
+                    if !p.fields.is_empty() {
+                        let save_url = format!("{}/exam/{}", client.origin(), clean_tid);
+                        if client.quiz_http(&save_url, Some(&p.fields), &cancel).await.is_ok() {
+                            // 标记已固定题序；写 marker 失败只是下次会再存一次，不会造成数据丢失。
+                            let _ = std::fs::write(&marker, b"1");
+                        }
+                    }
                 }
             }
         }
@@ -1285,7 +1291,7 @@ impl Service {
             }
         }
 
-        // 3. 若仍为空且尚未尝试过 /exam/view，则兜底尝试 /exam/view
+        // 4. 若仍为空且尚未尝试过 /exam/view，则兜底尝试 /exam/view
         if questions.is_empty() && !is_submitted {
             let view_url = format!("{}/exam/view?cid={cid}&tid={task_id}", client.origin());
             if let Ok(view_bytes) = client.quiz_http(&view_url, None, &cancel).await {
@@ -1302,7 +1308,7 @@ impl Service {
             }
         }
 
-        // 4. HTML 文档页面解析兜底
+        // 5. HTML 文档页面解析兜底
         if questions.is_empty() {
             if let Ok(html) = client.quiz_document(task_id, &cancel).await {
                 if let Ok(url) = format!("{}/exam/{task_id}", client.origin()).parse() {
@@ -1313,7 +1319,7 @@ impl Service {
             }
         }
 
-        // 5. 若仍为空但有本地持久化的提交快照，直接使用提交快照
+        // 6. 若仍为空但有本地持久化的提交快照，直接使用提交快照
         if questions.is_empty() {
             if let Some(sub) = &submitted {
                 questions = sub.questions.clone();

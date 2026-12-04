@@ -2660,4 +2660,9 @@ async fn get_exam_paper_stages_empty_draft_before_fetching_order() {
     assert_eq!(save_calls.load(Ordering::SeqCst), 1, "必须先存一次空草稿");
     // paper() 内部为了对齐全局题号也会拉一次 getTaskPaper，因此至少 1 次。
     assert!(tp_calls.load(Ordering::SeqCst) >= 1);
+
+    // 第二次打开不能重复存空草稿，否则会覆盖用户在官网已保存的答案。
+    let paper2 = service.get_exam_paper("42", "123").await.unwrap();
+    assert_eq!(paper2.questions.len(), 2);
+    assert_eq!(save_calls.load(Ordering::SeqCst), 1, "重复打开不得再次存空草稿");
 }
