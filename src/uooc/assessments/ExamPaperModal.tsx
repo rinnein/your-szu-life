@@ -4,7 +4,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { Dialog, LoadingIndicator, Button } from "material/react";
 import { createTaskChannel } from "../../tauri-channel";
 import { Banner, toast } from "../../ui";
-import { QuizPanel, type QuizReview } from "../quiz/QuizPanel";
+import {
+  QuizPanel,
+  getQuizCacheKey,
+  getQuizSourcesKey,
+  loadQuizCache,
+  loadQuizSources,
+  mergeAnswersByPriority,
+  type QuizReview,
+} from "../quiz/QuizPanel";
 import type {
   AiSessionEntry,
   ExamPaper,
@@ -44,10 +52,24 @@ export function ExamPaperModal({
     setLoading(true);
     setError(null);
     try {
-      const res = await invoke<ExamPaper>("get_uooc_exam_paper", {
+      const fetched = await invoke<ExamPaper>("get_uooc_exam_paper", {
         cid: exam.cid,
         taskId: exam.taskId,
       });
+      // 已提交的试卷以官网答案为准；未提交时按来源优先级合并本地缓存，
+      // 避免「从官网同步」把用户手选/解锁/AI/题库锁定的答案直接覆盖掉。
+      let res = fetched;
+      if (!fetched.isSubmitted) {
+        const cacheKey = getQuizCacheKey(exam.cid, exam.cid, exam.taskId, exam.taskId);
+        const merged = mergeAnswersByPriority(
+          loadQuizCache(cacheKey) ?? {},
+          loadQuizSources(getQuizSourcesKey(cacheKey)),
+          fetched.answers,
+          {},
+          fetched.questions,
+        );
+        res = { ...fetched, answers: merged.answers };
+      }
       setPaper(res);
     } catch (err: unknown) {
       const msg = typeof err === "string" ? err : "无法加载试卷数据";

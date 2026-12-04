@@ -4,6 +4,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vite-plus/test"
 import { render, screen, fireEvent, waitFor, act, cleanup } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { ExamPaperModal } from "./ExamPaperModal";
+import { getQuizCacheKey, getQuizSourcesKey } from "../quiz/QuizPanel";
 import type { ExamPaper, ExamTask } from "../state/types";
 import type { QuizPanelProps } from "../quiz/QuizPanel";
 
@@ -408,6 +409,48 @@ describe("ExamPaperModal", () => {
         screen.getByDisplayValue("AI 生成简答草稿：三次握手确保全双工通道正常打开。"),
       ).toBeInTheDocument();
     });
+  });
+
+  it("merges synced official answers by source priority without clearing the local cache", async () => {
+    const cacheKey = getQuizCacheKey(mockExam.cid, mockExam.cid, mockExam.taskId, mockExam.taskId);
+    localStorage.setItem(cacheKey, JSON.stringify({ q1: ["B"], q3: ["本地答案"] }));
+    localStorage.setItem(
+      getQuizSourcesKey(cacheKey),
+      JSON.stringify({ q1: { source: "user" }, q3: { source: "user" } }),
+    );
+    const synced: ExamPaper = {
+      ...mockPaper,
+      answers: { q1: ["C"], q2: ["A"] },
+    };
+    let calls = 0;
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_uooc_exam_paper") {
+        calls += 1;
+        return Promise.resolve(synced);
+      }
+      return Promise.resolve();
+    });
+
+    render(<ExamPaperModal exam={mockExam} isOpen={true} onClose={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText("TCP 协议建立连接需要几次握手？")).toBeInTheDocument();
+    });
+    // 用户手选答案优先：q1 显示本地 B，q3 保留本地答案；官网同步填补本地为空的 q2。
+    expect(screen.getByRole("radio", { name: "2次" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "TCP" })).toBeChecked();
+    expect(screen.getByDisplayValue("本地答案")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "同步官网" }));
+    });
+    await waitFor(() => expect(calls).toBe(2));
+    expect(
+      vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "get_uooc_exam_paper"),
+    ).toHaveLength(2);
+    expect(screen.getByRole("radio", { name: "2次" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "TCP" })).toBeChecked();
+    expect(screen.getByDisplayValue("本地答案")).toBeInTheDocument();
+    expect(localStorage.getItem(cacheKey)).toBe(JSON.stringify({ q1: ["B"], q3: ["本地答案"] }));
   });
 
   it("allows clicking 在官网打开试卷 even when paper is already submitted (passed stage)", async () => {

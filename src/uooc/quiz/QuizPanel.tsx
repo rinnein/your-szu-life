@@ -226,6 +226,79 @@ export function sanitizeAnswersForDraft(
   return result;
 }
 
+/**
+ * 答案来源优先级：用户解锁 > 题库准确锁定 > 用户手选 > AI > 题库模糊/其它 > 无来源。
+ * 数字越大优先级越高；官网同步只能覆盖优先级更低的答案。
+ */
+export function answerSourceRank(source?: AnswerSource): number {
+  if (!source) return 0;
+  switch (source.source) {
+    case "user-unlocked":
+      return 5;
+    case "qa":
+      return source.locked === true ? 4 : 1;
+    case "user":
+      return 3;
+    case "ai":
+      return 2;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * 按来源优先级合并官网同步回来的答案与本地答案。
+ * - 本地为空：直接接受官网答案与来源；
+ * - 双方都有答案且相同：保留本地答案与来源；
+ * - 冲突：仅当官网来源优先级更高时才覆盖，同分保留本地。
+ * 选择题答案值规范化为题目有效 option.id；填空/简答题没有选项，原样保留文本。
+ * 不修改入参。
+ */
+export function mergeAnswersByPriority(
+  localAnswers: QuizAnswers,
+  localSources: AnswerSourceMap,
+  incomingAnswers: QuizAnswers,
+  incomingSources: AnswerSourceMap,
+  questions: QuizQuestion[],
+): { answers: QuizAnswers; sources: AnswerSourceMap } {
+  const answers: QuizAnswers = {};
+  const sources: AnswerSourceMap = {};
+  for (const q of questions) {
+    const normalize = (values?: string[]) => {
+      const raw = values ?? [];
+      // 无选项的填空/简答题：文本答案直接保留，不做选项 ID 过滤。
+      if (q.kind === "text" || q.kind === "subjective" || q.options.length === 0) {
+        return raw.filter((value) => value.trim().length > 0);
+      }
+      return raw
+        .map((value) => findMatchingOptionId(q.options, value))
+        .filter((value) => q.options.some((option) => option.id === value));
+    };
+    const local = normalize(localAnswers[q.id]);
+    const incoming = normalize(incomingAnswers[q.id]);
+    const localSource = localSources[q.id];
+    const incomingSource = incomingSources[q.id];
+
+    if (local.length === 0) {
+      if (incoming.length > 0) {
+        answers[q.id] = incoming;
+        if (incomingSource) sources[q.id] = incomingSource;
+      }
+      continue;
+    }
+
+    const same = local.length === incoming.length && local.every((v, i) => v === incoming[i]);
+    if (same || answerSourceRank(localSource) >= answerSourceRank(incomingSource)) {
+      answers[q.id] = local;
+      if (localSource) sources[q.id] = localSource;
+    } else {
+      answers[q.id] = incoming;
+      if (incomingSource) sources[q.id] = incomingSource;
+    }
+  }
+  return { answers, sources };
+}
+
 export function hasAnswersDifferences(a: QuizAnswers, b: QuizAnswers): boolean {
   const keysA = Object.keys(a);
   const keysB = Object.keys(b);
@@ -538,20 +611,27 @@ export function QuizPanel({
               }
             : {}),
         };
-        const mapped = targetReview.answers.map((ans) => findMatchingOptionId(q.options, ans));
-        const prev = nextAnswers[q.id];
-        if (!prev || prev.length !== mapped.length || prev.some((v, i) => v !== mapped[i])) {
-          nextAnswers[q.id] = mapped;
-          hasAutoSelected = true;
-          // 用户手选 / 用户解锁 / 已有 AI 答案的题优先级高于题库与旧 review。
-          const prior = loadedSources[q.id];
-          const userDecided =
-            prior?.source === "user" ||
-            prior?.source === "user-unlocked" ||
-            (prior?.source === "ai" && (prev?.length ?? 0) > 0);
-          if (!userDecided) {
+        // 与官网同步共用来源优先级：只有 review 来源不低于本地来源时才允许覆盖答案，
+        // 同级按本地优先（本地来源更高时整题保留，包括答案值与来源）。
+        const localSource = loadedSources[q.id];
+        if (answerSourceRank(source) >= answerSourceRank(localSource)) {
+          const mapped = targetReview.answers.map((ans) => findMatchingOptionId(q.options, ans));
+          const prev = nextAnswers[q.id];
+          if (!prev || prev.length !== mapped.length || prev.some((v, i) => v !== mapped[i])) {
+            nextAnswers[q.id] = mapped;
+            hasAutoSelected = true;
+          }
+          if (
+            !nextSources[q.id] ||
+            answerSourceRank(nextSources[q.id]) < answerSourceRank(source)
+          ) {
             nextSources[q.id] = source;
             sourcesChanged = true;
+          }
+        } else {
+          const curr = nextAnswers[q.id];
+          if (curr && curr.length > 0) {
+            nextAnswers[q.id] = curr.map((val) => findMatchingOptionId(q.options, val));
           }
         }
       } else {
@@ -652,8 +732,11 @@ export function QuizPanel({
     if (nextQuiz) {
       revisionRef.current = nextQuiz.revision;
 
-      const updatedAnswers: QuizAnswers = { ...nextQuiz.answers };
-      const nextSources: AnswerSourceMap = { ...answerSourcesRef.current };
+      // 官网同步不得直接覆盖本地答案：按来源优先级逐题合并。
+      // 本地为空直接接受官网数据，冲突时只有更高优先级的来源才能胜出。
+      const localAnswers: QuizAnswers = answersRef.current ?? loadQuizCache(cacheKey) ?? {};
+      const localSources: AnswerSourceMap = answerSourcesRef.current ?? loadQuizSources(sourcesKey);
+      const incomingSources: AnswerSourceMap = {};
       for (const q of nextQuiz.questions) {
         const stdRev = nextQuiz.reviews.find(
           (r) =>
@@ -673,30 +756,20 @@ export function QuizPanel({
         );
         const targetRev = stdRev ?? aiRev;
         if (targetRev && targetRev.answers.length > 0) {
-          const currentAnswer = updatedAnswers[q.id];
-          updatedAnswers[q.id] = targetRev.answers.map((ans) =>
-            findMatchingOptionId(q.options, ans),
-          );
-          // 与 normalize effect / QA 合并保持一致：用户手选、用户解锁以及已有 AI
-          // 答案的题目不能被官网同步带回来的题库 review 重新覆盖来源和锁定状态。
-          const prior = answerSourcesRef.current[q.id];
-          const userDecided =
-            prior?.source === "user" ||
-            prior?.source === "user-unlocked" ||
-            (prior?.source === "ai" && (currentAnswer?.length ?? 0) > 0);
-          if (!userDecided) {
-            nextSources[q.id] = sourceFromReview(targetRev);
-          }
-        } else if (nextQuiz.answers[q.id]) {
-          updatedAnswers[q.id] = nextQuiz.answers[q.id].map((ans) =>
-            findMatchingOptionId(q.options, ans),
-          );
+          incomingSources[q.id] = sourceFromReview(targetRev);
         }
       }
+      const merged = mergeAnswersByPriority(
+        localAnswers,
+        localSources,
+        nextQuiz.answers,
+        incomingSources,
+        nextQuiz.questions,
+      );
 
-      setAnswers(updatedAnswers);
-      persistSources(nextSources);
-      saveQuizCache(cacheKey, updatedAnswers);
+      setAnswers(merged.answers);
+      persistSources(merged.sources);
+      saveQuizCache(cacheKey, merged.answers);
       isDirtyRef.current = true;
       if (nextQuiz.aiSessions && nextQuiz.aiSessions.length > 0) {
         setLiveSessions(nextQuiz.aiSessions);

@@ -6,10 +6,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { invoke } from "@tauri-apps/api/core";
 import {
   QuizPanel,
+  answerSourceRank,
   getQuizCacheKey,
   getQuizSourcesKey,
   loadQuizCache,
   loadQuizSources,
+  mergeAnswersByPriority,
   saveQuizCache,
   sourceFromReview,
   stripHtml,
@@ -1285,6 +1287,107 @@ it("classifies an AI review without 理由/解析 as AI, not QA", () => {
   ).toEqual({ source: "qa" });
 });
 
+// --- Task 4: 官网同步按优先级合并 ---
+
+it("ranks answer sources by user priority", () => {
+  expect(answerSourceRank({ source: "user-unlocked" })).toBe(5);
+  expect(answerSourceRank({ source: "qa", locked: true })).toBe(4);
+  expect(answerSourceRank({ source: "user" })).toBe(3);
+  expect(answerSourceRank({ source: "ai" })).toBe(2);
+  expect(answerSourceRank({ source: "qa" })).toBe(1);
+  expect(answerSourceRank({ source: "qa", confidence: 0.8 })).toBe(1);
+  expect(answerSourceRank(undefined)).toBe(0);
+});
+
+it("merges incoming answers only when the local answer is empty or lower priority", () => {
+  const questions = quiz().questions;
+  const cases: Array<{
+    name: string;
+    local?: string[];
+    localSource?: { source: "user" | "qa" | "ai" | "user-unlocked"; locked?: boolean };
+    incoming: string[];
+    incomingSource?: { source: "user" | "qa" | "ai" | "user-unlocked"; locked?: boolean };
+    expected: string[] | undefined;
+  }> = [
+    { name: "local empty accepts incoming", incoming: ["a"], expected: ["a"] },
+    {
+      name: "user-unlocked beats qa-locked",
+      local: ["b"],
+      localSource: { source: "user-unlocked" },
+      incoming: ["a"],
+      incomingSource: { source: "qa", locked: true },
+      expected: ["b"],
+    },
+    {
+      name: "qa-locked beats user",
+      local: ["b"],
+      localSource: { source: "user" },
+      incoming: ["a"],
+      incomingSource: { source: "qa", locked: true },
+      expected: ["a"],
+    },
+    {
+      name: "user beats ai",
+      local: ["b"],
+      localSource: { source: "user" },
+      incoming: ["a"],
+      incomingSource: { source: "ai" },
+      expected: ["b"],
+    },
+    {
+      name: "ai beats qa fuzzy",
+      local: ["b"],
+      localSource: { source: "ai" },
+      incoming: ["a"],
+      incomingSource: { source: "qa" },
+      expected: ["b"],
+    },
+    {
+      name: "tie keeps local",
+      local: ["b"],
+      localSource: { source: "qa" },
+      incoming: ["a"],
+      incomingSource: { source: "qa" },
+      expected: ["b"],
+    },
+  ];
+  for (const c of cases) {
+    const localAnswers = c.local ? { q1: c.local } : {};
+    const localSources = c.localSource ? { q1: c.localSource } : {};
+    const incomingAnswers = { q1: c.incoming };
+    const incomingSources = c.incomingSource ? { q1: c.incomingSource } : {};
+    const merged = mergeAnswersByPriority(
+      localAnswers,
+      localSources,
+      incomingAnswers,
+      incomingSources,
+      questions,
+    );
+    expect(merged.answers.q1, c.name).toEqual(c.expected);
+  }
+});
+
+it("normalizes answers to valid option ids and preserves inputs when merging", () => {
+  const questions = quiz().questions;
+  const localAnswers = { q1: ["4"] }; // matches option text "4" -> id "a"
+  const incomingAnswers = { q1: ["missing"] };
+  const localSources = { q1: { source: "ai" as const } };
+  const incomingSources = { q1: { source: "qa" as const } };
+  const merged = mergeAnswersByPriority(
+    localAnswers,
+    localSources,
+    incomingAnswers,
+    incomingSources,
+    questions,
+  );
+  expect(merged.answers.q1).toEqual(["a"]);
+  expect(localAnswers).toEqual({ q1: ["4"] });
+  expect(incomingAnswers).toEqual({ q1: ["missing"] });
+
+  const empty = mergeAnswersByPriority({}, {}, { q1: ["invalid"] }, {}, questions);
+  expect(empty.answers.q1).toBeUndefined();
+});
+
 // --- Task C2: 优先级 / 锁定 / 解锁 ---
 
 function prepareWithMatches(
@@ -1354,6 +1457,8 @@ it("keeps a user-unlocked source when syncing official paper data", async () => 
       },
     ],
   };
+  // 本地用户解锁的答案为 b；官网同步回来的题库答案为 a，不应覆盖。
+  localStorage.setItem(cacheKey, JSON.stringify({ q1: ["b"] }));
   localStorage.setItem(
     getQuizSourcesKey(cacheKey),
     JSON.stringify({ q1: { source: "user-unlocked", locked: false } }),
@@ -1377,6 +1482,9 @@ it("keeps a user-unlocked source when syncing official paper data", async () => 
       locked: false,
     }),
   );
+  // 同步后缓存里的答案值仍然是本地用户解锁的 b，而不是官网的 a。
+  expect(loadQuizCache(cacheKey)).toEqual({ q1: ["b"] });
+  expect(screen.getByRole("radio", { name: "5" })).toBeChecked();
   expect(screen.queryByRole("button", { name: "解锁" })).toBeNull();
 });
 
