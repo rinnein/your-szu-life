@@ -1757,6 +1757,55 @@ it("shows official correct/wrong diffs read-only on a passed quiz without changi
   expect(screen.getByRole("radio", { name: /4/ })).not.toBeChecked();
 });
 
+it("shows the explicit correct answer (with option text) on a passed paper", () => {
+  const passed: QuizState = {
+    ...twoQuestionQuiz(),
+    stage: "passed",
+    answers: { q1: ["b"], q2: ["a"] },
+    studentAnswers: { q1: ["b"], q2: ["a"] },
+    correctAnswers: { q1: ["a"], q2: ["a", "b"] },
+    reviews: [],
+  };
+  vi.mocked(invoke).mockResolvedValue(undefined);
+
+  render(
+    <QuizPanel quiz={passed} active={false} dryRun={false} weight={20} onSnapshot={vi.fn()} />,
+  );
+
+  expect(screen.getAllByText("正确答案：")).toHaveLength(2);
+  expect(screen.getByText("A. 4")).toBeInTheDocument();
+  expect(screen.getByText("A. 6、B. 7")).toBeInTheDocument();
+});
+
+it("falls back to the QA bank for the explicit correct answer when official answers are hidden", async () => {
+  const passed: QuizState = {
+    ...quiz(),
+    stage: "passed",
+    answers: { q1: ["b"] },
+    studentAnswers: { q1: ["b"] },
+    reviews: [],
+  };
+  vi.mocked(invoke).mockImplementation((cmd: string) => {
+    if (cmd === "get_uooc_qa_reviews_for_questions") {
+      return Promise.resolve([
+        {},
+        [{ questionId: "q1", answers: ["a"], probabilities: {}, message: "题库标准答案" }],
+        {},
+      ]);
+    }
+    return Promise.resolve();
+  });
+
+  render(
+    <QuizPanel quiz={passed} active={false} dryRun={false} weight={20} onSnapshot={vi.fn()} />,
+  );
+
+  await waitFor(() => {
+    expect(screen.getByText("正确答案：")).toBeInTheDocument();
+  });
+  expect(screen.getByText("A. 4")).toBeInTheDocument();
+});
+
 it("shows per-question correct/wrong verdicts from official grading on a passed paper", () => {
   const passed: QuizState = {
     ...twoQuestionQuiz(),

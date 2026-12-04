@@ -1565,6 +1565,21 @@ export function QuizPanel({
                 r.answers.length > 0,
             );
 
+            // 正确答案：优先官网公布的标准答案，其次题库匹配结果（两者都来自评卷数据）。
+            // 排除类题库说明记录的是错误选项，不能当作正确答案。
+            const officialCorrect = quiz.correctAnswers?.[q.id] ?? [];
+            const bankCorrect =
+              bankReview && !bankReview.message.includes("排除") ? bankReview.answers : [];
+            const resolvedCorrect = officialCorrect.length > 0 ? officialCorrect : bankCorrect;
+            const correctAnswerLabel = resolvedCorrect
+              .map((ans) => {
+                const opt = q.options.find((o) => isOptionMatch(o, ans));
+                return opt
+                  ? `${opt.id.toUpperCase()}. ${stripHtml(plainTextFromRich(opt.text))}`
+                  : stripHtml(ans);
+              })
+              .join("、");
+
             const stemImageCount = countRichImages(q.text);
             const optionImageOffsets = new Map<string, number>();
             let nextImageOffset = stemImageCount;
@@ -1899,6 +1914,16 @@ export function QuizPanel({
                       {...bindField((value) => set(q.id, [value]))}
                       className="w-full"
                     />
+                  </div>
+                )}
+
+                {/* 选择题：在选项之外醒目展示正确答案（官网标准答案或题库匹配，若有） */}
+                {(q.kind === "single" || q.kind === "multiple") && correctAnswerLabel && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="font-medium text-foreground">正确答案：</span>
+                    <Chip size="sm" color="success">
+                      {correctAnswerLabel}
+                    </Chip>
                   </div>
                 )}
 
