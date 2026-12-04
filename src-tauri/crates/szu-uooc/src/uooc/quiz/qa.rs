@@ -526,6 +526,75 @@ pub fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("无法构建 HTTP 客户端: {e}"))
 }
 
+/// Fetch one QA-server image by `pic_id` and return it as a `data:<mime>;base64,...` URI.
+///
+/// Used only at the AI boundary: the model contract requires real image bytes, so a
+/// `#<pic_id>` reference that the local bank cannot resolve is materialised here.
+/// Anything unexpected (non-2xx, non-image bytes, oversized body, transport error)
+/// degrades to `Ok(None)` with a warning — it must never abort the whole AI batch.
+pub async fn fetch_qa_image_as_data_uri(
+    server_url: &str,
+    api_key: Option<&str>,
+    pic_id: &str,
+) -> Result<Option<String>, String> {
+    const MAX_IMAGE_BYTES: usize = 1024 * 1024;
+
+    let client = http_client()?;
+    let url = format!("{}/images/{}", resolve_api_base(server_url), pic_id);
+    let mut req = client.get(&url);
+    if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
+        req = req.header("x-api-key", key.trim());
+    }
+
+    let response = match req.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            log::warn!("拉取题库图片失败（网络错误）: {url} ({error})");
+            return Ok(None);
+        }
+    };
+    if !response.status().is_success() {
+        log::warn!("拉取题库图片失败（HTTP {}）: {url}", response.status());
+        return Ok(None);
+    }
+
+    let bytes = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            log::warn!("读取题库图片失败: {url} ({error})");
+            return Ok(None);
+        }
+    };
+    if bytes.len() > MAX_IMAGE_BYTES {
+        log::warn!("题库图片超过 {} 字节，已忽略: {url}", MAX_IMAGE_BYTES);
+        return Ok(None);
+    }
+    let format = match image::guess_format(&bytes) {
+        Ok(format) => format,
+        Err(error) => {
+            log::warn!("题库图片格式无法识别，已忽略: {url} ({error})");
+            return Ok(None);
+        }
+    };
+    if !matches!(
+        format,
+        image::ImageFormat::Png
+            | image::ImageFormat::Jpeg
+            | image::ImageFormat::WebP
+            | image::ImageFormat::Gif
+    ) {
+        log::warn!("题库图片格式不受支持，已忽略: {url} ({format:?})");
+        return Ok(None);
+    }
+
+    use base64::Engine;
+    Ok(Some(format!(
+        "data:{};base64,{}",
+        format.to_mime_type(),
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )))
+}
+
 pub async fn execute_qa_http_request(
     request: QaHttpRequest,
 ) -> Result<QaHttpResponse, String> {
@@ -3931,6 +4000,87 @@ async fn search_questions_internal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 1x1 RGBA PNG, used as a valid image payload in image-resolution tests.
+    pub(crate) const TEST_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
+
+    #[tokio::test]
+    async fn fetch_qa_image_as_data_uri_follows_redirect_to_public_url() {
+        use crate::uooc::tests::Server;
+
+        // First server returns a 302 to a second loopback server that serves raw PNG bytes.
+        let image_server = Server::bytes(move |_request| {
+            let bytes = base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                TEST_PNG_BASE64,
+            )
+            .unwrap();
+            (200, bytes, "Content-Type: image/png\r\n".into())
+        });
+        let redirect_server = {
+            let location = format!("{}/public/image.png", image_server.base);
+            Server::bytes(move |_request| {
+                (
+                    302,
+                    Vec::new(),
+                    format!("Location: {location}\r\n").into(),
+                )
+            })
+        };
+
+        let result = fetch_qa_image_as_data_uri(
+            &redirect_server.base,
+            Some("test-key"),
+            "pic-302",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result.as_deref(),
+            Some(format!("data:image/png;base64,{TEST_PNG_BASE64}").as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_qa_image_as_data_uri_accepts_direct_bytes_and_rejects_bad_payloads() {
+        use crate::uooc::tests::Server;
+
+        let direct = Server::bytes(move |request| {
+            assert_eq!(request.path, "/api/images/pic-direct");
+            assert_eq!(request.headers.get("x-api-key").map(String::as_str), Some("test-key"));
+            let bytes = base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                TEST_PNG_BASE64,
+            )
+            .unwrap();
+            (200, bytes, "Content-Type: application/octet-stream\r\n".into())
+        });
+        let result = fetch_qa_image_as_data_uri(&direct.base, Some("test-key"), "pic-direct")
+            .await
+            .unwrap();
+        assert_eq!(
+            result.as_deref(),
+            Some(format!("data:image/png;base64,{TEST_PNG_BASE64}").as_str())
+        );
+
+        let not_found = Server::bytes(move |_request| (404, b"missing".to_vec(), String::new()));
+        assert_eq!(
+            fetch_qa_image_as_data_uri(&not_found.base, None, "missing")
+                .await
+                .unwrap(),
+            None
+        );
+
+        let not_image = Server::bytes(move |_request| {
+            (200, b"this is not an image".to_vec(), "Content-Type: text/plain\r\n".into())
+        });
+        assert_eq!(
+            fetch_qa_image_as_data_uri(&not_image.base, None, "text")
+                .await
+                .unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn strip_html_tags_removes_tags_and_preserves_clean_text() {

@@ -5,6 +5,7 @@ mod solver;
 mod tools;
 
 use super::quiz::model::{AiSessionEntry, Answers, QaMatchEvidence, Question, Review};
+use super::quiz::richtext::{find_markdown_images, parse_pic_reference, BankImage};
 use super::Service;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{LazyLock, Mutex};
@@ -42,6 +43,171 @@ fn fail(message: String) -> (Answers, Vec<Review>, Vec<AiSessionEntry>, Option<S
     (Answers::new(), Vec::new(), Vec::new(), Some(message))
 }
 
+/// Shared inputs for resolving a list of image references to AI-consumable data URIs.
+struct ImageResolutionContext {
+    cancel: CancellationToken,
+    client: std::sync::Arc<crate::uooc::client::Client>,
+    bank_urls: BTreeMap<String, String>,
+    server_url: String,
+    api_key: Option<String>,
+}
+
+impl ImageResolutionContext {
+    async fn new(service: &Service) -> Self {
+        let snapshot = service.snapshot();
+        let server_url = snapshot.settings.qa_server_url.clone();
+        let api_key = service.qa_api_key_for_server(Some(&server_url)).await;
+        let bank_questions = match service.get_qa_db().await {
+            Ok(db) => db.load_all_bank_questions().await.ok(),
+            Err(_) => None,
+        };
+        let bank_urls = bank_questions
+            .map(|questions| {
+                questions
+                    .into_values()
+                    .flat_map(|question| question.images)
+                    .filter_map(|BankImage { pic_id, url }| {
+                        (!pic_id.is_empty() && !url.is_empty()).then_some((pic_id, url))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            cancel: CancellationToken::new(),
+            client: service.client(),
+            bank_urls,
+            server_url,
+            api_key,
+        }
+    }
+
+    /// Resolve a single image reference. Never returns `Err`; failures degrade to
+    /// `String::new()` so slot alignment with the markdown references is preserved.
+    async fn resolve(&self, src: &str) -> String {
+        let src = src.trim();
+        if src.is_empty() {
+            return String::new();
+        }
+        let lower = src.to_ascii_lowercase();
+        if lower.starts_with("data:image/") {
+            // Already a data URI: normalise through quiz_image so non-image / oversized
+            // payloads are rejected and the mime type is derived from real bytes.
+            return match self.client.quiz_image(src, &self.cancel).await {
+                Ok(uri) => uri,
+                Err(error) => {
+                    log::warn!("AI 图片引用是无效 data URI，已忽略: {error:?}");
+                    String::new()
+                }
+            };
+        }
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            // Only UOOC hosts may be fetched here; arbitrary hosts would be an SSRF hole.
+            return match self.client.quiz_image(src, &self.cancel).await {
+                Ok(uri) => uri,
+                Err(error) => {
+                    log::warn!("AI 图片 URL 无法解析（仅允许 UOOC 域名）: {src} ({error:?})");
+                    String::new()
+                }
+            };
+        }
+
+        let pic_id = parse_pic_reference(src).map(str::to_string).unwrap_or_else(|| src.to_string());
+        if let Some(url) = self.bank_urls.get(&pic_id) {
+            let url = url.trim();
+            let url_lower = url.to_ascii_lowercase();
+            if url_lower.starts_with("data:image/") {
+                return match self.client.quiz_image(url, &self.cancel).await {
+                    Ok(uri) => uri,
+                    Err(error) => {
+                        log::warn!("题库本地图片缓存不是有效图片: {pic_id} ({error:?})");
+                        String::new()
+                    }
+                };
+            }
+            if url_lower.starts_with("http://") || url_lower.starts_with("https://") {
+                return match self.client.quiz_image(url, &self.cancel).await {
+                    Ok(uri) => uri,
+                    Err(error) => {
+                        log::warn!("题库本地图片缓存 URL 无法解析: {pic_id} ({error:?})");
+                        String::new()
+                    }
+                };
+            }
+            log::warn!("题库本地图片缓存来源不受支持: {pic_id}");
+            return String::new();
+        }
+
+        match super::quiz::qa::fetch_qa_image_as_data_uri(
+            &self.server_url,
+            self.api_key.as_deref(),
+            &pic_id,
+        )
+        .await
+        {
+            Ok(Some(uri)) => uri,
+            Ok(None) => String::new(),
+            Err(error) => {
+                log::warn!("题库图片解析失败: {pic_id} ({error})");
+                String::new()
+            }
+        }
+    }
+}
+
+/// Resolve every markdown image reference in `questions` to a real data URI at the
+/// AI boundary. The resulting `Question.images` has exactly one slot per markdown
+/// reference (stem first, then options in order), matching `question_image_labels`.
+pub(crate) async fn resolve_questions_images(service: &Service, questions: &mut [Question]) {
+    let ctx = ImageResolutionContext::new(service).await;
+    for question in questions.iter_mut() {
+        let mut refs: Vec<String> = Vec::new();
+        refs.extend(
+            find_markdown_images(&question.text)
+                .into_iter()
+                .map(|image| image.src),
+        );
+        for option in &question.options {
+            refs.extend(
+                find_markdown_images(&option.text)
+                    .into_iter()
+                    .map(|image| image.src),
+            );
+        }
+        // Preserve any slots that are already usable data URIs (e.g. hydrated by the
+        // quiz module) so we never re-fetch or discard real bytes. Only fill in slots
+        // that are missing or not yet data URIs.
+        let mut resolved = Vec::with_capacity(refs.len());
+        for (index, src) in refs.iter().enumerate() {
+            if question
+                .images
+                .get(index)
+                .is_some_and(|image| image.trim().starts_with("data:image/"))
+            {
+                resolved.push(question.images[index].clone());
+            } else {
+                resolved.push(ctx.resolve(src).await);
+            }
+        }
+        question.images = resolved;
+    }
+}
+
+/// Resolve caller-supplied subjective-question image references using the same
+/// rules as batch questions (data URI, UOOC URL, local bank / QA pic_id).
+async fn resolve_subjective_images(service: &Service, images: &[String]) -> Vec<String> {
+    let ctx = ImageResolutionContext::new(service).await;
+    let mut resolved = Vec::with_capacity(images.len());
+    for src in images {
+        if src.trim().starts_with("data:image/") {
+            // Already a data URI: keep it verbatim (no re-fetch, no re-encode).
+            resolved.push(src.clone());
+        } else {
+            resolved.push(ctx.resolve(src).await);
+        }
+    }
+    resolved
+}
+
 pub async fn generate(
     service: &Service,
     questions: &[Question],
@@ -75,7 +241,12 @@ pub async fn generate(
         None
     };
 
-    let chunks: Vec<&[Question]> = questions.chunks(batch_size).collect();
+    // Resolve all question images to real data URIs before any prompt is built:
+    // the AI contract only accepts data: URIs and labels align by slot index.
+    let mut resolved_questions = questions.to_vec();
+    resolve_questions_images(service, &mut resolved_questions).await;
+
+    let chunks: Vec<&[Question]> = resolved_questions.chunks(batch_size).collect();
     for (batch_idx, chunk) in chunks.iter().enumerate() {
         let permit = tokio::select! {
             biased;
@@ -285,11 +456,21 @@ pub async fn generate_subjective_answer(
         web_search: false,
         reasoning_effort: prefs.reasoning_effort.clone(),
     };
+
+    // Merge markdown image references in the stem with the caller-provided image
+    // slots, then resolve all of them to real data URIs before building the payload.
+    let stem_refs: Vec<String> = find_markdown_images(stem)
+        .into_iter()
+        .map(|image| image.src)
+        .collect();
+    let mut refs = stem_refs;
+    refs.extend(images.iter().cloned());
+    let resolved_images = resolve_subjective_images(service, &refs).await;
     let built = prompt::build_subjective_payload(
         stem,
         context,
         reference_examples,
-        images,
+        &resolved_images,
         options.clone(),
         include_images,
     );
@@ -310,4 +491,119 @@ pub async fn generate_subjective_answer(
         return Err("AI 返回了空答案".into());
     }
     Ok(outcome.raw.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::uooc::quiz::model::{Kind, OptionItem};
+    use crate::uooc::tests::{root, service_test, Server};
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn resolve_questions_images_aligns_slots_with_markdown_references() {
+        let root = root();
+        let service = service_test(root.clone());
+
+        const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
+        let png_uri = format!("data:image/png;base64,{PNG_B64}");
+
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recorded = seen.clone();
+        let server = Server::bytes(move |request| {
+            recorded.lock().unwrap().push(request.path.clone());
+            if request.path.ends_with("/not-uploaded.jpg") {
+                return (404, Vec::new(), String::new());
+            }
+            (
+                200,
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, PNG_B64)
+                    .unwrap(),
+                "Content-Type: image/png\r\n".into(),
+            )
+        });
+        service.change(|s| {
+            s.session = crate::uooc::model::SessionStatus::Ready;
+            s.settings.qa_server_url = server.base.clone();
+        });
+        // Pre-seed an API key so resolution never attempts /api/auth/anonymous-key.
+        service.save_qa_api_key("test-key".into()).unwrap();
+
+        // Local bank row provides a data URI for the `#<local-pic>` reference.
+        {
+            use crate::uooc::quiz::qa::{LocalBankQuestion, QaUploadOption};
+            use crate::uooc::quiz::richtext::BankImage;
+            let db = service.get_qa_db().await.unwrap();
+            db.upsert_bank_question(
+                &LocalBankQuestion {
+                    cid: "c".into(),
+                    course_name: None,
+                    tid: "t".into(),
+                    task_name: None,
+                    question_id: "q1".into(),
+                    question_type: "single".into(),
+                    stem: None,
+                    options: Some(Vec::<QaUploadOption>::new()),
+                    blanks: 0,
+                    answers: Vec::new(),
+                    correct_answers: Vec::new(),
+                    images: vec![BankImage {
+                        pic_id: "local-pic".into(),
+                        url: png_uri.clone(),
+                    }],
+                    uploaded: true,
+                    updated_at_ms: 1,
+                },
+                Some("c"),
+                Some("t"),
+            )
+            .await
+            .unwrap();
+        }
+
+        let mut questions = vec![Question {
+            id: "q1".into(),
+            text: "如图 ![甲](#<local-pic>) ![乙](#<qa-pic>)".into(),
+            kind: Kind::Single,
+            options: vec![
+                OptionItem {
+                    // Non-UOOC absolute URL: rejected without any network request.
+                    id: "A".into(),
+                    text: "![丙](https://example.invalid/a.png)".into(),
+                },
+                OptionItem {
+                    id: "B".into(),
+                    text: "![丁](not-uploaded.jpg)".into(),
+                },
+            ],
+            blanks: 0,
+            images: Vec::new(),
+            question_type_code: None,
+        }];
+
+        resolve_questions_images(&service, &mut questions).await;
+
+        assert_eq!(questions[0].images.len(), 4);
+        // Slot 0 comes from the local bank data URI (fast path, no network).
+        assert_eq!(questions[0].images[0], png_uri);
+        // Slot 1 is fetched from the QA server by pic_id.
+        assert_eq!(questions[0].images[1], png_uri);
+        // Slot 2 is a non-UOOC absolute URL: rejected for SSRF safety, empty placeholder.
+        assert_eq!(questions[0].images[2], "");
+        // Slot 3 is a bare filename with no QA hit → empty placeholder.
+        assert_eq!(questions[0].images[3], "");
+        assert!(!questions[0].images[2].contains("not-uploaded.jpg"));
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.contains(&"/api/images/qa-pic".to_string()));
+        assert!(seen.contains(&"/api/images/not-uploaded.jpg".to_string()));
+
+        assert_eq!(
+            super::prompt::question_image_labels(&questions[0]).len(),
+            questions[0].images.len()
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
