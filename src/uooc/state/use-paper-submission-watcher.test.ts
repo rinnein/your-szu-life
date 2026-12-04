@@ -99,6 +99,33 @@ describe("usePaperSubmissionWatcher", () => {
     expect(onSubmitted).toHaveBeenCalledTimes(1);
   });
 
+  it("accepts a submitted result resolving on the final tick", async () => {
+    let call = 0;
+    vi.mocked(invoke).mockImplementation(async () => {
+      call += 1;
+      return call === 45;
+    });
+    const onSubmitted = vi.fn();
+    renderHook(() =>
+      usePaperSubmissionWatcher({
+        cid: "42",
+        taskId: "99",
+        enabled: true,
+        onSubmitted,
+      }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45 * 4000);
+    });
+    expect(invoke).toHaveBeenCalledTimes(45);
+    expect(onSubmitted).toHaveBeenCalledTimes(1);
+    expect(unlisten).toHaveBeenCalledTimes(1);
+  });
+
   it("caps polling at 45 ticks (3 minutes) without a false positive", async () => {
     const onSubmitted = vi.fn();
     renderHook(() =>

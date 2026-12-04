@@ -63,9 +63,11 @@ export function usePaperSubmissionWatcher({
       void invoke<boolean>("uooc_paper_submitted", { cid, taskId })
         .then((isSubmitted) => {
           if (isSubmitted) submitted();
+          else if (ticks >= MAX_POLLS) stop();
         })
-        .catch(() => {});
-      if (ticks >= MAX_POLLS) stop();
+        .catch(() => {
+          if (ticks >= MAX_POLLS) stop();
+        });
     }, POLL_INTERVAL_MS);
 
     return stop;
