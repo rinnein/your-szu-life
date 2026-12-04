@@ -65,6 +65,48 @@ export function clearQuizCache(key: string): void {
   }
 }
 
+export type AnswerSourceKind = "user" | "qa" | "ai";
+export interface AnswerSource {
+  source: AnswerSourceKind;
+  exact?: boolean; // QA exact ID hit
+  confidence?: number; // QA similarity 0..1
+  reason?: string; // AI per-question reason
+}
+export type AnswerSourceMap = Record<string, AnswerSource>;
+
+export function getQuizSourcesKey(cacheKey: string): string {
+  return `${cacheKey}_sources`;
+}
+
+export function loadQuizSources(key: string): AnswerSourceMap {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(key);
+    if (!raw) return {};
+    return JSON.parse(raw) as AnswerSourceMap;
+  } catch {
+    return {};
+  }
+}
+
+export function saveQuizSources(key: string, sources: AnswerSourceMap): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(key, JSON.stringify(sources));
+  } catch {
+    // Ignore quota or private mode errors
+  }
+}
+
+export function clearQuizSources(key: string): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.removeItem(key);
+  } catch {
+    // Ignore
+  }
+}
+
 export const HTML_TAG_REGEX = /<(?:\/?[a-zA-Z][a-zA-Z0-9:-]*(?:\s+[^>]*?)?\/?|!--[\s\S]*?--)>/gi;
 
 export function stripHtml(raw?: string | null): string {
@@ -199,6 +241,17 @@ export type QuizReview = {
   message: string;
 };
 
+export function sourceFromReview(review: QuizReview): AnswerSource {
+  const exact = review.message.includes("精确命中");
+  const match = /相似度\s*(\d+)%/.exec(review.message);
+  const confidence = match ? Number(match[1]) / 100 : undefined;
+  return {
+    source: review.message.includes("理由") || review.message.includes("解析") ? "ai" : "qa",
+    ...(exact ? { exact: true } : {}),
+    ...(confidence !== undefined ? { confidence } : {}),
+  };
+}
+
 export interface QuizPanelProps {
   quiz: QuizState;
   dryRun?: boolean;
@@ -251,6 +304,7 @@ export function QuizPanel({
   warningAlert,
 }: QuizPanelProps) {
   const cacheKey = getQuizCacheKey(quiz.accountId, quiz.cid, quiz.taskId, quiz.resourceId);
+  const sourcesKey = getQuizSourcesKey(cacheKey);
   const [answers, setAnswers] = useState<QuizAnswers>(() => {
     if (quiz.stage !== "passed") {
       const cached = loadQuizCache(cacheKey);
@@ -262,6 +316,20 @@ export function QuizPanel({
     }
     return quiz.answers;
   });
+  const [answerSources, setAnswerSources] = useState<AnswerSourceMap>(() => {
+    if (
+      quiz.stage === "passed" &&
+      quiz.studentAnswers &&
+      Object.keys(quiz.studentAnswers).length > 0
+    ) {
+      const initial: AnswerSourceMap = { ...loadQuizSources(sourcesKey) };
+      for (const qid of Object.keys(quiz.studentAnswers)) {
+        initial[qid] = { source: "user" };
+      }
+      return initial;
+    }
+    return loadQuizSources(sourcesKey);
+  });
   const [busy, setBusy] = useState(false);
   const [manual, setManual] = useState(false);
   const [reviews, setReviews] = useState<QuizReview[]>(quiz.reviews ?? []);
@@ -270,6 +338,14 @@ export function QuizPanel({
   useEffect(() => {
     setReviews(quiz.reviews ?? []);
   }, [quiz.reviews]);
+  const persistSources = (next: AnswerSourceMap) => {
+    setAnswerSources(next);
+    saveQuizSources(sourcesKey, next);
+  };
+
+  const answerSourcesRef = useRef(answerSources);
+  answerSourcesRef.current = answerSources;
+
   const [showHtmlTags, setShowHtmlTags] = useHtmlTagVisibility();
   const [actionModal, setActionModal] = useState<{
     type: "matchQa" | "generate" | "submit";
@@ -392,7 +468,14 @@ export function QuizPanel({
           ? { ...quiz.answers, ...cached }
           : { ...quiz.answers };
     const nextAnswers: QuizAnswers = { ...baseAnswers };
+    const nextSources: AnswerSourceMap = { ...answerSourcesRef.current };
+    if (isPassed && quiz.studentAnswers && Object.keys(quiz.studentAnswers).length > 0) {
+      for (const qid of Object.keys(quiz.studentAnswers)) {
+        nextSources[qid] = { source: "user" };
+      }
+    }
     let hasAutoSelected = false;
+    let sourcesChanged = false;
 
     for (const q of quiz.questions) {
       if (isPassed) {
@@ -424,11 +507,24 @@ export function QuizPanel({
 
       const targetReview = stdReview ?? aiReview;
       if (targetReview && targetReview.answers.length > 0) {
+        const source: AnswerSource = {
+          ...sourceFromReview(targetReview),
+          ...(targetReview === aiReview && targetReview.message.includes("理由")
+            ? {
+                reason: targetReview.message
+                  .split("理由")[1]
+                  ?.replace(/^[/：:]\s*/, "")
+                  .trim(),
+              }
+            : {}),
+        };
         const mapped = targetReview.answers.map((ans) => findMatchingOptionId(q.options, ans));
         const prev = nextAnswers[q.id];
         if (!prev || prev.length !== mapped.length || prev.some((v, i) => v !== mapped[i])) {
           nextAnswers[q.id] = mapped;
           hasAutoSelected = true;
+          nextSources[q.id] = source;
+          sourcesChanged = true;
         }
       } else {
         const curr = nextAnswers[q.id];
@@ -438,6 +534,12 @@ export function QuizPanel({
       }
     }
     setAnswers(nextAnswers);
+    if (
+      sourcesChanged ||
+      (isPassed && quiz.studentAnswers && Object.keys(quiz.studentAnswers).length > 0)
+    ) {
+      persistSources(nextSources);
+    }
 
     if (!isPassed) {
       if (hasAutoSelected) {
@@ -523,6 +625,7 @@ export function QuizPanel({
       revisionRef.current = nextQuiz.revision;
 
       const updatedAnswers: QuizAnswers = { ...nextQuiz.answers };
+      const nextSources: AnswerSourceMap = { ...answerSourcesRef.current };
       for (const q of nextQuiz.questions) {
         const stdRev = nextQuiz.reviews.find(
           (r) =>
@@ -545,6 +648,7 @@ export function QuizPanel({
           updatedAnswers[q.id] = targetRev.answers.map((ans) =>
             findMatchingOptionId(q.options, ans),
           );
+          nextSources[q.id] = sourceFromReview(targetRev);
         } else if (nextQuiz.answers[q.id]) {
           updatedAnswers[q.id] = nextQuiz.answers[q.id].map((ans) =>
             findMatchingOptionId(q.options, ans),
@@ -553,6 +657,7 @@ export function QuizPanel({
       }
 
       setAnswers(updatedAnswers);
+      persistSources(nextSources);
       saveQuizCache(cacheKey, updatedAnswers);
       isDirtyRef.current = true;
       if (nextQuiz.aiSessions && nextQuiz.aiSessions.length > 0) {
@@ -590,13 +695,14 @@ export function QuizPanel({
     return undefined;
   };
 
-  const set = (id: string, values: string[]) => {
+  const set = (id: string, values: string[], source?: AnswerSource) => {
     setAnswers((old) => {
       const next = { ...old, [id]: values };
       saveQuizCache(cacheKey, next);
       isDirtyRef.current = true;
       return next;
     });
+    persistSources({ ...answerSourcesRef.current, [id]: source ?? { source: "user" } });
   };
 
   const handleActionWithModal = async (
@@ -646,6 +752,7 @@ export function QuizPanel({
           }),
         );
         const nextAnswers = { ...answers, ...bankResult.answers };
+        const nextSources: AnswerSourceMap = { ...answerSourcesRef.current };
         for (const q of quiz.questions) {
           const matchedRev = bankResult.reviews.find(
             (r) => r.questionId === q.id && r.answers.length > 0 && !r.message.includes("排除"),
@@ -654,9 +761,13 @@ export function QuizPanel({
             nextAnswers[q.id] = matchedRev.answers.map((ans) =>
               findMatchingOptionId(q.options, ans),
             );
+            nextSources[q.id] = sourceFromReview(matchedRev);
+          } else if (bankResult.answers[q.id]) {
+            nextSources[q.id] = { source: "qa" };
           }
         }
         setAnswers(nextAnswers);
+        persistSources(nextSources);
         saveQuizCache(cacheKey, nextAnswers);
         isDirtyRef.current = true;
 
@@ -744,6 +855,7 @@ export function QuizPanel({
           wrongOptions,
         );
         const nextAnswers = { ...(bankResult ? { ...answers, ...bankResult.answers } : answers) };
+        const nextSources: AnswerSourceMap = { ...answerSourcesRef.current };
         for (const [qid, ans] of Object.entries(result.answers)) {
           if (!confirmedQids.has(qid)) {
             const q = quiz.questions.find((item) => item.id === qid);
@@ -752,9 +864,17 @@ export function QuizPanel({
             } else {
               nextAnswers[qid] = ans;
             }
+            const review = result.reviews.find((r) => r.questionId === qid);
+            nextSources[qid] = {
+              source: "ai",
+              ...(review?.message
+                ? { reason: review.message.split("理由/解析：")[1]?.trim() || review.message }
+                : {}),
+            };
           }
         }
         setAnswers(nextAnswers);
+        persistSources(nextSources);
         saveQuizCache(cacheKey, nextAnswers);
         isDirtyRef.current = true;
 
@@ -782,6 +902,8 @@ export function QuizPanel({
           const sanitized = sanitizeAnswersForDraft(quiz.questions, answers);
           await onSubmit(sanitized);
           clearQuizCache(cacheKey);
+          clearQuizSources(sourcesKey);
+          setAnswerSources({});
           setActionModal((prev) =>
             prev ? { ...prev, step: 3, completed: true, summary: "试卷已成功提交" } : null,
           );
@@ -806,6 +928,8 @@ export function QuizPanel({
           });
           if (onSnapshot) onSnapshot(nextSnapshot);
           clearQuizCache(cacheKey);
+          clearQuizSources(sourcesKey);
+          setAnswerSources({});
         } catch (e) {
           submittedRef.current = false;
           throw e;
@@ -894,7 +1018,7 @@ export function QuizPanel({
           referenceExamples: null,
         });
       }
-      set(q.id, [generated]);
+      set(q.id, [generated], { source: "ai", reason: generated });
       toast.success("AI 已生成作答草稿");
     });
   };
@@ -1170,6 +1294,34 @@ export function QuizPanel({
                     <Chip size="sm" color="accent">
                       {typeLabel}
                     </Chip>
+                    {answers[q.id]?.length > 0 &&
+                      answerSources[q.id] &&
+                      (() => {
+                        const s = answerSources[q.id];
+                        if (s.source === "user") {
+                          return (
+                            <Chip size="sm" variant="soft" color="accent">
+                              用户作答
+                            </Chip>
+                          );
+                        }
+                        if (s.source === "qa") {
+                          return (
+                            <Chip size="sm" variant="soft" color="success">
+                              {s.exact
+                                ? "题库精确命中"
+                                : s.confidence !== undefined
+                                  ? `题库匹配 ${Math.round(s.confidence * 100)}%`
+                                  : "题库匹配"}
+                            </Chip>
+                          );
+                        }
+                        return (
+                          <Chip size="sm" variant="soft" color="accent">
+                            AI 答题
+                          </Chip>
+                        );
+                      })()}
                   </div>
                   <span className="font-mono text-xs text-muted">ID: {q.id}</span>
                 </div>
@@ -1456,6 +1608,15 @@ export function QuizPanel({
                       )}
                     </div>
                   ))}
+                {answerSources[q.id]?.source === "ai" &&
+                  answerSources[q.id].reason &&
+                  !reviews.some(
+                    (r) => r.questionId === q.id && r.message.includes(answerSources[q.id].reason!),
+                  ) && (
+                    <p className="[overflow-wrap:anywhere] text-xs text-accent whitespace-pre-wrap">
+                      {answerSources[q.id].reason}
+                    </p>
+                  )}
               </div>
             );
           })}

@@ -4,7 +4,15 @@ import { hostOf, typeInto } from "../../ui/testing";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { invoke } from "@tauri-apps/api/core";
-import { QuizPanel, getQuizCacheKey, loadQuizCache, saveQuizCache, stripHtml } from "./QuizPanel";
+import {
+  QuizPanel,
+  getQuizCacheKey,
+  getQuizSourcesKey,
+  loadQuizCache,
+  loadQuizSources,
+  saveQuizCache,
+  stripHtml,
+} from "./QuizPanel";
 import type { QaPrepareProgress, QaPrepareResult, QuizState, UoocSnapshot } from "../state/types";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
@@ -1089,4 +1097,102 @@ it("shows an indeterminate AI progress stage after local bank prepare", async ()
   await act(async () => {
     resolveAi({ answers: {}, reviews: [] });
   });
+});
+
+// --- Task B: per-question answer sources ---
+
+it("persists user answer source to localStorage and shows 用户作答 chip after a click", () => {
+  const q = quiz();
+  const cacheKey = getQuizCacheKey(q.accountId, q.cid, q.taskId, q.resourceId);
+  render(<QuizPanel quiz={q} active={false} dryRun={false} weight={20} onSnapshot={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole("radio", { name: "4" }));
+
+  expect(loadQuizSources(getQuizSourcesKey(cacheKey))).toEqual({ q1: { source: "user" } });
+  expect(screen.getByText("用户作答")).toBeInTheDocument();
+});
+
+it("shows exact and fuzzy QA match chips from prepare reviews", async () => {
+  const two = twoQuestionQuiz();
+  const prepare = vi.fn(async (): Promise<QaPrepareResult> => ({
+    answers: { q1: ["a"], q2: ["a"] },
+    reviews: [
+      {
+        questionId: "q1",
+        answers: ["a"],
+        probabilities: {},
+        message: "题库单题ID精确命中 (来自本地题库)",
+      },
+      {
+        questionId: "q2",
+        answers: ["a"],
+        probabilities: {},
+        message: "题库单题向量命中 (相似度 95%)",
+      },
+    ],
+    wrongOptions: {},
+    stats: { taskGroups: 1, questionsLoaded: 2, matched: 2 },
+  }));
+  render(
+    <QuizPanel
+      quiz={two}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={prepare}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "匹配题库" }));
+
+  await waitFor(() => {
+    expect(screen.getByText("题库精确命中")).toBeInTheDocument();
+    expect(screen.getByText("题库匹配 95%")).toBeInTheDocument();
+  });
+  const sources = loadQuizSources(
+    getQuizSourcesKey(getQuizCacheKey(two.accountId, two.cid, two.taskId, two.resourceId)),
+  );
+  expect(sources.q1).toEqual({ source: "qa", exact: true });
+  expect(sources.q2).toEqual({ source: "qa", confidence: 0.95 });
+});
+
+it("shows AI answer chip and per-question reason when AI reviews provide 理由/解析", async () => {
+  const two = twoQuestionQuiz();
+  const prepare = vi.fn(async (): Promise<QaPrepareResult> => ({
+    answers: {},
+    reviews: [],
+    wrongOptions: {},
+    stats: { taskGroups: 1, questionsLoaded: 2, matched: 0 },
+  }));
+  const solveAi = vi.fn(async () => ({
+    answers: { q1: ["a"] },
+    reviews: [
+      {
+        questionId: "q1",
+        answers: ["a"],
+        probabilities: {},
+        message: "AI 模型 (deepseek-r1) 判定推荐答案\n理由/解析：因为 2+2=4，所以选A。",
+      },
+    ],
+  }));
+  render(
+    <QuizPanel
+      quiz={two}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={prepare}
+      onSolveAi={solveAi}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "AI 答题" }));
+
+  await waitFor(() => {
+    expect(
+      screen.getByText(/因为 2\+2=4，所以选A。|理由\/解析：因为 2\+2=4，所以选A。/),
+    ).toBeInTheDocument();
+  });
+  expect(document.querySelector('.md-chip[data-color="accent"]')).toBeInTheDocument();
+  expect(screen.getAllByText("AI 答题").length).toBeGreaterThan(1);
 });
