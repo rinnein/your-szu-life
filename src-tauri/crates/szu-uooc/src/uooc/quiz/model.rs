@@ -143,6 +143,9 @@ pub struct QuizState {
     /// 官网判定为错误/需要排除的选项。
     #[serde(default)]
     pub wrong_answers: Answers,
+    /// 官网逐题判分结果（对/错、得分），仅供已提交试卷展示。
+    #[serde(default)]
+    pub question_results: BTreeMap<String, super::qa::QuestionOutcome>,
 }
 pub fn validate_answers(
     questions: &[Question],

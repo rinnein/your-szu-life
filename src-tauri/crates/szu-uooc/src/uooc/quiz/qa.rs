@@ -292,6 +292,20 @@ pub struct ExamViewDetails {
     pub total_score: Option<f64>,
     pub grade_score: Option<f64>,
     pub task_title: Option<String>,
+    /// 官网逐题判分结果（仅用于已提交试卷的对/错展示，不参与题库构建）。
+    #[serde(default)]
+    pub question_results: BTreeMap<String, QuestionOutcome>,
+}
+
+/// 单题判分展示数据。`correct` 表示是否拿到满分；部分得分时 `earned < total`。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOutcome {
+    pub correct: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earned: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<f64>,
 }
 
 /// 试卷最后一次作答提交快照
@@ -2861,6 +2875,7 @@ pub fn parse_exam_view_details_with_submitted(
                     total_score: None,
                     grade_score: None,
                     task_title: None,
+                    question_results: BTreeMap::new(),
                 });
             }
         }
@@ -2878,6 +2893,7 @@ pub fn parse_exam_view_details_with_submitted(
                     total_score: None,
                     grade_score: None,
                     task_title: None,
+                    question_results: BTreeMap::new(),
                 });
             }
         }
@@ -2916,6 +2932,7 @@ pub fn parse_exam_view_json_details_with_submitted(
     let mut reviews = Vec::new();
     let mut student_answers = BTreeMap::new();
     let mut wrong_answers = BTreeMap::new();
+    let mut question_results: BTreeMap<String, QuestionOutcome> = BTreeMap::new();
     let mut total_earned_score = 0.0;
     let mut total_max_score = 0.0;
     let mut has_any_grade_score = false;
@@ -3200,6 +3217,19 @@ pub fn parse_exam_view_json_details_with_submitted(
             }
         };
 
+        // 逐题判分展示数据（只服务已提交试卷的对/错展示，不参与题库构建）。
+        // 仅有整卷结论时也按整卷结论标注（满分全对、零分全错），无法确定时留空。
+        if let Some(correct) = is_student_correct {
+            question_results.insert(
+                qid.clone(),
+                QuestionOutcome {
+                    correct,
+                    earned: grade_score,
+                    total: question_total_score,
+                },
+            );
+        }
+
         let mut correct = Vec::new();
         let mut wrong = Vec::new();
 
@@ -3320,6 +3350,7 @@ pub fn parse_exam_view_json_details_with_submitted(
         total_score: final_total_score,
         grade_score: task_grade_score,
         task_title,
+        question_results,
     })
 }
 
@@ -4715,6 +4746,54 @@ mod tests {
         let bank = qa_db.load_all_bank_questions().await.unwrap();
         assert!(bank.get("101:q1").unwrap().uploaded);
         assert!(bank.get("102:q2").unwrap().uploaded);
+    }
+
+    #[test]
+    fn parse_exam_view_exposes_per_question_correctness() {
+        // 真实 /exam/view 形态：每题自带 score（满分）与 grade_score（得分）。
+        let json_data = serde_json::json!({
+            "code": 1,
+            "data": {
+                "task": {"name": "艺术的星空", "score": "3.00"},
+                "questions": [
+                    {
+                        "id": 111, "type": "10", "question": "正确题",
+                        "options_app": [{"key":"A","value":"a"},{"key":"B","value":"b"}],
+                        "answer": ["A"], "student_answer": ["A"],
+                        "score": "1.50", "grade_score": "1.50"
+                    },
+                    {
+                        "id": 222, "type": "10", "question": "错误题",
+                        "options_app": [{"key":"A","value":"a"},{"key":"B","value":"b"}],
+                        "answer": ["B"], "student_answer": ["C"],
+                        "score": "1.50", "grade_score": 0
+                    },
+                    {
+                        "id": 333, "type": "10", "question": "部分得分题",
+                        "options_app": [{"key":"A","value":"a"},{"key":"B","value":"b"}],
+                        "answer": ["A","B"], "student_answer": ["A"],
+                        "score": "2.00", "grade_score": "1.00"
+                    }
+                ]
+            }
+        });
+        let raw = serde_json::to_vec(&json_data).unwrap();
+        let details = parse_exam_view_details(&raw).unwrap();
+
+        assert_eq!(details.question_results.len(), 3);
+        let q1 = &details.question_results["111"];
+        assert!(q1.correct);
+        assert_eq!(q1.earned, Some(1.5));
+        assert_eq!(q1.total, Some(1.5));
+
+        let q2 = &details.question_results["222"];
+        assert!(!q2.correct, "0 分必须判错");
+        assert_eq!(q2.earned, Some(0.0));
+
+        let q3 = &details.question_results["333"];
+        assert!(!q3.correct, "部分得分不算正确");
+        assert_eq!(q3.earned, Some(1.0));
+        assert_eq!(q3.total, Some(2.0));
     }
 
     #[test]

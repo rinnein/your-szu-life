@@ -3017,3 +3017,29 @@ async fn finish_portal_submitted_is_idempotent_and_emits_once() {
     assert!(!target.clone().url_check_fired.swap(true, Ordering::SeqCst));
     assert!(target.url_check_fired.swap(true, Ordering::SeqCst));
 }
+
+#[test]
+fn already_submitted_portal_never_polls_or_auto_closes() {
+    // 已提交的试卷打开官网只是查看答卷：不能轮询，也不能因页面跳转自动关闭。
+    let mut target = PortalTarget::new(1, "7".into(), "42".into(), "123".into(), PortalKind::Task);
+    target.already_submitted = true;
+    assert!(!portal_should_poll(&target));
+    // 离开试卷页的 URL（例如跳到个人中心）也不能触发检查。
+    assert!(!page_load_should_check(&target, "https://www.uooc.net.cn/home"));
+    // URL 检查标记不应被消费：即便已提交，后续仍保持一次性语义不被占用。
+    assert!(!target.url_check_fired.load(Ordering::SeqCst));
+}
+
+#[test]
+fn unsubmitted_portal_polls_and_checks_only_once_after_leaving_paper() {
+    let mut target =
+        PortalTarget::new(1, "7".into(), "42".into(), "123".into(), PortalKind::Task);
+    target.already_submitted = false;
+    assert!(portal_should_poll(&target));
+    // 初始页与仍在试卷页都不触发。
+    assert!(!page_load_should_check(&target, "about:blank"));
+    assert!(!page_load_should_check(&target, "https://www.uooc.net.cn/exam/123"));
+    // 离开试卷页触发一次，随后一次性标记失效。
+    assert!(page_load_should_check(&target, "https://www.uooc.net.cn/home"));
+    assert!(!page_load_should_check(&target, "https://www.uooc.net.cn/home"));
+}

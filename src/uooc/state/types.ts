@@ -276,7 +276,18 @@ export type QuizState = {
   studentAnswers?: QuizAnswers;
   correctAnswers?: QuizAnswers;
   wrongAnswers?: QuizAnswers;
+  /** 官网逐题判分结果（对/错、得分），仅用于已提交试卷展示。 */
+  questionResults?: QuestionResults;
 };
+
+/** 单题判分展示数据：correct 表示是否拿到满分，部分得分时 earned < total。 */
+export type QuestionOutcome = {
+  correct: boolean;
+  earned?: number;
+  total?: number;
+};
+
+export type QuestionResults = Record<string, QuestionOutcome>;
 
 export type ExamTask = {
   id: string;
@@ -311,6 +322,8 @@ export type ExamPaper = {
   studentAnswers?: QuizAnswers;
   correctAnswers?: QuizAnswers;
   wrongAnswers?: QuizAnswers;
+  /** 官网逐题判分结果（对/错、得分），仅用于已提交试卷展示。 */
+  questionResults?: QuestionResults;
   reviews: {
     questionId: string;
     answers: string[];

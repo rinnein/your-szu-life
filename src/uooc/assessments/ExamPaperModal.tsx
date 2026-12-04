@@ -133,6 +133,7 @@ export function ExamPaperModal({
       studentAnswers: paper.studentAnswers ?? paper.answers,
       correctAnswers: paper.correctAnswers,
       wrongAnswers: paper.wrongAnswers,
+      questionResults: paper.questionResults,
       passed: paper.isSubmitted ? [exam.taskId] : [],
     };
   }, [paper, exam, bankReviews]);
@@ -299,7 +300,8 @@ export function ExamPaperModal({
                   }
                 }}
                 onOpenPortal={async () => {
-                  enableWatch();
+                  // 已提交试卷是「查看答卷」：不启用提交轮询，否则会立即触发一次多余同步。
+                  if (!paper?.isSubmitted) enableWatch();
                   await invoke("open_uooc_task_portal", { taskId: exam.taskId });
                 }}
                 onSyncPortal={async () => {

@@ -82,6 +82,9 @@ pub struct PortalTarget {
     pub cid: String,
     pub task_id: String,
     pub kind: PortalKind,
+    /// 打开窗口时该任务是否已经提交。已提交说明是「查看答卷」而非「去提交」，
+    /// 此时不能轮询/自动关闭，否则用户刚打开官网窗口就会被立即关掉。
+    pub already_submitted: bool,
     /// 离开试卷页的 URL 检查只允许触发一次，避免重复关闭窗口。
     url_check_fired: Arc<AtomicBool>,
 }
@@ -94,6 +97,7 @@ impl PortalTarget {
             cid,
             task_id,
             kind,
+            already_submitted: false,
             url_check_fired: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -1346,6 +1350,7 @@ impl Service {
         // 官网标准答案/排除项/批注与学生作答分离保存，避免相互覆盖。
         let mut correct_answers = quiz::model::Answers::new();
         let mut wrong_answers = quiz::model::Answers::new();
+        let mut question_results = std::collections::BTreeMap::new();
         let mut reviews = Vec::new();
 
         let clean_tid = quiz::qa::sanitize_task_id(task_id);
@@ -1378,6 +1383,7 @@ impl Service {
             };
             correct_answers = d.answers;
             wrong_answers = d.wrong_answers;
+            question_results = d.question_results;
             reviews = d.reviews;
             *questions = d.questions;
             *answers = picked;
@@ -1476,6 +1482,7 @@ impl Service {
             answers,
             correct_answers,
             wrong_answers,
+            question_results,
             reviews,
             is_submitted,
         })
@@ -2199,34 +2206,27 @@ impl Service {
             let _ = window.destroy();
             return Err("会话恢复失败或账户已变化".into());
         }
-        {
+        // 打开时已提交的试卷是「查看答卷」：轮询与 URL 离开检查都不会再自动关闭窗口，
+        // 否则用户刚打开官网就会被立即关掉。此查询需要在拿 runtime 锁之前完成。
+        let already_submitted = self.paper_submitted(&cid, &task_id).await.unwrap_or(false);
+        let target = {
             let mut r = self.runtime.lock().unwrap();
             if r.epoch != epoch || r.snapshot.session != SessionStatus::Ready {
                 let _ = window.destroy();
                 return Err("会话已变化，请重试".into());
             }
-            r.quiz_windows.insert(
-                label.clone(),
-                PortalTarget::new(
-                    epoch,
-                    account.clone(),
-                    cid.clone(),
-                    task_id.clone(),
-                    PortalKind::Task,
-                ),
-            );
-        }
-        start_portal_poll(
-            parent.app_handle(),
-            label.clone(),
-            PortalTarget::new(
+            let mut target = PortalTarget::new(
                 epoch,
                 account.clone(),
                 cid.clone(),
                 task_id.clone(),
                 PortalKind::Task,
-            ),
-        );
+            );
+            target.already_submitted = already_submitted;
+            r.quiz_windows.insert(label.clone(), target.clone());
+            target
+        };
+        start_portal_poll(parent.app_handle(), label.clone(), target);
         window
             .navigate(
                 format!("https://www.uooc.net.cn/exam/{task_id}")
@@ -2308,8 +2308,24 @@ async fn finish_portal_submitted(app: tauri::AppHandle, label: String, target: P
     );
 }
 
-/// 启动有界轮询：最多 3 分钟，每 4 秒查一次 taskInfo；窗口关闭或会话变化即退出。
+/// 打开时就已提交的窗口只是「查看答卷」，不应轮询/自动关闭。
+fn portal_should_poll(target: &PortalTarget) -> bool {
+    !target.already_submitted
+}
+
+/// 官网窗口是否应在本次页面跳转后就地检查提交状态。
+/// 已提交窗口只看不关；初始 about:blank 与仍在试卷页的 URL 都不触发。
+fn page_load_should_check(target: &PortalTarget, url: &str) -> bool {
+    !target.already_submitted
+        && !url.starts_with("about:")
+        && !is_exam_paper_url(url, &target.task_id)
+        && !target.url_check_fired.swap(true, Ordering::SeqCst)
+}
+/// 打开时就已提交的「查看答卷」窗口不轮询，避免刚打开就被自动关闭。
 fn start_portal_poll(app: &tauri::AppHandle, label: String, target: PortalTarget) {
+    if !portal_should_poll(&target) {
+        return;
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         for _ in 0..45 {
@@ -2365,11 +2381,9 @@ pub fn on_page_load(window: &tauri::Webview, payload: &tauri::webview::PageLoadP
         return;
     };
     let url = payload.url().as_str();
-    // about:blank 是窗口创建时的初始页，不能算「离开试卷页」。
-    if url.starts_with("about:")
-        || is_exam_paper_url(url, &target.task_id)
-        || target.url_check_fired.swap(true, Ordering::SeqCst)
-    {
+    // about:blank 是窗口创建时的初始页，不能算「离开试卷页」；打开时已提交的窗口
+    // 只是查看答卷，也不能在页面跳转后自动关闭。
+    if !page_load_should_check(&target, url) {
         return;
     }
     let label = window.label().to_owned();

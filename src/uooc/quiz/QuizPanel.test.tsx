@@ -1757,6 +1757,47 @@ it("shows official correct/wrong diffs read-only on a passed quiz without changi
   expect(screen.getByRole("radio", { name: /4/ })).not.toBeChecked();
 });
 
+it("shows per-question correct/wrong verdicts from official grading on a passed paper", () => {
+  const passed: QuizState = {
+    ...twoQuestionQuiz(),
+    stage: "passed",
+    answers: { q1: ["b"], q2: ["a"] },
+    studentAnswers: { q1: ["b"], q2: ["a"] },
+    reviews: [],
+    questionResults: {
+      q1: { correct: true, earned: 1.5, total: 1.5 },
+      q2: { correct: false, earned: 0, total: 1.5 },
+    },
+  };
+  vi.mocked(invoke).mockResolvedValue(undefined);
+
+  render(
+    <QuizPanel quiz={passed} active={false} dryRun={false} weight={20} onSnapshot={vi.fn()} />,
+  );
+
+  expect(screen.getByText("正确")).toBeInTheDocument();
+  expect(screen.getByText("错误")).toBeInTheDocument();
+});
+
+it("renders partial credit verdict distinctly from wrong", () => {
+  const passed: QuizState = {
+    ...quiz(),
+    stage: "passed",
+    answers: { q1: ["a"] },
+    studentAnswers: { q1: ["a"] },
+    reviews: [],
+    questionResults: { q1: { correct: false, earned: 1, total: 2 } },
+  };
+  vi.mocked(invoke).mockResolvedValue(undefined);
+
+  render(
+    <QuizPanel quiz={passed} active={false} dryRun={false} weight={20} onSnapshot={vi.fn()} />,
+  );
+
+  expect(screen.getByText("部分得分 1/2")).toBeInTheDocument();
+  expect(screen.queryByText("错误")).not.toBeInTheDocument();
+});
+
 it("hides the unlock action and disables submit on a passed exam paper", async () => {
   const passed: QuizState = {
     ...quiz(),

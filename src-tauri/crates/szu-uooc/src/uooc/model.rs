@@ -375,6 +375,9 @@ pub struct ExamPaper {
     /// 官网判定为错误/需要排除的选项。
     #[serde(default)]
     pub wrong_answers: super::quiz::model::Answers,
+    /// 官网逐题判分结果（对/错、得分），仅供已提交试卷展示。
+    #[serde(default)]
+    pub question_results: std::collections::BTreeMap<String, super::quiz::qa::QuestionOutcome>,
     #[serde(default)]
     pub reviews: Vec<super::quiz::model::Review>,
     #[serde(default)]

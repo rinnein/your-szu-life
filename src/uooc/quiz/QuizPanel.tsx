@@ -1225,7 +1225,8 @@ export function QuizPanel({
   };
 
   const handleOpenPortal = async () => {
-    setWatchEnabled(true);
+    // 已通过的测验打开官网只是查看答卷：不启用提交轮询，避免立即触发多余同步。
+    if (quiz.stage !== "passed") setWatchEnabled(true);
     await run(async () => {
       if (onOpenPortal) {
         await onOpenPortal();
@@ -1586,6 +1587,28 @@ export function QuizPanel({
                     <Chip size="sm" color="accent">
                       {typeLabel}
                     </Chip>
+                    {(() => {
+                      // 已提交试卷：展示官网逐题判分（对/错、部分得分）
+                      const outcome = quiz.questionResults?.[q.id];
+                      if (!outcome) return null;
+                      const partial =
+                        !outcome.correct &&
+                        outcome.earned !== undefined &&
+                        outcome.earned > 0 &&
+                        outcome.total !== undefined &&
+                        outcome.earned < outcome.total - 1e-4;
+                      const color = outcome.correct ? "success" : partial ? "warning" : "danger";
+                      const label = outcome.correct
+                        ? "正确"
+                        : partial && outcome.earned !== undefined && outcome.total !== undefined
+                          ? `部分得分 ${outcome.earned}/${outcome.total}`
+                          : "错误";
+                      return (
+                        <Chip size="sm" variant="soft" color={color}>
+                          {label}
+                        </Chip>
+                      );
+                    })()}
                     {answers[q.id]?.length > 0 &&
                       answerSources[q.id] &&
                       (() => {

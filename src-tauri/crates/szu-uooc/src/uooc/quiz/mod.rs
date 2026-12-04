@@ -1142,16 +1142,25 @@ impl Service {
             return Err("测验任务编号无效".into());
         }
         let label = format!("uooc-quiz-{}", uuid::Uuid::new_v4());
-        {
+        // 打开时已提交的测验是「查看答卷」：登记为已提交，轮询与 URL 离开检查都不再
+        // 自动关闭窗口。查询要在拿 runtime 锁之前完成。
+        let already_submitted = self.paper_submitted(&cid, &task).await.unwrap_or(false);
+        let target = {
             let mut r = self.runtime.lock().unwrap();
             if r.epoch != epoch || r.snapshot.session != SessionStatus::Ready {
                 return Err("会话已变化，请重试".into());
             }
-            r.quiz_windows.insert(
-                label.clone(),
-                PortalTarget::new(epoch, account.clone(), cid.clone(), task.clone(), PortalKind::Quiz),
+            let mut target = PortalTarget::new(
+                epoch,
+                account.clone(),
+                cid.clone(),
+                task.clone(),
+                PortalKind::Quiz,
             );
-        }
+            target.already_submitted = already_submitted;
+            r.quiz_windows.insert(label.clone(), target.clone());
+            target
+        };
         #[cfg(target_os = "android")]
         let navigation = {
             let owner = Arc::downgrade(self);
@@ -1216,11 +1225,7 @@ impl Service {
             let _ = window.destroy();
             return Err("会话恢复失败或账户已变化".into());
         }
-        super::start_portal_poll(
-            parent.app_handle(),
-            label.clone(),
-            PortalTarget::new(epoch, account.clone(), cid.clone(), task.clone(), PortalKind::Quiz),
-        );
+        super::start_portal_poll(parent.app_handle(), label.clone(), target);
         window
             .navigate(
                 format!("https://www.uooc.net.cn/exam/{task}")
@@ -1389,6 +1394,7 @@ impl Service {
         q.student_answers = merged_student;
         q.correct_answers = view_answers;
         q.wrong_answers = details.wrong_answers;
+        q.question_results = details.question_results;
         q.reviews = details.reviews;
         q.stage = if is_finished { Stage::Passed } else { Stage::AwaitingApproval };
         q.message = message;
