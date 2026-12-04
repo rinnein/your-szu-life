@@ -494,7 +494,7 @@ pub async fn generate_subjective_answer(
     let mut resolved_images = Vec::with_capacity(refs.len());
     let mut seen_images = HashSet::new();
     for image in resolve_subjective_images(service, &refs).await {
-        if image.trim().is_empty() || seen_images.insert(image.clone()) {
+        if !image.trim().is_empty() && seen_images.insert(image.clone()) {
             resolved_images.push(image);
         }
     }
