@@ -991,28 +991,44 @@ export function QuizPanel({
         // 优先级：用户解锁 > 题库准确锁定 > 用户手选 > AI 判题 > 题库模糊。
         // 逐题核对结构化来源来决定是否跳过 AI；用户解锁但未作答的题即使题库给出
         // review，也要重新进入 AI 判题，保证解锁字段是最高优先级。
+        let skippedByQa = 0;
+        let skippedByUserOrAi = 0;
         for (const q of quiz.questions) {
           const src = effectiveSources[q.id];
-          const hasReview = effectiveReviews.some(
-            (r) => r.questionId === q.id && r.answers.length > 0 && !r.message.includes("排除"),
+          // 兜底只认题库确认的 review；上一次 AI 判题的 review 不能伪装成题库命中。
+          const hasQaConfirmedReview = effectiveReviews.some(
+            (r) =>
+              r.questionId === q.id &&
+              r.answers.length > 0 &&
+              !r.message.includes("排除") &&
+              sourceFromReview(r).source === "qa",
           );
           if (src?.source === "user-unlocked") {
-            if ((answers[q.id]?.length ?? 0) > 0) confirmedQids.add(q.id);
+            if ((answers[q.id]?.length ?? 0) > 0) {
+              confirmedQids.add(q.id);
+              skippedByUserOrAi += 1;
+            }
             continue;
           }
           if (src?.source === "user") {
             confirmedQids.add(q.id);
+            skippedByUserOrAi += 1;
             continue;
           }
           if (src?.source === "ai" && (answers[q.id]?.length ?? 0) > 0) {
             confirmedQids.add(q.id);
+            skippedByUserOrAi += 1;
             continue;
           }
           if (src?.source === "qa" && src.locked === true) {
             confirmedQids.add(q.id);
+            skippedByQa += 1;
             continue;
           }
-          if (hasReview) confirmedQids.add(q.id);
+          if (hasQaConfirmedReview) {
+            confirmedQids.add(q.id);
+            skippedByQa += 1;
+          }
         }
         const wrongOptions: QuizAnswers = {};
         for (const review of effectiveReviews) {
@@ -1022,15 +1038,15 @@ export function QuizPanel({
         }
         const questionsForAi = quiz.questions.filter((q) => !confirmedQids.has(q.id));
         if (questionsForAi.length === 0) {
+          const skipSummary =
+            skippedByQa > 0 && skippedByUserOrAi === 0
+              ? "全部题目已在题库中命中确认答案，无需向 AI 发起请求（已节省 Token 消耗）"
+              : skippedByUserOrAi > 0 && skippedByQa === 0
+                ? "全部题目已由用户或 AI 完成作答，无需再次调用 AI；如需重做请解锁对应题目"
+                : `全部题目已完成作答（题库确认 ${skippedByQa} 题、用户/AI ${skippedByUserOrAi} 题），无需再次调用 AI`;
           setActionModal((prev) =>
             prev
-              ? {
-                  ...prev,
-                  step: 3,
-                  completed: true,
-                  summary:
-                    "全部题目已在题库中命中确认答案，无需向 AI 发起请求（已节省 Token 消耗）",
-                }
+              ? { ...prev, step: 3, completed: true, summary: skipSummary }
               : null,
           );
           return;
@@ -2053,7 +2069,9 @@ export function QuizPanel({
                           <LuBot aria-hidden="true" />{" "}
                           {isModalFinished
                             ? liveSessions.length === 0
-                              ? "题库已全量覆盖，无需向 AI 发起请求"
+                              ? actionModal?.summary && actionModal.summary.length > 0
+                                ? actionModal.summary
+                                : "无需向 AI 发起请求"
                               : "调用 AI 模型计算题目语义与选项概率已完成"
                             : "调用 AI 模型计算题目语义与选项概率"}
                         </span>
@@ -2211,7 +2229,9 @@ export function QuizPanel({
                       <LuCircleCheck className="text-success shrink-0" aria-hidden="true" />
                       <span>
                         {quiz.questions.length > 0
-                          ? "全部题目已在题库中命中确认答案，无需向 AI 发起请求（已节省 Token 消耗）。"
+                          ? actionModal?.summary && actionModal.summary.length > 0
+                            ? actionModal.summary
+                            : "无需向 AI 发起请求。"
                           : "本测验试卷题目列表为空，无需向 AI 发起请求。"}
                       </span>
                     </div>

@@ -1595,6 +1595,45 @@ it("skips user-unlocked questions that already have an answer", async () => {
   expect(solveAi.mock.calls[0][0].map((item: { id: string }) => item.id)).not.toContain("q1");
 });
 
+it("does not claim QA confirmation when all questions were already answered by AI", async () => {
+  const two = twoQuestionQuiz();
+  const cacheKey = getQuizCacheKey(two.accountId, two.cid, two.taskId, two.resourceId);
+  localStorage.setItem(
+    getQuizSourcesKey(cacheKey),
+    JSON.stringify({
+      q1: { source: "ai", reason: "AI 模型 (x) 判定推荐答案" },
+      q2: { source: "ai", reason: "AI 模型 (x) 判定推荐答案" },
+    }),
+  );
+  localStorage.setItem(getQuizCacheKey(two.accountId, two.cid, two.taskId, two.resourceId), JSON.stringify({ q1: ["b"], q2: ["b"] }));
+  vi.mocked(invoke).mockImplementation(async (name) =>
+    name === "save_uooc_quiz_answers" ? undefined : undefined,
+  );
+  const solveAi = vi.fn(async () => ({ answers: {}, reviews: [] }));
+  render(
+    <QuizPanel
+      quiz={two}
+      active={false}
+      dryRun={false}
+      weight={20}
+      onPrepareQa={async () => ({
+        answers: {},
+        reviews: [],
+        wrongOptions: {},
+        stats: { taskGroups: 1, questionsLoaded: 2, matched: 0 },
+      })}
+      onSolveAi={solveAi}
+      onSnapshot={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "AI 答题" }));
+  await waitFor(() =>
+    expect(screen.getAllByText(/已由用户或 AI 完成作答/).length).toBeGreaterThan(0),
+  );
+  expect(screen.queryByText(/全部题目已在题库中命中确认答案/)).not.toBeInTheDocument();
+  expect(solveAi).not.toHaveBeenCalled();
+});
+
 it("skips user-answered questions when selecting AI questions", async () => {
   const two = twoQuestionQuiz();
   const cacheKey = getQuizCacheKey(two.accountId, two.cid, two.taskId, two.resourceId);

@@ -1262,7 +1262,19 @@ impl Service {
             }
         }
 
-        // 2. 若未提交或 /exam/view 未能获取到题目，通过 /exam/getTaskPaper 获取题单
+        // 2. 未提交试卷：先保存一次空草稿以固定官网题序，再拉题单。
+        // 官方页面打开试卷后会自动存一次草稿，之后 /exam/getTaskPaper 才返回稳定顺序。
+        // 失败时静默继续，仍用未固定的题单，不影响打开试卷。
+        if questions.is_empty() && !is_submitted {
+            if let Ok(p) = quiz::paper(&client, clean_tid, &cancel).await {
+                if !p.fields.is_empty() {
+                    let save_url = format!("{}/exam/{}", client.origin(), clean_tid);
+                    let _ = client.quiz_http(&save_url, Some(&p.fields), &cancel).await;
+                }
+            }
+        }
+
+        // 3. 若未提交或 /exam/view 未能获取到题目，通过 /exam/getTaskPaper 获取题单
         if questions.is_empty() {
             let tp_url = format!("{}/exam/getTaskPaper?tid={task_id}", client.origin());
             if let Ok(bytes) = client.quiz_http(&tp_url, None, &cancel).await {

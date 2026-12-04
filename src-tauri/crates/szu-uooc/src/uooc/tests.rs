@@ -2598,3 +2598,66 @@ fn set_settings_only_rebuilds_permits_when_concurrency_changes() {
     assert!(!Arc::ptr_eq(&before, &after));
     assert_eq!(after.available_permits(), 5);
 }
+
+/// 未提交试卷打开时，必须先保存一次空草稿固定题序，再拉 /exam/getTaskPaper。
+/// 官方页面就是这么做的（student_do_paper.js），否则每次拉取的题序会变化。
+#[tokio::test]
+async fn get_exam_paper_stages_empty_draft_before_fetching_order() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let save_calls = Arc::new(AtomicUsize::new(0));
+    let tp_calls = Arc::new(AtomicUsize::new(0));
+    let saves = save_calls.clone();
+    let tps = tp_calls.clone();
+    let server = Server::bytes(move |request| {
+        if request.path.starts_with("/exam/getTaskPaper") {
+            tps.fetch_add(1, Ordering::SeqCst);
+            let body = json!({
+                "code": 1,
+                "data": {"questions": [
+                    {"id":"q2","question":"第二题","type":"10","options_app":[{"key":"A","value":"a"}]},
+                    {"id":"q1","question":"第一题","type":"10","options_app":[{"key":"A","value":"a"}]}
+                ]}
+            });
+            return (200, serde_json::to_vec(&body).unwrap(), "Content-Type: application/json\r\n".into());
+        }
+        if request.path.starts_with("/exam/taskInfo") {
+            let body = json!({"code":1,"data":{"title":"顺序测试","limit_time":30,"status":0}});
+            return (200, serde_json::to_vec(&body).unwrap(), "Content-Type: application/json\r\n".into());
+        }
+        if request.method == "POST" && request.path.starts_with("/exam/") {
+            saves.fetch_add(1, Ordering::SeqCst);
+            let body = json!({"code":1,"msg":"saved"});
+            return (200, serde_json::to_vec(&body).unwrap(), "Content-Type: application/json\r\n".into());
+        }
+        if request.path.starts_with("/exam/") {
+            let html = r#"<form method="post" action="/exam/123">
+<input type="hidden" name="task_id" value="123">
+<div class="queContainer" id="q1"><div class="ti-q">第一题</div>
+<label class="ti-a"><input type="radio" name="answers[1]" value="A"/>a</label></div>
+</form>"#;
+            return (200, html.as_bytes().to_vec(), "Content-Type: text/html\r\n".into());
+        }
+        let body = ok(json!({}));
+        (200, serde_json::to_vec(&body).unwrap(), "Content-Type: application/json\r\n".into())
+    });
+
+    let root = root();
+    let service = service_test(root.clone());
+    *service.client.write().unwrap() =
+        Arc::new(Client::with_base(session::load(None).unwrap(), &server.base).unwrap());
+    service.change(|s| {
+        s.session = SessionStatus::Ready;
+        s.user = Some(User { id: "7".into(), name: "test".into() });
+        s.courses = vec![course("42")];
+    });
+
+    let paper = service.get_exam_paper("42", "123").await.unwrap();
+    assert_eq!(paper.questions.len(), 2);
+    assert_eq!(paper.questions[0].id, "q2", "必须保留官网固定题序，不本地排序");
+    assert_eq!(paper.questions[1].id, "q1");
+    assert_eq!(save_calls.load(Ordering::SeqCst), 1, "必须先存一次空草稿");
+    // paper() 内部为了对齐全局题号也会拉一次 getTaskPaper，因此至少 1 次。
+    assert!(tp_calls.load(Ordering::SeqCst) >= 1);
+}

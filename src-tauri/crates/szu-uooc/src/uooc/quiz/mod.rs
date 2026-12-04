@@ -267,7 +267,7 @@ pub(crate) async fn hydrate_question_images(
     Ok(total)
 }
 
-async fn paper(
+pub(crate) async fn paper(
     client: &Client,
     task: &str,
     cancel: &CancellationToken,
