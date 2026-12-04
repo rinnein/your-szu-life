@@ -751,6 +751,14 @@ pub async fn build_uooc_local_bank(
     Ok(result)
 }
 
+/// 题库自动同步/构建计划（下次时间与间隔），供题库页展示。
+#[tauri::command]
+pub fn get_uooc_bank_sync_schedule(
+    app: tauri::AppHandle,
+) -> Result<super::model::BankSyncSchedule, String> {
+    Ok(service(&app)?.bank_sync_schedule())
+}
+
 /// 补齐本地题库中缺失的「已批改/已完成」题组（后台增量建库并同步 uooc-qa-share）。
 /// 返回本次调度的题组数量；不做全量重建。
 #[tauri::command]

@@ -128,6 +128,9 @@ pub struct Service {
     bank_sync_running: std::sync::atomic::AtomicBool,
     /// 本次会话中「已尝试但未解析出答案」的题组（epoch, keys），避免每个刷新周期反复重试。
     bank_no_answer: Mutex<(u64, std::collections::HashSet<String>)>,
+    /// 题库周期同步：上次启动时间与当前档位间隔，供题库页展示「下次自动同步」。
+    bank_sync_last_ms: std::sync::atomic::AtomicI64,
+    bank_sync_interval_sec: std::sync::atomic::AtomicU64,
     pub qa_db: tokio::sync::OnceCell<quiz::db::QaDatabase>,
     bank_channel: Mutex<Option<tauri::ipc::Channel<model::BankRebuildProgress>>>,
     ai_channel: Mutex<Option<tauri::ipc::Channel<quiz::model::AiSessionEntry>>>,
@@ -231,6 +234,8 @@ impl Service {
             bank_task_inflight: Mutex::new(std::collections::HashSet::new()),
             bank_sync_running: std::sync::atomic::AtomicBool::new(false),
             bank_no_answer: Mutex::new((0, std::collections::HashSet::new())),
+            bank_sync_last_ms: std::sync::atomic::AtomicI64::new(now_ms()),
+            bank_sync_interval_sec: std::sync::atomic::AtomicU64::new(0),
             qa_db: tokio::sync::OnceCell::new(),
             bank_channel: Mutex::new(None),
             ai_channel: Mutex::new(None),
@@ -810,6 +815,26 @@ impl Service {
                 "uooc-paper-submitted",
                 serde_json::json!({"cid": cid, "taskId": clean_tid}),
             );
+        }
+    }
+
+    /// 题库自动同步/构建计划（供题库页展示「下次自动同步时间」）。
+    pub fn bank_sync_schedule(&self) -> model::BankSyncSchedule {
+        let last = self
+            .bank_sync_last_ms
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let interval = self
+            .bank_sync_interval_sec
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let next = if interval > 0 {
+            last.saturating_add((interval as i64) * 1000)
+        } else {
+            0
+        };
+        model::BankSyncSchedule {
+            last_at_ms: last,
+            interval_sec: interval,
+            next_at_ms: next,
         }
     }
 
@@ -2907,6 +2932,13 @@ fn assessment_submitted(assessments: &Assessments, task_id: &str) -> Option<bool
 /// 兼容旧兜底：只有 taskInfo.status >= 2 且调用方确认该字段确为提交态时才视为已提交。
 fn task_info_submitted(value: &Value) -> bool {
     (number(&value["status"]) as i64) >= 2
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// 官网试卷页的 URL 必须是 `/exam/{task_id}`；允许尾部斜杠与查询串。

@@ -460,6 +460,23 @@ pub fn start_updates(service: &Arc<Service>) {
         let mut last_progress = Instant::now();
         let mut last_assessments_refresh = Instant::now();
         let mut first_progress = true;
+        // 初始化题库同步计划，保证题库页在第一次周期到达前也能显示「下次时间」。
+        if let Some(svc) = weak.upgrade() {
+            let interval = match szu_core::activity::tier(None) {
+                ActivityTier::Active => 300,
+                ActivityTier::Foreground => 900,
+                ActivityTier::Background => 3600,
+            };
+            svc.bank_sync_last_ms.store(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            svc.bank_sync_interval_sec
+                .store(interval, std::sync::atomic::Ordering::SeqCst);
+        }
         loop {
             let Some(service) = weak.upgrade() else {
                 break;
@@ -520,6 +537,17 @@ pub fn start_updates(service: &Arc<Service>) {
             // 未登录时 refresh_assessments / ensure_missing_graded_banks 都会直接返回，不产生请求。
             if last_assessments_refresh.elapsed() >= assessment_interval {
                 last_assessments_refresh = Instant::now();
+                // 记录周期计划，供题库页展示「下次自动同步时间」。
+                service.bank_sync_last_ms.store(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                service
+                    .bank_sync_interval_sec
+                    .store(assessment_interval.as_secs(), std::sync::atomic::Ordering::SeqCst);
                 let _ = service.refresh_assessments().await;
                 let _ = service.ensure_missing_graded_banks().await;
             }

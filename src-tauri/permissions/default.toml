@@ -147,6 +147,7 @@ permissions = [
   "allow-get-uooc-course-title",
   "allow-build-uooc-local-bank",
   "allow-ensure-uooc-bank-groups",
+  "allow-get-uooc-bank-sync-schedule",
   "allow-uooc-qa-http-request",
   "allow-get-app-content-snapshot",
   "allow-refresh-app-content",

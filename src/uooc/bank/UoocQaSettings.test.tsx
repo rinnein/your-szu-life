@@ -65,6 +65,8 @@ beforeEach(() => {
     if (command === "sync_uooc_qa_bank") return 5;
     if (command === "save_uooc_qa_api_key") return undefined;
     if (command === "get_uooc_local_bank_questions") return [];
+    if (command === "get_uooc_bank_sync_schedule")
+      return { lastAtMs: 1, intervalSec: 900, nextAtMs: 1000 };
     if (command === "search_uooc_qa_questions")
       return [
         {
@@ -85,6 +87,12 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it("shows the next automatic bank sync/build time", async () => {
+  render(<UoocQaSettings />);
+  expect(await screen.findByText(/下次题库自动同步\/构建：/)).toBeInTheDocument();
+  expect(screen.getByText(/每 15 分钟/)).toBeInTheDocument();
 });
 
 it("renders initial status and downloads uooc qa vectors", async () => {

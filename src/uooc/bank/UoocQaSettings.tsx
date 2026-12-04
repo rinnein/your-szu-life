@@ -444,6 +444,27 @@ export function BankQuestionCardItem({
 
 export { DEFAULT_QA_SERVER_URL };
 
+export type BankSyncSchedule = {
+  lastAtMs: number;
+  intervalSec: number;
+  nextAtMs: number;
+};
+
+function formatScheduleTime(ms: number): string {
+  if (!ms) return "未知";
+  const d = new Date(ms);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function formatScheduleInterval(sec: number): string {
+  if (!sec) return "";
+  if (sec % 3600 === 0) return `${sec / 3600} 小时`;
+  if (sec % 60 === 0) return `${sec / 60} 分钟`;
+  return `${sec} 秒`;
+}
+
 export function UoocQaSettings({
   courses,
   quizzes,
@@ -480,6 +501,7 @@ export function UoocQaSettings({
   } | null>(null);
   const [deviceAuthPolling, setDeviceAuthPolling] = useState(false);
   const [fullUploading, setFullUploading] = useState(false);
+  const [bankSchedule, setBankSchedule] = useState<BankSyncSchedule | null>(null);
 
   // 本地题库状态
   const [localQuestions, setLocalQuestions] = useState<LocalBankQuestion[]>([]);
@@ -501,6 +523,24 @@ export function UoocQaSettings({
   >("all");
   const [bankPage, setBankPage] = useState(1);
   const pageSize = 10;
+
+  // 题库自动同步/构建计划：下次时间由后端周期任务决定，页面挂载后每分钟刷新一次。
+  useEffect(() => {
+    let stopped = false;
+    const load = () => {
+      void invoke<BankSyncSchedule>("get_uooc_bank_sync_schedule")
+        .then((schedule) => {
+          if (!stopped) setBankSchedule(schedule);
+        })
+        .catch(() => {});
+    };
+    load();
+    const timer = window.setInterval(load, 60_000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   const refreshStatus = async () => {
     setLoading(true);
@@ -1224,6 +1264,17 @@ export function UoocQaSettings({
               刷新状态
             </Button>
           </div>
+
+          {/* 下次题库自动同步/构建时间（由后端前台/后台档位决定） */}
+          <p className="text-xs text-muted" aria-live="polite">
+            {bankSchedule && bankSchedule.nextAtMs > 0
+              ? `下次题库自动同步/构建：${formatScheduleTime(bankSchedule.nextAtMs)}${
+                  bankSchedule.intervalSec > 0
+                    ? `（每 ${formatScheduleInterval(bankSchedule.intervalSec)}）`
+                    : ""
+                }`
+              : "题库自动同步/构建计划尚未确定：登录后会在前台约 15 分钟、后台约 1 小时的周期内自动补齐已批改题组。"}
+          </p>
         </div>
       </Card>
 

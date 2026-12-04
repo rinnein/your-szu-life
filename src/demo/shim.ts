@@ -210,6 +210,11 @@ const mockHandlers: Record<string, MockHandler> = {
   get_debug_mode: () => ({ enabled: false }),
   get_uooc_local_bank_count: () => 12,
   ensure_uooc_bank_groups: () => 0,
+  get_uooc_bank_sync_schedule: () => ({
+    lastAtMs: Date.now() - 60_000,
+    intervalSec: 900,
+    nextAtMs: Date.now() + 840_000,
+  }),
   get_uooc_embedding_status: () => ({
     status: "ready",
     cachedCount: 12,

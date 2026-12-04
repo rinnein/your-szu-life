@@ -565,6 +565,18 @@ pub enum TaskAction {
     Delete,
 }
 
+/// 题库自动同步/构建计划：由后端周期任务决定，供题库页展示「下次自动同步时间」。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BankSyncSchedule {
+    /// 上一次周期同步启动的时间（毫秒时间戳，0 表示尚未运行过）。
+    pub last_at_ms: i64,
+    /// 当前档位的同步间隔秒数（0 表示尚未确定）。
+    pub interval_sec: u64,
+    /// 预计下一次自动同步/构建时间（毫秒时间戳，0 表示未知）。
+    pub next_at_ms: i64,
+}
+
 pub fn multiplier(request: usize, target: f64) -> f64 {
     match request {
         1 => 1.0_f64.min(target),

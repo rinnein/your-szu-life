@@ -393,6 +393,7 @@ fn main() {
             "get_uooc_course_title",
             "build_uooc_local_bank",
             "ensure_uooc_bank_groups",
+            "get_uooc_bank_sync_schedule",
             "uooc_qa_http_request",
             "get_app_content_snapshot",
             "refresh_app_content",
