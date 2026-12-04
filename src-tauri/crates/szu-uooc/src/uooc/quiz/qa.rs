@@ -2454,6 +2454,48 @@ pub async fn sync_missing_to_server(
     Ok(uploaded_count)
 }
 
+/// 轻量增量同步：只把某个题组中「已解析出标准答案」的题目强制上传，覆盖服务端
+/// 陈旧的「无答案」记录；无答案的题目/题组完全不上传，避免清空服务端已有答案。
+/// 只读取该 tid 的本地题库，不加载整库、不拉取课程向量。
+pub async fn upload_answered_questions_for_tid(
+    qa_db: &super::db::QaDatabase,
+    server_url: &str,
+    api_key: Option<&str>,
+    cid: &str,
+    tid: &str,
+    service: Option<&crate::uooc::Service>,
+) -> Result<usize, String> {
+    let questions = qa_db.load_bank_questions_for_tid(tid).await?;
+    let answered: Vec<LocalBankQuestion> = questions
+        .into_iter()
+        .filter(|q| !q.correct_answers.is_empty())
+        .collect();
+    if answered.is_empty() {
+        return Ok(0);
+    }
+    let mut ctx = UploadContext::new();
+    let upload_questions: Vec<QaUploadQuestion> = answered
+        .iter()
+        .map(|q| build_upload_question_from_local_bank(q, &mut ctx))
+        .collect();
+    let payload = QaBatchUploadPayload {
+        tid: tid.to_string(),
+        cid: Some(cid.to_string()),
+        task_name: answered.first().and_then(|q| q.task_name.clone()),
+        course_name: answered.first().and_then(|q| q.course_name.clone()),
+        questions: upload_questions,
+        images: ctx.into_images(),
+    };
+    match upload_batch(server_url, api_key, &payload, service).await {
+        Ok(res) if res.ok => {
+            let qids: Vec<String> = answered.iter().map(|q| q.question_id.clone()).collect();
+            Ok(apply_upload_response_to_bank(qa_db, tid, &res, &qids).await)
+        }
+        Ok(_) => Ok(0),
+        Err(error) => Err(error),
+    }
+}
+
 /// 手动全量上传本地题库的所有题目至服务端，按 (cid, tid) 分组打包提交
 pub async fn upload_all_local_bank(
     qa_db: &super::db::QaDatabase,

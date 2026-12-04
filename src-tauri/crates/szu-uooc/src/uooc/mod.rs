@@ -793,11 +793,8 @@ impl Service {
             return Ok(false);
         }
         let qa_db = self.get_qa_db().await?;
-        if qa_db
-            .bank_tids_for_course(&cid)
-            .await?
-            .contains(&clean)
-        {
+        // 只查该 tid，避免增量路径整库加载。
+        if qa_db.bank_tid_has_answers(&cid, &clean).await? {
             return Ok(false);
         }
         let key = format!("{cid}:{clean}");
@@ -835,7 +832,7 @@ impl Service {
             &cid,
             &clean,
             Some(true),
-            quiz::BankSyncMode::Active,
+            quiz::BankSyncMode::Incremental,
         )
         .await;
         if let Ok(mut inflight) = self.bank_task_inflight.lock() {
@@ -845,9 +842,9 @@ impl Service {
             Ok(_) => {
                 // 构建后仍无答案（未批改/答案隐藏）就记下来，避免周期性反复重试。
                 let still_missing = qa_db
-                    .bank_tids_for_course(&cid)
+                    .bank_tid_has_answers(&cid, &clean)
                     .await
-                    .map(|set| !set.contains(&clean))
+                    .map(|has| !has)
                     .unwrap_or(true);
                 if still_missing {
                     if let Ok(mut guard) = self.bank_no_answer.lock() {

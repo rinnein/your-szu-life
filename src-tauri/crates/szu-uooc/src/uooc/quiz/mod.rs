@@ -1618,6 +1618,9 @@ pub enum BankSyncMode {
     HistoryMissingCourse,
     /// 已结课但服务端已有课程：只构建指定题组，并强制重传以补齐缺失答案。
     HistoryRepair,
+    /// 定时/打开答卷时的轻量增量：只上传本 tid 已解析出标准答案的题目，
+    /// 不拉服务端答案、不拉课程向量、无答案的题组完全不上传。
+    Incremental,
 }
 
 impl BankSyncMode {
@@ -1912,8 +1915,27 @@ pub async fn build_single_task_group(
         }
     }
 
-    // 5. 当检测到服务端缺少该题组（无论是提示 Task group not found in this course，还是课程接口中未包含），创建该题组到服务器
-    if mode == BankSyncMode::HistoryMissingCourse {
+    // 5. 增量模式：只上传本 tid 已解析出标准答案的题目（覆盖服务端陈旧的无答案记录），
+    //    无答案则完全不上传，避免清空服务端已有答案。其它模式仍按整组上传/缺失比对。
+    if mode == BankSyncMode::Incremental {
+        let has_answer = details
+            .questions
+            .iter()
+            .any(|q| details.answers.get(&q.id).is_some_and(|v| !v.is_empty()));
+        if has_answer {
+            if let Ok(qa_db) = service.get_qa_db().await {
+                let _ = qa::upload_answered_questions_for_tid(
+                    qa_db,
+                    &qa_url,
+                    qa_key.as_deref(),
+                    cid,
+                    clean_tid,
+                    Some(service),
+                )
+                .await;
+            }
+        }
+    } else if mode == BankSyncMode::HistoryMissingCourse {
         // course_share_need 已确认服务端没有该课程，无需每个题组再查一次。
         server_lacks_task_group = true;
     } else if !server_lacks_task_group {
@@ -1945,7 +1967,9 @@ pub async fn build_single_task_group(
         }
     }
 
-    if server_lacks_task_group {
+    if mode == BankSyncMode::Incremental {
+        // 轻量增量已在上面只上传答案题；这里不做整组上传/整库缺失比对。
+    } else if server_lacks_task_group {
         service.log_debug(
             "bank",
             format!("服务端缺少测验题组 [cid: {cid}, tid: {clean_tid}, task: {task_title}]，正在创建新题组并上传试题至服务端..."),

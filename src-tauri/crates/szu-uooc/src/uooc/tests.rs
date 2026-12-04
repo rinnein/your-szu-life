@@ -3045,6 +3045,83 @@ fn unsubmitted_portal_polls_and_checks_only_once_after_leaving_paper() {
 }
 
 #[tokio::test]
+async fn incremental_upload_only_sends_answered_questions_for_the_tid() {
+    let root = root();
+    let service = service_test(root.clone());
+    let db = service.get_qa_db().await.unwrap();
+    let mut answered = super::quiz::qa::LocalBankQuestion {
+        cid: "42".into(),
+        course_name: None,
+        tid: "t1".into(),
+        task_name: None,
+        question_id: "q1".into(),
+        question_type: "single".into(),
+        stem: Some("题一".into()),
+        options: None,
+        blanks: 0,
+        answers: vec![],
+        correct_answers: vec!["A".into()],
+        images: vec![],
+        uploaded: true, // 已被上传过也无所谓：增量强制回传答案
+        updated_at_ms: 1,
+    };
+    db.upsert_bank_question(&answered, Some("42"), Some("t1"))
+        .await
+        .unwrap();
+    answered.question_id = "q2".into();
+    answered.correct_answers = vec![];
+    db.upsert_bank_question(&answered, Some("42"), Some("t1"))
+        .await
+        .unwrap();
+
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorded = bodies.clone();
+    let server = Server::new(move |request| {
+        if request.path.contains("/upload/batch") {
+            recorded.lock().unwrap().push(request.body.clone());
+            return json!({"ok": true});
+        }
+        ok(json!({}))
+    });
+
+    let _ = super::quiz::qa::upload_answered_questions_for_tid(
+        &db,
+        &server.base,
+        None,
+        "42",
+        "t1",
+        None,
+    )
+    .await
+    .unwrap();
+
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 1, "只应上传一次本题组");
+    let payload: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+    let qids: Vec<String> = payload["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| q["question_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(qids, vec!["q1".to_string()], "无答案的题不应上传");
+
+    // 无答案题组：不上传
+    let _ = super::quiz::qa::upload_answered_questions_for_tid(
+        &db,
+        &server.base,
+        None,
+        "42",
+        "t2",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bodies.len(), 1, "无答案题组不应发起上传");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn bank_tids_counts_only_groups_with_answers() {
     // 未批改时先写入的空题组不能算作「已入库」，否则批改后不会再补答案。
     let root = root();

@@ -3,6 +3,38 @@ use std::path::Path;
 use super::model::{Answers, Question};
 use super::qa::{hash_stem, LocalBankAnswer, LocalBankQuestion, QaUploadOption, SubmittedPaperRecord};
 
+fn row_to_bank_question(r: &BankQuestion) -> LocalBankQuestion {
+    let options: Option<Vec<QaUploadOption>> =
+        r.options_json.as_deref().and_then(|s| serde_json::from_str(s).ok());
+    let answers: Vec<LocalBankAnswer> = serde_json::from_str(&r.answers_json).unwrap_or_default();
+    let correct_answers: Vec<String> = r
+        .correct_answers_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    let images: Vec<super::richtext::BankImage> = r
+        .images_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    LocalBankQuestion {
+        cid: r.cid.clone().unwrap_or_default(),
+        course_name: r.course_name.clone(),
+        tid: r.tid.clone().unwrap_or_default(),
+        task_name: r.task_name.clone(),
+        question_id: r.question_id.clone(),
+        question_type: r.question_type.clone(),
+        stem: if r.stem.is_empty() { None } else { Some(r.stem.clone()) },
+        options,
+        blanks: r.blanks.max(0) as usize,
+        answers,
+        correct_answers,
+        images,
+        uploaded: r.uploaded,
+        updated_at_ms: r.updated_at_ms,
+    }
+}
+
 /// 视频时长模型 (Toasty Model)
 #[derive(Debug, toasty::Model)]
 pub struct VideoDuration {
@@ -491,34 +523,37 @@ impl QaDatabase {
 
         let mut map = BTreeMap::new();
         for r in rows {
-            let options: Option<Vec<QaUploadOption>> = r.options_json.as_deref().and_then(|s| serde_json::from_str(s).ok());
-            let answers: Vec<LocalBankAnswer> = serde_json::from_str(&r.answers_json).unwrap_or_default();
-            let correct_answers: Vec<String> = r.correct_answers_json.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
-            let images: Vec<super::richtext::BankImage> = r.images_json.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
-
-            let q_item = LocalBankQuestion {
-                cid: r.cid.clone().unwrap_or_default(),
-                course_name: r.course_name.clone(),
-                tid: r.tid.clone().unwrap_or_default(),
-                task_name: r.task_name.clone(),
-                question_id: r.question_id.clone(),
-                question_type: r.question_type.clone(),
-                stem: if r.stem.is_empty() { None } else { Some(r.stem.clone()) },
-                options,
-                blanks: r.blanks.max(0) as usize,
-                answers,
-                correct_answers,
-                images,
-                uploaded: r.uploaded,
-                updated_at_ms: r.updated_at_ms,
-            };
-
             let tid_part = r.tid.as_deref().unwrap_or_default();
             let key = super::qa::bank_key(tid_part, &r.question_id);
-            map.insert(key, q_item);
+            map.insert(key, row_to_bank_question(&r));
         }
 
         Ok(map)
+    }
+
+    /// 只读取某个题组（tid）下的题库题目，避免增量同步时整库加载。
+    pub async fn load_bank_questions_for_tid(
+        &self,
+        tid: &str,
+    ) -> Result<Vec<LocalBankQuestion>, String> {
+        let mut db = self.db.clone();
+        let rows = BankQuestion::filter_by_tid(tid)
+            .exec(&mut db)
+            .await
+            .map_err(|e| format!("按 tid 读取题库题目失败: {e}"))?;
+        Ok(rows
+            .iter()
+            .filter(|r| r.tid.as_deref() == Some(tid))
+            .map(row_to_bank_question)
+            .collect())
+    }
+
+    /// 该题组是否已在本地题库中带有答案（正确/排除项任一），只查单个 tid。
+    pub async fn bank_tid_has_answers(&self, cid: &str, tid: &str) -> Result<bool, String> {
+        let questions = self.load_bank_questions_for_tid(tid).await?;
+        Ok(questions
+            .iter()
+            .any(|q| q.cid == cid && (!q.correct_answers.is_empty() || !q.answers.is_empty())))
     }
 
     /// 读取全部视频时长缓存
