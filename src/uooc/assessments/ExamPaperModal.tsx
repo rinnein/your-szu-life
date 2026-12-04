@@ -236,7 +236,7 @@ export function ExamPaperModal({
                       typeof err === "string"
                         ? err
                         : (err as { message?: string })?.message || "提交失败";
-                    if (msg.includes("课程评价") || msg.includes("601")) {
+                    if (msg.includes("课程评价") || msg.includes("请先完成课程评价")) {
                       setEvalRequiredAlert(msg);
                     } else if (
                       msg.includes("人机验证") ||

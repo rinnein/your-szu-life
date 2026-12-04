@@ -520,6 +520,37 @@ describe("ExamPaperModal", () => {
     expect(invoke).toHaveBeenCalledWith("open_uooc_task_portal", { taskId: "t101" });
   });
 
+  it("treats AFS 601 as captcha (not course evaluation) and shows the captcha dialog", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_uooc_exam_paper") return Promise.resolve(mockPaper);
+      if (cmd === "submit_uooc_exam") {
+        return Promise.reject(
+          "提交试卷失败: UOOC 要求人机验证（AFS）：请在官网完成验证码后重试（业务码 601）：The Afs SessionId field is required",
+        );
+      }
+      return Promise.resolve();
+    });
+
+    render(<ExamPaperModal exam={mockExam} isOpen={true} onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("TCP 协议建立连接需要几次握手？")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "提交试卷" }));
+    });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "确认提交" }));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("alertdialog", { name: "需要人机验证" })).toBeInTheDocument();
+    });
+    expect(screen.queryByText("提示：需要先完成课程教学评价")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "前往官网完成评价" })).not.toBeInTheDocument();
+  });
+
   it("shows captcha guidance dialog on 110/107 and opens the official task portal", async () => {
     vi.mocked(invoke).mockImplementation((cmd: string) => {
       if (cmd === "get_uooc_exam_paper") return Promise.resolve(mockPaper);

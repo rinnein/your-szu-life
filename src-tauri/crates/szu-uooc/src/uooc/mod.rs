@@ -1439,6 +1439,19 @@ impl Service {
         Ok(fields)
     }
 
+    /// 601 只在响应明确提到课程评价（中文「评价」或英文字段 comment）时才视为
+    /// 评价问题。AFS 验证码字段、其它必填项以及空 details 一律不再自动发表评价，
+    /// 避免在含义不明的错误上产生错误的副作用。
+    fn is_evaluation_601(msg: &str, details: &[String]) -> bool {
+        let lower = msg.to_ascii_lowercase();
+        lower.contains("评价")
+            || lower.contains("comment")
+            || details.iter().any(|d| {
+                let lower = d.to_ascii_lowercase();
+                lower.contains("评价") || lower.contains("comment")
+            })
+    }
+
     pub async fn save_exam_draft(
         &self,
         cid: &str,
@@ -1455,8 +1468,11 @@ impl Service {
             .await;
 
         if let Err(client::Error::Server(601, ref msg, ref details)) = res {
-            let is_eval_issue = msg.contains("评价") || details.iter().any(|d| d.contains("评价"));
-            if is_eval_issue || details.is_empty() {
+            // 601 is a generic validation error. Only auto-evaluate when the response
+            // explicitly names a course-evaluation field; AFS/captcha or other missing
+            // fields must not trigger a default five-star review. An empty detail list is
+            // ambiguous, so we deliberately leave it alone as well.
+            if Self::is_evaluation_601(msg, details) {
                 let _ = self.auto_ensure_course_evaluated(cid).await;
                 client
                     .exam_save(Some(cid), clean_tid, &fields, &cancel)
@@ -1485,8 +1501,7 @@ impl Service {
             .await;
 
         if let Err(client::Error::Server(601, ref msg, ref details)) = res {
-            let is_eval_issue = msg.contains("评价") || details.iter().any(|d| d.contains("评价"));
-            if is_eval_issue || details.is_empty() {
+            if Self::is_evaluation_601(msg, details) {
                 let _ = self.auto_ensure_course_evaluated(cid).await;
                 res = client
                     .exam_commit(Some(cid), clean_tid, &fields, &cancel)

@@ -1975,6 +1975,75 @@ async fn test_uooc_exam_601_auto_course_evaluation_and_retry() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// AFS 601 是阿里云验证码字段错误：交卷时不得自动发表课程评价，
+/// 而应按人机验证处理（暂存草稿并把带指引的错误抛给前端）。
+#[tokio::test]
+async fn submit_exam_afs_601_does_not_auto_post_course_comment() {
+    let root = root();
+    let service = service_test(root.clone());
+
+    let comment_called = Arc::new(AtomicUsize::new(0));
+    let comment_called_clone = comment_called.clone();
+    let save_called = Arc::new(AtomicUsize::new(0));
+    let save_called_clone = save_called.clone();
+    let commit_called = Arc::new(AtomicUsize::new(0));
+    let commit_called_clone = commit_called.clone();
+
+    let server = Server::new(move |request| {
+        if request.path.starts_with("/home/course/setKnowReview")
+            || request.path.starts_with("/home/course/comment")
+        {
+            panic!("AFS 601 不应触发课程评价检查: {}", request.path);
+        }
+        if request.path.starts_with("/home/course/addcomment") {
+            comment_called_clone.fetch_add(1, Ordering::SeqCst);
+            return ok(json!({ "msg": "评价成功" }));
+        }
+        if request.path.starts_with("/exam/save") {
+            save_called_clone.fetch_add(1, Ordering::SeqCst);
+            return ok(json!({ "msg": "草稿已保存" }));
+        }
+        if request.path.starts_with("/exam/commit") {
+            commit_called_clone.fetch_add(1, Ordering::SeqCst);
+            return json!({
+                "code": 601,
+                "msg": "服务器验证错误",
+                "data": [
+                    "The Afs SessionId field is required",
+                    "The Afs Appkey field is required"
+                ]
+            });
+        }
+        ok(json!({}))
+    });
+
+    *service.client.write().unwrap() =
+        Arc::new(Client::with_base(session::load(None).unwrap(), &server.base).unwrap());
+    service.change(|s| {
+        s.session = SessionStatus::Ready;
+        s.user = Some(User {
+            id: "7".into(),
+            name: "test".into(),
+        });
+        s.courses = vec![course("42")];
+    });
+
+    let mut answers = super::quiz::model::Answers::new();
+    answers.insert("q1".into(), vec!["A".into()]);
+
+    let error = service
+        .submit_exam("42", "task_afs_601", answers, vec![])
+        .await
+        .unwrap_err();
+    assert!(error.contains("人机验证"), "{error}");
+    assert!(error.contains("业务码 601"), "{error}");
+    assert_eq!(commit_called.load(Ordering::SeqCst), 1);
+    assert_eq!(save_called.load(Ordering::SeqCst), 1);
+    assert_eq!(comment_called.load(Ordering::SeqCst), 0);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// 交卷遇到人机验证（业务码 110/107）时必须先暂存草稿，再把带指引的错误抛给前端。
 #[tokio::test]
 async fn submit_exam_stages_draft_when_captcha_is_required() {

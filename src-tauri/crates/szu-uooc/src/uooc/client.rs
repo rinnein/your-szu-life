@@ -138,9 +138,28 @@ pub enum Error {
     Quiz(String),
 }
 impl Error {
-    /// UOOC 交卷时由阿里云智能验证返回的人机验证业务码。
+    /// 601 是泛化的「服务器验证错误」，其中由阿里云 AFS 验证码组件产生的
+    /// 缺失字段（Afs SessionId / Afs Appkey / captchaVerifyParam）属于人机验证，
+    /// 与课程评价无关。
+    pub fn is_afs_captcha_required(&self) -> bool {
+        match self {
+            Self::Server(601, msg, details) => {
+                let mut text = msg.to_ascii_lowercase();
+                for detail in details {
+                    text.push(' ');
+                    text.push_str(&detail.to_ascii_lowercase());
+                }
+                ["afs sessionid", "afs appkey", "captchaverifyparam"]
+                    .iter()
+                    .any(|needle| text.contains(needle))
+            }
+            _ => false,
+        }
+    }
+
+    /// UOOC 交卷时由阿里云智能验证返回的人机验证业务码（含 601 的 AFS 字段错误）。
     pub fn is_captcha_required(&self) -> bool {
-        matches!(self, Self::Server(110 | 107, ..))
+        matches!(self, Self::Server(110 | 107, ..)) || self.is_afs_captcha_required()
     }
 
     pub fn message(&self) -> String {
@@ -163,19 +182,20 @@ impl Error {
             }
             Self::Server(601, msg, details) => {
                 let detail_str = details.join("；");
-                if detail_str.contains("评价") || msg.contains("评价") {
-                    let text = if !detail_str.is_empty() {
-                        &detail_str
-                    } else {
-                        msg
-                    };
+                let text = if detail_str.is_empty() { msg } else { &detail_str };
+                let lower = text.to_ascii_lowercase();
+                if lower.contains("评价") || lower.contains("comment") {
                     format!("请先完成课程评价：{text}（UOOC 业务码 601）。可在官网打开课程完成评价后再提交。")
-                } else if !detail_str.is_empty() {
-                    format!("服务器验证错误：{detail_str}（{msg}，业务码 601）")
-                } else if !msg.is_empty() {
-                    format!("{msg}（UOOC 服务器验证错误 601）")
+                } else if self.is_afs_captcha_required() {
+                    if text.is_empty() {
+                        "UOOC 要求人机验证（AFS）：请在官网完成验证码后重试（业务码 601）".into()
+                    } else {
+                        format!("UOOC 要求人机验证（AFS）：请在官网完成验证码后重试（业务码 601）：{text}")
+                    }
+                } else if !text.is_empty() {
+                    format!("服务器验证错误：{text}（业务码 601）")
                 } else {
-                    "请先完成课程评价或检查必填项（UOOC 业务码 601）".into()
+                    "服务器验证错误（业务码 601）".into()
                 }
             }
             Self::Server(code, msg, details) => {
@@ -218,6 +238,66 @@ mod tests {
         let other = Error::Server(601, "服务器验证错误".into(), vec![]);
         assert!(!other.is_captcha_required());
         assert!(!Error::Network.is_captcha_required());
+    }
+
+    #[test]
+    fn afs_601_field_errors_are_classified_as_captcha() {
+        let error = Error::Server(
+            601,
+            "服务器验证错误".into(),
+            vec![
+                "The Afs SessionId field is required".into(),
+                "The Afs Appkey field is required".into(),
+            ],
+        );
+        assert!(
+            error.is_captcha_required(),
+            "AFS 601 是阿里云验证码字段错误，必须走人机验证流程"
+        );
+        let message = error.message();
+        assert!(message.contains("人机验证"), "{message}");
+        assert!(message.contains("AFS"), "{message}");
+        assert!(message.contains("业务码 601"), "{message}");
+
+        for detail in [
+            "Afs SessionId field is required",
+            "afs sessionid is missing",
+            "Afs Appkey field is required",
+            "the afs appkey is missing",
+            "captchaverifyparam is required",
+        ] {
+            let variant = Error::Server(601, String::new(), vec![detail.into()]);
+            assert!(variant.is_captcha_required(), "{detail}");
+            assert!(variant.message().contains("人机验证"), "{detail}");
+        }
+    }
+
+    #[test]
+    fn non_afs_601_messages_do_not_mention_course_evaluation() {
+        let comment = Error::Server(
+            601,
+            "服务器验证错误".into(),
+            vec!["The Comment field is required".into()],
+        );
+        assert!(!comment.is_captcha_required());
+        let message = comment.message();
+        assert!(message.contains("请先完成课程评价"), "{message}");
+
+        let generic = Error::Server(
+            601,
+            "服务器验证错误".into(),
+            vec!["cid不能为空".into()],
+        );
+        assert!(!generic.is_captcha_required());
+        let message = generic.message();
+        assert!(message.contains("服务器验证错误：cid不能为空"), "{message}");
+        assert!(!message.contains("评价"), "{message}");
+
+        let empty = Error::Server(601, String::new(), vec![]);
+        assert!(!empty.is_captcha_required());
+        let message = empty.message();
+        assert!(!message.contains("评价"), "{message}");
+        assert!(message.contains("服务器验证错误"), "{message}");
     }
 
     #[test]
