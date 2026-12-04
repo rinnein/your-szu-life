@@ -2662,7 +2662,14 @@ fn drive_portal(
         }
 
         // 实时双向同步：官网页面上的作答改动回传软件侧。
-        let mut last = String::new();
+        // 先取一次基线但不推送，避免「只是打开官网」就把草稿里的全部答案当成用户改动。
+        let mut last = portal_eval_json(
+            window.clone(),
+            "window.__SZU_UOOC_EXAM__ ? window.__SZU_UOOC_EXAM__.read() : null".into(),
+        )
+        .await
+        .filter(|raw| raw != "null")
+        .unwrap_or_default();
         while app.get_webview_window(&label).is_some() {
             if let Some(raw) = portal_eval_json(
                 window.clone(),

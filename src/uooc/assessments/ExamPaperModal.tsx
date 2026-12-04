@@ -30,6 +30,13 @@ import type {
   QuizState,
 } from "../state/types";
 
+function sameAnswerSet(a: string[] | undefined, b: string[] | undefined): boolean {
+  const left = (a ?? []).map((v) => String(v).trim()).sort();
+  const right = (b ?? []).map((v) => String(v).trim()).sort();
+  if (left.length !== right.length) return false;
+  return left.every((v, i) => v === right[i]);
+}
+
 interface ExamPaperModalProps {
   exam: ExamTask | HomeworkTask | null;
   isOpen: boolean;
@@ -188,12 +195,21 @@ export function ExamPaperModal({
     enabled: watchEnabled && Boolean(paper && !paper.isSubmitted && portalSyncKey),
     onAnswers: (answers) => {
       if (!paper || paper.isSubmitted || !portalSyncKey) return;
-      const merged = { ...paper.answers, ...answers };
+      // 只把真正发生变化的题目标记为「用户修改」，避免仅打开官网就解锁全部题目。
+      const merged = { ...paper.answers };
+      const changed: string[] = [];
+      for (const [qid, value] of Object.entries(answers)) {
+        if (!sameAnswerSet(paper.answers[qid], value)) {
+          merged[qid] = value;
+          changed.push(qid);
+        }
+      }
+      if (changed.length === 0) return;
       setPaper((prev) => (prev ? { ...prev, answers: merged, studentAnswers: merged } : prev));
       saveQuizCache(portalSyncKey, merged);
       const sourcesKey = getQuizSourcesKey(portalSyncKey);
       const sources = { ...loadQuizSources(sourcesKey) };
-      for (const qid of Object.keys(answers)) {
+      for (const qid of changed) {
         sources[qid] = { source: "user-unlocked", locked: false };
       }
       saveQuizSources(sourcesKey, sources);

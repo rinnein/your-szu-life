@@ -1274,11 +1274,27 @@ export function QuizPanel({
     enabled: watchEnabled && quiz.stage !== "passed",
     onAnswers: (answers) => {
       if (quiz.stage === "passed") return;
-      const merged = { ...answersRef.current, ...answers };
+      // 只同步真正变化的题，避免仅打开官网就解锁全部题目。
+      const current = answersRef.current;
+      const merged = { ...current };
+      const changed: string[] = [];
+      for (const [qid, value] of Object.entries(answers)) {
+        const prev = current[qid] ?? [];
+        const prevSorted = [...prev].map((v) => String(v).trim()).sort();
+        const nextSorted = [...value].map((v) => String(v).trim()).sort();
+        if (
+          prevSorted.length !== nextSorted.length ||
+          prevSorted.some((v, i) => v !== nextSorted[i])
+        ) {
+          merged[qid] = value;
+          changed.push(qid);
+        }
+      }
+      if (changed.length === 0) return;
       setAnswers(merged);
       saveQuizCache(cacheKey, merged);
       const nextSources = { ...answerSourcesRef.current };
-      for (const qid of Object.keys(answers)) {
+      for (const qid of changed) {
         nextSources[qid] = { source: "user-unlocked", locked: false };
       }
       persistSources(nextSources);
