@@ -274,6 +274,8 @@ export type QuizState = {
   passed: string[];
   aiSessions?: AiSessionEntry[];
   studentAnswers?: QuizAnswers;
+  correctAnswers?: QuizAnswers;
+  wrongAnswers?: QuizAnswers;
 };
 
 export type ExamTask = {
@@ -306,6 +308,8 @@ export type ExamPaper = {
   limitTime: number;
   questions: QuizQuestion[];
   answers: QuizAnswers;
+  correctAnswers?: QuizAnswers;
+  wrongAnswers?: QuizAnswers;
   reviews: {
     questionId: string;
     answers: string[];

@@ -1002,6 +1002,9 @@ impl Service {
         if q.submission_uncertain {
             return Err("上次提交结果尚未确认，请先检查官网".into());
         }
+        if q.stage == Stage::Passed {
+            return Err("测验已完成，不能修改或重复提交".into());
+        }
         validate_answers(&q.questions, &answers, false)?;
         q.answers = answers;
         q.revision += 1;
@@ -1037,6 +1040,9 @@ impl Service {
                 return Err("草稿或试卷已变化，请重新确认".into());
             }
             if matches!(action, Action::Submit) {
+                if q.stage == Stage::Passed {
+                    return Err("测验已完成，不能修改或重复提交".into());
+                }
                 validate_answers(&q.questions, &q.answers, true)?;
                 if matches!(q.stage, Stage::Submitting | Stage::Verifying) {
                     return Err("提交结果尚未确认，请先检查官网".into());
@@ -1362,10 +1368,28 @@ impl Service {
         q.cid = cid.to_string();
         q.task_id = clean_tid.to_string();
         q.title = details.task_title.unwrap_or(task_title);
+        // /exam/view 偶尔会把学生作答/标准答案都置空；此时保留已有快照，避免清空用户作答。
+        // 官方公布的标准答案与排除项单独字段保存，不能混进学生作答。
+        let previous_answers = std::mem::take(&mut q.answers);
+        let previous_student_answers = std::mem::take(&mut q.student_answers);
         q.questions = details.questions;
-        q.answers = details.answers;
+        // details.answers 是官网公布的标准答案（显示时由 student_answers 覆盖），
+        // q.answers 保存的是当前展示答案，优先沿用已有作答快照，不能被官网空答案抹掉。
+        let view_answers = details.answers;
+        // 逐题合并：已有作答优先（它代表用户实际提交），官网答案只补空缺题。
+        let mut merged_answers = previous_answers;
+        for (qid, answer) in &view_answers {
+            merged_answers.entry(qid.clone()).or_insert_with(|| answer.clone());
+        }
+        q.answers = merged_answers;
+        let mut merged_student = previous_student_answers;
+        for (qid, answer) in &details.student_answers {
+            merged_student.insert(qid.clone(), answer.clone());
+        }
+        q.student_answers = merged_student;
+        q.correct_answers = view_answers;
+        q.wrong_answers = details.wrong_answers;
         q.reviews = details.reviews;
-        q.student_answers = details.student_answers;
         q.stage = if is_finished { Stage::Passed } else { Stage::AwaitingApproval };
         q.message = message;
         q.revision += 1;
@@ -1386,7 +1410,7 @@ pub fn check_portal_closed(service: &Arc<Service>, target: &PortalTarget) {
     if target.kind != PortalKind::Quiz {
         return;
     }
-    let revision = {
+    let (revision, desired_running) = {
         let r = service.runtime.lock().unwrap();
         if r.epoch != target.epoch
             || r.snapshot
@@ -1396,34 +1420,57 @@ pub fn check_portal_closed(service: &Arc<Service>, target: &PortalTarget) {
         {
             return;
         }
-        if r.snapshot
+        let desired_running = r
+            .snapshot
             .tasks
             .iter()
             .find(|t| t.course.id == target.cid)
-            .is_none_or(|t| !t.desired_running)
-        {
-            return;
-        }
-        r.snapshot
+            .is_some_and(|t| t.desired_running);
+        let revision = r
+            .snapshot
             .user
             .as_ref()
             .and_then(|u| r.snapshot.quizzes.get(&key(&u.id, &target.cid)))
-            .map(|q| q.revision)
+            .map(|q| q.revision);
+        (revision, desired_running)
     };
-    if let Some(revision) = revision {
-        let svc = service.clone();
-        let cid = target.cid.clone();
-        let account = target.account.clone();
-        tauri::async_runtime::spawn(async move {
-            let still_valid = {
-                let r = svc.runtime.lock().unwrap();
-                r.snapshot.user.as_ref().is_some_and(|u| u.id == account)
-            };
-            if still_valid {
-                let _ = svc.quiz_action(cid, revision, Action::Check).await;
+    let Some(revision) = revision else {
+        return;
+    };
+    let svc = service.clone();
+    let cid = target.cid.clone();
+    let account = target.account.clone();
+    let tid = target.task_id.clone();
+    tauri::async_runtime::spawn(async move {
+        let still_valid = {
+            let r = svc.runtime.lock().unwrap();
+            r.snapshot.user.as_ref().is_some_and(|u| u.id == account)
+        };
+        if !still_valid {
+            return;
+        }
+        if desired_running {
+            // 运行中的任务沿用既有 Check 流程，由后台 worker 统一判定并推进。
+            let _ = svc.quiz_action(cid, revision, Action::Check).await;
+            return;
+        }
+        // 任务已暂停时没有后台 worker 帮忙核对，窗口关闭仍需查一次官网：
+        // 若用户已在官网提交，直接把测验标记为 Passed 并刷新题单，避免永远停在 Manual。
+        if svc.paper_submitted(&cid, &tid).await.unwrap_or(false) {
+            if let Err(error) = svc.fetch_completed_quiz(&cid, Some(&tid), None).await {
+                // 题单拉取失败也不能丢掉已确认的提交状态：至少把阶段推进到 Passed。
+                log::warn!("官网已提交但拉取题单失败（{}），仅更新阶段", error);
+                svc.change(|s| {
+                    if let Some(q) = s.quizzes.get_mut(&key(&account, &cid)) {
+                        q.stage = Stage::Passed;
+                        q.message = "测验已在官网提交（仅供查看）".into();
+                        q.revision += 1;
+                    }
+                });
             }
-        });
-    }
+            svc.refresh_assessments().await.ok();
+        }
+    });
 }
 
 async fn fetch_task_group_content(

@@ -1314,6 +1314,10 @@ impl Service {
 
         let mut questions = Vec::new();
         let mut answers = quiz::model::Answers::new();
+        // 官网标准答案/排除项/批注与学生作答分离保存，避免相互覆盖。
+        let mut correct_answers = quiz::model::Answers::new();
+        let mut wrong_answers = quiz::model::Answers::new();
+        let mut reviews = Vec::new();
 
         let clean_tid = quiz::qa::sanitize_task_id(task_id);
         let submitted = if let Ok(qa_db) = self.get_qa_db().await {
@@ -1322,19 +1326,40 @@ impl Service {
             None
         };
 
+        // 已提交试卷的学生作答优先级：官网 student_answers > 本地提交快照 > 官网标准答案。
+        // 官网偶尔会把 student_answer/answer 都置空，此时不能让本地快照被清空；但也不能
+        // 把官网公布的标准答案误当作学生作答写回本地。
+        let mut answers_from_view = |d: quiz::qa::ExamViewDetails, questions: &mut Vec<_>, answers: &mut quiz::model::Answers| {
+            if d.questions.is_empty() {
+                return;
+            }
+            let picked = if !d.student_answers.is_empty() {
+                d.student_answers.clone()
+            } else if let Some(snapshot) = submitted.as_ref() {
+                // 按题目 id 对齐，避免题序不同导致答案落到错误的题目上。
+                snapshot.answers.iter().map(|(qid, answer)| {
+                    let mapped = d.questions.iter().find(|q| q.id == *qid)
+                        .or_else(|| snapshot.questions.iter().find(|q| q.id == *qid))
+                        .map(|q| q.id.clone())
+                        .unwrap_or_else(|| qid.clone());
+                    (mapped, answer.clone())
+                }).collect()
+            } else {
+                d.answers.clone()
+            };
+            correct_answers = d.answers;
+            wrong_answers = d.wrong_answers;
+            reviews = d.reviews;
+            *questions = d.questions;
+            *answers = picked;
+        };
+
         // 1. 若为已完成测验/已提交任务，优先通过 /exam/view 获取已完成题目、作答及评分
         if is_submitted {
             let view_url = format!("{}/exam/view?cid={cid}&tid={task_id}", client.origin());
             if let Ok(view_bytes) = client.quiz_http(&view_url, None, &cancel).await {
                 if let Some(d) = quiz::qa::parse_exam_view_details_with_submitted(&view_bytes, submitted.as_ref()) {
-                    if !d.questions.is_empty() {
-                        questions = d.questions;
-                        answers = if !d.student_answers.is_empty() {
-                            d.student_answers
-                        } else {
-                            d.answers
-                        };
-                    }
+                    answers_from_view(d, &mut questions, &mut answers);
                 }
             }
         }
@@ -1377,14 +1402,7 @@ impl Service {
             let view_url = format!("{}/exam/view?cid={cid}&tid={task_id}", client.origin());
             if let Ok(view_bytes) = client.quiz_http(&view_url, None, &cancel).await {
                 if let Some(d) = quiz::qa::parse_exam_view_details_with_submitted(&view_bytes, submitted.as_ref()) {
-                    if !d.questions.is_empty() {
-                        questions = d.questions;
-                        answers = if !d.student_answers.is_empty() {
-                            d.student_answers
-                        } else {
-                            d.answers
-                        };
-                    }
+                    answers_from_view(d, &mut questions, &mut answers);
                 }
             }
         }
@@ -1427,7 +1445,9 @@ impl Service {
             limit_time,
             questions,
             answers,
-            reviews: Vec::new(),
+            correct_answers,
+            wrong_answers,
+            reviews,
             is_submitted,
         })
     }
@@ -1558,6 +1578,11 @@ impl Service {
         answers: quiz::model::Answers,
         questions: Vec<quiz::model::Question>,
     ) -> Result<(), String> {
+        // 官网已提交的试卷不允许再保存草稿：后续写入会污染官网最终作答。
+        // 验证码分支调用的是不带守卫的 `save_exam_draft_with_cancel`，不受影响。
+        if self.paper_submitted(cid, task_id).await.unwrap_or(false) {
+            return Err("试卷已提交，不能保存草稿或重复提交".into());
+        }
         self.save_exam_draft_with_cancel(cid, task_id, answers, questions, &CancellationToken::new())
             .await
     }
@@ -1604,6 +1629,10 @@ impl Service {
         answers: quiz::model::Answers,
         questions: Vec<quiz::model::Question>,
     ) -> Result<String, String> {
+        // 已提交试卷禁止重复提交；查询失败时放行，由官网接口给出最终判定。
+        if self.paper_submitted(cid, task_id).await.unwrap_or(false) {
+            return Err("试卷已提交，不能保存草稿或重复提交".into());
+        }
         let cancel = CancellationToken::new();
         let client = self.client.read().unwrap().clone();
         let clean_tid = quiz::qa::sanitize_task_id(task_id);
@@ -1627,7 +1656,13 @@ impl Service {
             if error.is_captcha_required() {
                 log::warn!("提交试卷需要人机验证（{}），尝试暂存答案草稿", error.message());
                 if let Err(error) = self
-                    .save_exam_draft(cid, task_id, answers.clone(), questions.clone())
+                    .save_exam_draft_with_cancel(
+                        cid,
+                        task_id,
+                        answers.clone(),
+                        questions.clone(),
+                        &cancel,
+                    )
                     .await
                 {
                     log::warn!("人机验证时暂存答案草稿失败: {error}");

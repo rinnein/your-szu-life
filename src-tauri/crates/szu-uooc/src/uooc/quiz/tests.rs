@@ -1572,3 +1572,156 @@ async fn prepare_course_bank_collects_wrong_options_from_freshly_landed_question
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// 已通过（已提交）的测验不能再编辑答案或重复提交。
+#[tokio::test]
+async fn passed_quiz_rejects_edit_and_resubmit() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = seen.clone();
+    let server = Server::bytes(move |request| {
+        recorded.lock().unwrap().push(format!("{} {}", request.method, request.path));
+        json_response(ok(json!({})))
+    });
+    *service.client.write().unwrap() = Arc::new(
+        Client::with_base(crate::uooc::session::load(None).unwrap(), &server.base).unwrap(),
+    );
+    service.change(|s| {
+        s.progress.insert("42".into(), crate::uooc::progress::ProgressEntry {
+            data: Some(crate::uooc::progress::CourseProgress {
+                test: crate::uooc::progress::Metric { weight: Some(20.0), ..Default::default() },
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        s.quizzes.insert("7/42".into(), QuizState {
+            account_id: "7".into(),
+            cid: "42".into(),
+            task_id: "99".into(),
+            stage: Stage::Passed,
+            answers: Answers::from([("q1".into(), vec!["a".into()])]),
+            ..QuizState::default()
+        });
+    });
+    let q = service.snapshot().quizzes["7/42"].clone();
+    let edit = service.quiz_edit("42".into(), q.revision, q.answers.clone());
+    assert!(edit.is_err(), "已通过测验不得编辑答案");
+    assert!(edit.unwrap_err().contains("已完成"));
+    let submit = service.quiz_action("42".into(), q.revision, Action::Submit).await;
+    assert!(submit.is_err(), "已通过测验不得重复提交");
+    assert!(submit.unwrap_err().contains("已完成"));
+    assert!(
+        seen.lock().unwrap().iter().all(|p| !p.contains("commit") && !p.contains("exam/save")),
+        "拒绝时不应访问官网提交/草稿接口"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// 官方 /exam/view 再次返回空答案时，不能覆盖本地已保存的作答快照。
+#[tokio::test]
+async fn fetch_completed_quiz_preserves_snapshot_answers_when_view_is_empty() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = seen.clone();
+    let server = Server::bytes(move |request| {
+        recorded.lock().unwrap().push(request.path.clone());
+        if request.path.starts_with("/exam/taskInfo") {
+            return json_response(ok(json!({"title": "已完成测验", "status": 2})));
+        }
+        if request.path.starts_with("/home/learn/getCatalogList") {
+            return json_response(ok(json!([{"id":1,"name":"章节","children":[
+                {"id":11,"name":"测验","task_id":99,"finished":1,"icon_list":[{"id":501,"type":80}]}
+            ]}])));
+        }
+        if request.path.starts_with("/exam/view") {
+            return json_response(json!({"code":1,"data":{
+                "questions":[
+                    {"id":1001,"type":"10","question":"单选一",
+                     "options_app":[{"key":"A","value":"选项一"},{"key":"B","value":"选项二"},{"key":"C","value":"选项三"}],
+                     "answer":[],"student_answer":[],"grade_score":"0.00","score":"10.00"},
+                    {"id":1002,"type":"10","question":"单选二",
+                     "options_app":[{"key":"A","value":"甲"},{"key":"B","value":"乙"}],
+                     "answer":["B"],"student_answer":[],"grade_score":"10.00","score":"10.00"}
+                ]
+            }}));
+        }
+        if request.path.starts_with("/exam/getTaskPaper") {
+            return json_response(ok(json!({"code":1,"data":{"questions":[]}})));
+        }
+        json_response(ok(json!({})))
+    });
+    *service.client.write().unwrap() = Arc::new(
+        Client::with_base(crate::uooc::session::load(None).unwrap(), &server.base).unwrap(),
+    );
+    let existing_questions = vec![
+        Question {
+            id: "1001".into(),
+            text: "单选一".into(),
+            kind: Kind::Single,
+            options: vec![
+                OptionItem { id: "A".into(), text: "选项一".into() },
+                OptionItem { id: "B".into(), text: "选项二".into() },
+                OptionItem { id: "C".into(), text: "选项三".into() },
+            ],
+            blanks: 0,
+            images: vec![],
+            question_type_code: None,
+        },
+        Question {
+            id: "1002".into(),
+            text: "单选二".into(),
+            kind: Kind::Single,
+            options: vec![
+                OptionItem { id: "A".into(), text: "甲".into() },
+                OptionItem { id: "B".into(), text: "乙".into() },
+            ],
+            blanks: 0,
+            images: vec![],
+            question_type_code: None,
+        },
+    ];
+    service.change(|s| {
+        s.quizzes.insert("7/42".into(), QuizState {
+            account_id: "7".into(),
+            cid: "42".into(),
+            task_id: "99".into(),
+            stage: Stage::Passed,
+            questions: existing_questions.clone(),
+            answers: Answers::from([
+                ("1001".into(), vec!["A".into()]),
+                ("1002".into(), vec!["B".into()]),
+            ]),
+            student_answers: Answers::from([
+                ("1001".into(), vec!["A".into()]),
+                ("1002".into(), vec!["B".into()]),
+            ]),
+            ..QuizState::default()
+        });
+    });
+    service.get_qa_db().await.unwrap().save_submitted_paper(
+        &crate::uooc::quiz::qa::SubmittedPaperRecord {
+            cid: "42".into(),
+            tid: "99".into(),
+            task_title: None,
+            questions: existing_questions,
+            answers: Answers::from([
+                ("1001".into(), vec!["A".into()]),
+                ("1002".into(), vec!["B".into()]),
+            ]),
+            submitted_at_ms: 1,
+        },
+    ).await.unwrap();
+
+    service.fetch_completed_quiz("42", Some("99"), None).await.unwrap();
+    let q = service.snapshot().quizzes["7/42"].clone();
+    assert_eq!(q.answers.get("1001"), Some(&vec!["A".into()]), "官网空答案不得抹掉本地快照作答");
+    assert_eq!(q.answers.get("1002"), Some(&vec!["B".into()]));
+    assert_eq!(q.student_answers.get("1001"), Some(&vec!["A".into()]));
+    assert_eq!(q.correct_answers.get("1002"), Some(&vec!["B".into()]));
+    assert_eq!(q.wrong_answers.get("1001"), Some(&vec!["A".into()]));
+    std::fs::remove_dir_all(root).unwrap();
+}

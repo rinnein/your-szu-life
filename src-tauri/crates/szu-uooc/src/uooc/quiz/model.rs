@@ -137,6 +137,12 @@ pub struct QuizState {
     pub ai_sessions: Vec<AiSessionEntry>,
     #[serde(default)]
     pub student_answers: Answers,
+    /// 官网公布的标准答案（与 `answers`/`student_answers` 中的学生作答分离）。
+    #[serde(default)]
+    pub correct_answers: Answers,
+    /// 官网判定为错误/需要排除的选项。
+    #[serde(default)]
+    pub wrong_answers: Answers,
 }
 pub fn validate_answers(
     questions: &[Question],

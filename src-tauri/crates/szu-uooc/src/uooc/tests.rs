@@ -2667,6 +2667,137 @@ async fn get_exam_paper_stages_empty_draft_before_fetching_order() {
     assert_eq!(save_calls.load(Ordering::SeqCst), 1, "重复打开不得再次存空草稿");
 }
 
+/// 官网已提交（taskInfo status >= 2）后，任何保存草稿/重复提交入口都必须拒绝，
+/// 且不能访问 /exam/save 或 /exam/commit。验证码分支调用的是私有的
+/// `save_exam_draft_with_cancel`，不受此守卫影响。
+#[tokio::test]
+async fn submitted_paper_rejects_draft_and_commit_without_network_writes() {
+    let root = root();
+    let service = service_test(root.clone());
+    let save_calls = Arc::new(AtomicUsize::new(0));
+    let commit_calls = Arc::new(AtomicUsize::new(0));
+    let saves = save_calls.clone();
+    let commits = commit_calls.clone();
+    let server = Server::new(move |request| {
+        if request.path.starts_with("/exam/taskInfo") {
+            return ok(json!({"title": "已提交考试", "status": 2}));
+        }
+        if request.path.starts_with("/exam/save") {
+            saves.fetch_add(1, Ordering::SeqCst);
+            return ok(json!({"msg": "saved"}));
+        }
+        if request.path.starts_with("/exam/commit") {
+            commits.fetch_add(1, Ordering::SeqCst);
+            return ok(json!({"msg": "submitted"}));
+        }
+        ok(json!({}))
+    });
+    *service.client.write().unwrap() =
+        Arc::new(Client::with_base(session::load(None).unwrap(), &server.base).unwrap());
+    service.change(|s| {
+        s.session = SessionStatus::Ready;
+        s.user = Some(User { id: "7".into(), name: "test".into() });
+        s.courses = vec![course("42")];
+    });
+
+    let answers = super::quiz::model::Answers::from([("q1".into(), vec!["A".into()])]);
+    let draft = service.save_exam_draft("42", "guarded", answers.clone(), vec![]).await;
+    assert!(draft.is_err(), "已提交试卷不得保存草稿");
+    assert!(draft.unwrap_err().contains("已提交"));
+    let submit = service.submit_exam("42", "guarded", answers, vec![]).await;
+    assert!(submit.is_err(), "已提交试卷不得重复提交");
+    assert!(submit.unwrap_err().contains("已提交"));
+    assert_eq!(save_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(commit_calls.load(Ordering::SeqCst), 0);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// /exam/view 在标准答案隐藏、学生作答为空时，不能把本地提交快照里的作答清空；
+/// 标准答案/排除项/批注应分别暴露到 correctAnswers/wrongAnswers/reviews。
+#[tokio::test]
+async fn submitted_paper_uses_local_snapshot_answers_and_exposes_answer_diffs() {
+    use super::quiz::model::{Answers, Kind, OptionItem, Question};
+    use super::quiz::qa::SubmittedPaperRecord;
+
+    let root = root();
+    let service = service_test(root.clone());
+    let server = Server::new(move |request| {
+        if request.path.starts_with("/exam/taskInfo") {
+            return ok(json!({"title": "已完成测验", "status": 2}));
+        }
+        if request.path.starts_with("/exam/view") {
+            return json!({"code":1,"data":{
+                "questions":[
+                    {"id":1001,"type":"10","question":"单选一",
+                     "options_app":[{"key":"A","value":"选项一"},{"key":"B","value":"选项二"},{"key":"C","value":"选项三"}],
+                     "answer":[],"student_answer":[],"grade_score":"0.00","score":"10.00"},
+                    {"id":1002,"type":"10","question":"单选二",
+                     "options_app":[{"key":"A","value":"甲"},{"key":"B","value":"乙"}],
+                     "answer":["B"],"student_answer":[],"grade_score":"10.00","score":"10.00"}
+                ]}
+            });
+        }
+        ok(json!({}))
+    });
+    *service.client.write().unwrap() =
+        Arc::new(Client::with_base(session::load(None).unwrap(), &server.base).unwrap());
+    service.change(|s| {
+        s.session = SessionStatus::Ready;
+        s.user = Some(User { id: "7".into(), name: "test".into() });
+        s.courses = vec![course("42")];
+    });
+
+    let snapshot_questions = vec![
+        Question {
+            id: "1001".into(),
+            text: "单选一".into(),
+            kind: Kind::Single,
+            options: vec![
+                OptionItem { id: "A".into(), text: "选项一".into() },
+                OptionItem { id: "B".into(), text: "选项二".into() },
+                OptionItem { id: "C".into(), text: "选项三".into() },
+            ],
+            blanks: 0,
+            images: vec![],
+            question_type_code: None,
+        },
+        Question {
+            id: "1002".into(),
+            text: "单选二".into(),
+            kind: Kind::Single,
+            options: vec![
+                OptionItem { id: "A".into(), text: "甲".into() },
+                OptionItem { id: "B".into(), text: "乙".into() },
+            ],
+            blanks: 0,
+            images: vec![],
+            question_type_code: None,
+        },
+    ];
+    let local_answers = Answers::from([
+        ("1001".into(), vec!["A".into()]),
+        ("1002".into(), vec!["B".into()]),
+    ]);
+    let qa_db = service.get_qa_db().await.unwrap();
+    qa_db.save_submitted_paper(&SubmittedPaperRecord {
+        cid: "42".into(),
+        tid: "diffs".into(),
+        task_title: Some("已完成测验".into()),
+        questions: snapshot_questions,
+        answers: local_answers.clone(),
+        submitted_at_ms: 1,
+    }).await.unwrap();
+
+    let paper = service.get_exam_paper("42", "diffs").await.unwrap();
+    assert!(paper.is_submitted);
+    assert_eq!(paper.answers.get("1001"), Some(&vec!["A".into()]), "本地快照作答不能被官网空答案抹掉");
+    assert_eq!(paper.answers.get("1002"), Some(&vec!["B".into()]));
+    assert_eq!(paper.correct_answers.get("1002"), Some(&vec!["乙".into()]));
+    assert_eq!(paper.wrong_answers.get("1001"), Some(&vec!["A".into()]));
+    assert!(!paper.reviews.is_empty(), "批注需要透传到已提交试卷");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn task_info_submitted_recognizes_numeric_and_string_status() {
     for (status, expected) in [

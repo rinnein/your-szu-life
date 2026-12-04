@@ -369,6 +369,12 @@ pub struct ExamPaper {
     pub questions: Vec<super::quiz::model::Question>,
     #[serde(default)]
     pub answers: super::quiz::model::Answers,
+    /// 官网公布的标准答案（与 `answers` 中的学生作答分离，避免混淆）。
+    #[serde(default)]
+    pub correct_answers: super::quiz::model::Answers,
+    /// 官网判定为错误/需要排除的选项。
+    #[serde(default)]
+    pub wrong_answers: super::quiz::model::Answers,
     #[serde(default)]
     pub reviews: Vec<super::quiz::model::Review>,
     #[serde(default)]
