@@ -539,6 +539,23 @@ pub async fn fetch_qa_image_as_data_uri(
 ) -> Result<Option<String>, String> {
     const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 
+    // `pic_id` arrives from a `#<...>` markdown reference in a user-supplied
+    // question stem. Never allow it to alter the request path or query: a value
+    // like `../auth/device/code` must not turn an image GET into an unrelated
+    // endpoint call. Strict allowlist: ASCII alphanumeric, '-', '_' and single
+    // '.', with `..` explicitly rejected.
+    if pic_id.is_empty()
+        || pic_id == "."
+        || pic_id == ".."
+        || pic_id.contains("..")
+        || !pic_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        log::warn!("题库图片 ID 非法，已忽略: {pic_id:?}");
+        return Ok(None);
+    }
+
     let client = http_client()?;
     let url = format!("{}/images/{}", resolve_api_base(server_url), pic_id);
     let mut req = client.get(&url);
@@ -546,7 +563,7 @@ pub async fn fetch_qa_image_as_data_uri(
         req = req.header("x-api-key", key.trim());
     }
 
-    let response = match req.send().await {
+    let mut response = match req.send().await {
         Ok(response) => response,
         Err(error) => {
             log::warn!("拉取题库图片失败（网络错误）: {url} ({error})");
@@ -558,16 +575,24 @@ pub async fn fetch_qa_image_as_data_uri(
         return Ok(None);
     }
 
-    let bytes = match response.bytes().await {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            log::warn!("读取题库图片失败: {url} ({error})");
+    // Stream in bounded chunks instead of buffering the whole body with
+    // `response.bytes()`: a hostile/huge response must never allocate more than
+    // the 1 MiB limit before we decide to drop it. Mirrors `Client::quiz_image`.
+    let mut bytes = Vec::new();
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                log::warn!("读取题库图片失败: {url} ({error})");
+                return Ok(None);
+            }
+        };
+        let Some(chunk) = chunk else { break };
+        if bytes.len().saturating_add(chunk.len()) > MAX_IMAGE_BYTES {
+            log::warn!("题库图片超过 {MAX_IMAGE_BYTES} 字节，已忽略: {url}");
             return Ok(None);
         }
-    };
-    if bytes.len() > MAX_IMAGE_BYTES {
-        log::warn!("题库图片超过 {} 字节，已忽略: {url}", MAX_IMAGE_BYTES);
-        return Ok(None);
+        bytes.extend_from_slice(&chunk);
     }
     let format = match image::guess_format(&bytes) {
         Ok(format) => format,
@@ -4079,6 +4104,70 @@ mod tests {
                 .await
                 .unwrap(),
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_qa_image_as_data_uri_rejects_oversized_body_without_buffering_all() {
+        use crate::uooc::tests::Server;
+
+        // 1 MiB + 1 bytes of valid PNG prefix followed by padding — the current
+        // implementation calls response.bytes() (buffering the whole body) before
+        // checking the limit, so it must be changed to streaming chunk reads.
+        let oversized = Server::bytes(move |_request| {
+            let mut bytes = base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                TEST_PNG_BASE64,
+            )
+            .unwrap();
+            bytes.resize(1024 * 1024 + 1, 0);
+            (200, bytes, "Content-Type: image/png\r\n".into())
+        });
+        let result = fetch_qa_image_as_data_uri(&oversized.base, None, "oversized")
+            .await
+            .unwrap();
+        assert_eq!(result, None, "oversized image must be rejected");
+    }
+
+    #[tokio::test]
+    async fn fetch_qa_image_as_data_uri_rejects_malicious_pic_id_before_any_request() {
+        use crate::uooc::tests::Server;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let observed = hits.clone();
+        let server = Server::bytes(move |_request| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            (
+                200,
+                base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    TEST_PNG_BASE64,
+                )
+                .unwrap(),
+                "Content-Type: image/png\r\n".into(),
+            )
+        });
+        for malicious in [
+            "../auth/device/code",
+            "..\\auth\\device\\code",
+            "a/b",
+            "a?token=1",
+            "a#frag",
+            "pic\u{0000}id",
+            "",
+            "..",
+        ] {
+            let result = fetch_qa_image_as_data_uri(&server.base, None, malicious)
+                .await
+                .unwrap();
+            assert_eq!(result, None, "malicious pic_id must be rejected: {malicious:?}");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "no request must be sent for invalid pic_id"
         );
     }
 

@@ -229,7 +229,9 @@ pub async fn generate(
     let model_vision = model_config.vision;
     let web_search_ok = prefs.web_search && model_tool_calling;
     let include_images = model_vision && !vision_is_disabled(&provider, &model);
-    if prefs.web_search && provider.vendor.needs_api_key() && provider.api_key.is_empty() {
+    // 只有工具真的会被启用时才要求 API Key；模型不支持工具调用时联网搜索会
+    // 自动降级为提示review，此时缺 key 不应中断整批答题。
+    if web_search_ok && provider.vendor.needs_api_key() && provider.api_key.is_empty() {
         return fail("默认 AI 提供商缺少 API Key，请到设置 → AI 配置补全".into());
     }
     log::info!(
@@ -255,8 +257,14 @@ pub async fn generate(
 
     // Resolve all question images to real data URIs before any prompt is built:
     // the AI contract only accepts data: URIs and labels align by slot index.
+    // When the model has no vision, images are never sent to the model, so fetching
+    // and decoding them here would only waste network I/O (and could trip on a
+    // hostile image endpoint). Keep the placeholder slots for review messages and
+    // tell the prompt builder to report image_count = 0 explicitly.
     let mut resolved_questions = questions.to_vec();
-    resolve_questions_images(service, &mut resolved_questions).await;
+    if include_images {
+        resolve_questions_images(service, &mut resolved_questions).await;
+    }
 
     let chunks: Vec<&[Question]> = resolved_questions.chunks(batch_size).collect();
     for (batch_idx, chunk) in chunks.iter().enumerate() {
@@ -329,6 +337,7 @@ pub async fn generate(
             solver::Settings {
                 provider: provider.clone(),
                 model: model.clone(),
+                allow_missing_key: !web_search_ok,
             },
             built,
             cancel,
@@ -473,13 +482,22 @@ pub async fn generate_subjective_answer(
 
     // Merge markdown image references in the stem with the caller-provided image
     // slots, then resolve all of them to real data URIs before building the payload.
+    // When the caller already hydrated the same `#<pic_id>` from the stem, both
+    // routes resolve to the same data URI; dedupe by resolved value so the model
+    // never sees the same image twice.
     let stem_refs: Vec<String> = find_markdown_images(stem)
         .into_iter()
         .map(|image| image.src)
         .collect();
     let mut refs = stem_refs;
     refs.extend(images.iter().cloned());
-    let resolved_images = resolve_subjective_images(service, &refs).await;
+    let mut resolved_images = Vec::with_capacity(refs.len());
+    let mut seen_images = HashSet::new();
+    for image in resolve_subjective_images(service, &refs).await {
+        if image.trim().is_empty() || seen_images.insert(image.clone()) {
+            resolved_images.push(image);
+        }
+    }
     let built = prompt::build_subjective_payload(
         stem,
         context,
@@ -492,6 +510,8 @@ pub async fn generate_subjective_answer(
         solver::Settings {
             provider: provider.clone(),
             model: model.clone(),
+            // 主观题从不注册工具，缺 Key 时交给用户配置提示而非硬中断。
+            allow_missing_key: true,
         },
         built,
         cancel,

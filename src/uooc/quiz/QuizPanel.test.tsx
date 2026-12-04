@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { invoke } from "@tauri-apps/api/core";
 import {
   QuizPanel,
+  type AnswerSourceMap,
   answerSourceRank,
   getQuizCacheKey,
   getQuizSourcesKey,
@@ -16,7 +17,13 @@ import {
   sourceFromReview,
   stripHtml,
 } from "./QuizPanel";
-import type { QaPrepareProgress, QaPrepareResult, QuizState, UoocSnapshot } from "../state/types";
+import type {
+  QaPrepareProgress,
+  QaPrepareResult,
+  QuizAnswers,
+  QuizState,
+  UoocSnapshot,
+} from "../state/types";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 beforeEach(() => {
@@ -1350,12 +1357,28 @@ it("merges incoming answers only when the local answer is empty or lower priorit
       incomingSource: { source: "qa" },
       expected: ["b"],
     },
+    {
+      // 官网直接同步的答案即使没有 review 也应按题库权威(qa)处理，
+      // 不能输给本地 AI 答案。
+      name: "official answer without review overrides local ai",
+      local: ["b"],
+      localSource: { source: "ai" },
+      incoming: ["a"],
+      expected: ["a"],
+    },
+    {
+      name: "official answer without review loses to local user",
+      local: ["b"],
+      localSource: { source: "user" },
+      incoming: ["a"],
+      expected: ["b"],
+    },
   ];
   for (const c of cases) {
-    const localAnswers = c.local ? { q1: c.local } : {};
-    const localSources = c.localSource ? { q1: c.localSource } : {};
+    const localAnswers: QuizAnswers = c.local ? { q1: c.local } : {};
+    const localSources: AnswerSourceMap = c.localSource ? { q1: c.localSource } : {};
     const incomingAnswers = { q1: c.incoming };
-    const incomingSources = c.incomingSource ? { q1: c.incomingSource } : {};
+    const incomingSources: AnswerSourceMap = c.incomingSource ? { q1: c.incomingSource } : {};
     const merged = mergeAnswersByPriority(
       localAnswers,
       localSources,

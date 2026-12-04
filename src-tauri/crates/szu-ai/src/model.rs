@@ -44,11 +44,32 @@ pub fn build_provider(
     provider: &ProviderConfig,
     model: &str,
 ) -> Result<DynModel<Completion>, String> {
+    build_provider_inner(provider, model, false)
+}
+
+/// 与 [`build_provider`] 相同，但允许远程协议使用空 API Key。仅供已经完成能力
+/// 降级（不会注册 web 工具）的本地调用路径使用：调用方必须自行保证该端点能
+/// 在没有密钥的情况下工作（如用户自建的本地兼容端点）。
+pub fn build_provider_with_optional_key(
+    provider: &ProviderConfig,
+    model: &str,
+) -> Result<DynModel<Completion>, String> {
+    build_provider_inner(provider, model, true)
+}
+
+fn build_provider_inner(
+    provider: &ProviderConfig,
+    model: &str,
+    allow_missing_key: bool,
+) -> Result<DynModel<Completion>, String> {
     let model = model.trim();
     if model.is_empty() {
         return Err("请选择或填写默认模型".into());
     }
-    if provider.vendor.needs_api_key() && provider.api_key.trim().is_empty() {
+    if !allow_missing_key
+        && provider.vendor.needs_api_key()
+        && provider.api_key.trim().is_empty()
+    {
         return Err("默认 AI 提供商缺少 API Key".into());
     }
     let transport = chat_transport()?;
@@ -88,8 +109,24 @@ pub async fn build_provider_async(
     provider: &ProviderConfig,
     model: &str,
 ) -> Result<DynModel<Completion>, String> {
+    build_provider_async_inner(provider, model, false).await
+}
+
+/// Async counterpart of [`build_provider_with_optional_key`].
+pub async fn build_provider_async_with_optional_key(
+    provider: &ProviderConfig,
+    model: &str,
+) -> Result<DynModel<Completion>, String> {
+    build_provider_async_inner(provider, model, true).await
+}
+
+async fn build_provider_async_inner(
+    provider: &ProviderConfig,
+    model: &str,
+    allow_missing_key: bool,
+) -> Result<DynModel<Completion>, String> {
     if provider.vendor != Vendor::Dify {
-        return build_provider(provider, model);
+        return build_provider_inner(provider, model, allow_missing_key);
     }
     let model = model.trim();
     if model.is_empty() {

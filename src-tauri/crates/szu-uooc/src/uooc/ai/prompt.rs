@@ -102,7 +102,12 @@ pub fn build_batch_payload(
             "kind": q.kind,
             "options": clean_options,
             "blanks": q.blanks,
-            "image_count": q.images.iter().filter(|image| !image.trim().is_empty()).count(),
+            // 模型没有视觉能力时图片不会进入 prompt；报告 0 避免模型按文件名/槽位臆测图片内容。
+            "image_count": if include_images {
+                q.images.iter().filter(|image| !image.trim().is_empty()).count()
+            } else {
+                0
+            },
         });
         if !excluded_options.is_empty() {
             item["excluded_options"] = json!(excluded_options);

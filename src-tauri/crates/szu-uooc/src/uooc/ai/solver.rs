@@ -29,6 +29,9 @@ use tokio_util::sync::CancellationToken;
 pub struct Settings {
     pub provider: ProviderConfig,
     pub model: String,
+    /// 能力降级（不会注册 web 工具）时允许空 Key 继续走模型请求，由调用方
+    /// 负责提示用户去补全配置；工具启用时仍由 szu-ai 层强制拒绝空 Key。
+    pub allow_missing_key: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -360,8 +363,16 @@ async fn run_once(
     token: &CancellationToken,
     connection: &ConnectionTo<Client>,
 ) -> Result<(String, String), String> {
-    let model = szu_ai::model::build_provider_async(&state.settings.provider, &state.settings.model)
-        .await?;
+    let model = if state.settings.allow_missing_key {
+        szu_ai::model::build_provider_async_with_optional_key(
+            &state.settings.provider,
+            &state.settings.model,
+        )
+        .await?
+    } else {
+        szu_ai::model::build_provider_async(&state.settings.provider, &state.settings.model)
+            .await?
+    };
     let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<ToolEvent>();
     let mut builder = AgentBuilder::new(model)
         .preamble(system)

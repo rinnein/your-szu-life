@@ -277,7 +277,18 @@ export function mergeAnswersByPriority(
     const local = normalize(localAnswers[q.id]);
     const incoming = normalize(incomingAnswers[q.id]);
     const localSource = localSources[q.id];
-    const incomingSource = incomingSources[q.id];
+    // 官网同步回来的答案本身就是权威来源；若 review 没给出来源，按题库标准答案
+    // (qa) 处理，并给予高于本地 AI(2)/题库模糊(1)、低于用户手选(3) 的位次，
+    // 否则它会输给本地 AI 答案而永远无法纠正。用户解锁 / 题库锁定 / 用户手选
+    // 仍在本地保持更高优先级。
+    const explicitSource = incomingSources[q.id];
+    const incomingSource: AnswerSource | undefined =
+      explicitSource ?? (incoming.length > 0 ? { source: "qa" } : undefined);
+    const incomingRank = explicitSource
+      ? answerSourceRank(explicitSource)
+      : incoming.length > 0
+        ? 2.5
+        : 0;
 
     if (local.length === 0) {
       if (incoming.length > 0) {
@@ -288,7 +299,7 @@ export function mergeAnswersByPriority(
     }
 
     const same = local.length === incoming.length && local.every((v, i) => v === incoming[i]);
-    if (same || answerSourceRank(localSource) >= answerSourceRank(incomingSource)) {
+    if (same || answerSourceRank(localSource) >= incomingRank) {
       answers[q.id] = local;
       if (localSource) sources[q.id] = localSource;
     } else {

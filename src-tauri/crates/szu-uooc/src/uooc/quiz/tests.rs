@@ -573,6 +573,128 @@ async fn ai_disables_web_search_and_reviews_when_model_lacks_tool_calling() {
 }
 
 #[tokio::test]
+async fn ai_degrades_web_search_without_hard_error_when_key_missing_and_no_tool_calling() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = bodies.clone();
+    let server = Server::bytes(move |request| {
+        if !request.path.ends_with("/chat/completions") {
+            return (404, b"".to_vec(), String::new());
+        }
+        recorded.lock().unwrap().push(request.body.clone());
+        json_response(completion("a"))
+    });
+    // Provider needs a key (OpenAi) but it is empty; model has no tool calling.
+    set_ai_with_capabilities(&service, &server.base, "", false, false);
+    service.ai_prefs.lock().unwrap().web_search = true;
+    let question = Question {
+        id: "q1".into(),
+        text: "2+2?".into(),
+        kind: Kind::Single,
+        options: vec![
+            OptionItem { id: "A".into(), text: "4".into() },
+            OptionItem { id: "B".into(), text: "5".into() },
+        ],
+        blanks: 0,
+        images: Vec::new(),
+        question_type_code: None,
+    };
+
+    let (answers, reviews, _sessions, error) = ai::generate(
+        &service,
+        &[question],
+        &std::collections::BTreeMap::new(),
+        &CancellationToken::new(),
+        None,
+        &[],
+    )
+    .await;
+
+    assert!(
+        error.is_none(),
+        "missing API key must not abort when web search will be disabled anyway: {error:?}"
+    );
+    assert_eq!(answers["q1"], ["A"]);
+    assert!(
+        reviews
+            .iter()
+            .any(|review| review.message.contains("不支持工具调用")),
+        "must carry the graceful degradation review"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn ai_without_vision_does_not_fetch_or_advertise_images() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let hits = Arc::new(Mutex::new(Vec::<String>::new()));
+    let observed = hits.clone();
+    let qa_server = Server::bytes(move |request| {
+        observed.lock().unwrap().push(request.path.clone());
+        (404, b"missing".to_vec(), String::new())
+    });
+    service.change(|s| s.settings.qa_server_url = qa_server.base.clone());
+
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = bodies.clone();
+    let model_server = Server::bytes(move |request| {
+        if !request.path.ends_with("/chat/completions") {
+            return (404, b"".to_vec(), String::new());
+        }
+        recorded.lock().unwrap().push(request.body.clone());
+        json_response(completion("a"))
+    });
+    set_ai_with_capabilities(&service, &model_server.base, "key", false, false);
+    service.ai_prefs.lock().unwrap().web_search = false;
+    let question = Question {
+        id: "q1".into(),
+        text: "如图 ![图](#<qa-pic>) 求面积".into(),
+        kind: Kind::Single,
+        options: vec![
+            OptionItem { id: "A".into(), text: "4".into() },
+            OptionItem { id: "B".into(), text: "5".into() },
+        ],
+        blanks: 0,
+        images: Vec::new(),
+        question_type_code: None,
+    };
+
+    let (answers, _reviews, _sessions, error) = ai::generate(
+        &service,
+        &[question],
+        &std::collections::BTreeMap::new(),
+        &CancellationToken::new(),
+        None,
+        &[],
+    )
+    .await;
+
+    assert!(error.is_none());
+    assert_eq!(answers["q1"], ["A"]);
+    assert!(
+        hits.lock().unwrap().is_empty(),
+        "no image fetch must happen for a model without vision"
+    );
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 1);
+    let outer: Value = serde_json::from_str(&bodies[0]).unwrap();
+    let user_message = outer["messages"][1]["content"].as_str().unwrap().to_string();
+    let prompt: Value = serde_json::from_str(&user_message).unwrap();
+    assert_eq!(
+        prompt["questions"][0]["image_count"].as_u64(),
+        Some(0),
+        "prompt must not advertise images: {}",
+        user_message
+    );
+    assert!(!bodies[0].contains("image_url"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn ai_skips_images_upfront_when_model_lacks_vision() {
     let root = root();
     let service = service_test(root.clone());
@@ -619,6 +741,53 @@ async fn ai_skips_images_upfront_when_model_lacks_vision() {
     assert!(!body.contains("image_url"), "images must not be sent: {body}");
     assert!(!body.contains("data:image"));
     assert!(reviews.iter().any(|review| review.message.contains("不支持图片输入")));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn subjective_images_deduplicate_stem_and_caller_references() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = bodies.clone();
+    let server = Server::bytes(move |request| {
+        if !request.path.ends_with("/chat/completions") {
+            return (404, b"".to_vec(), String::new());
+        }
+        recorded.lock().unwrap().push(request.body.clone());
+        json_response(completion("a"))
+    });
+    set_ai_with_capabilities(&service, &server.base, "key", false, true);
+    service.ai_prefs.lock().unwrap().web_search = false;
+
+    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
+    let uri = format!("data:image/png;base64,{PNG_B64}");
+    let answer = ai::generate_subjective_answer(
+        &service,
+        &format!("如图 ![图]({uri}) 作答"),
+        None,
+        &[],
+        &[uri.clone()],
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(!answer.trim().is_empty());
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 1);
+    let req: Value = serde_json::from_str(&bodies[0]).unwrap();
+    let image_urls = req["messages"][1]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|block| block["type"] == "image_url")
+        .count();
+    assert_eq!(
+        image_urls, 1,
+        "same image from stem and caller must be sent only once: {}",
+        bodies[0]
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 

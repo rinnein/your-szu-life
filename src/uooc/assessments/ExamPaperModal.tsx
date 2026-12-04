@@ -279,8 +279,7 @@ export function ExamPaperModal({
             role="alertdialog"
             headline="需要人机验证"
             aria-label="需要人机验证"
-            className="max-w-md"
-            onClose={() => setCaptchaRequiredAlert(null)}
+            className="max-w-md dialog-no-close"
           >
             <Banner status="warning">
               <Banner.Description>

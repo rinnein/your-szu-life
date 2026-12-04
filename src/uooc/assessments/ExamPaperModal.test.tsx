@@ -560,4 +560,36 @@ describe("ExamPaperModal", () => {
       expect(screen.queryByText("需要人机验证")).not.toBeInTheDocument();
     });
   });
+
+  it("keeps captcha guidance blocking: dialog-no-close, no onClose-driven dismissal", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_uooc_exam_paper") return Promise.resolve(mockPaper);
+      if (cmd === "submit_uooc_exam") {
+        return Promise.reject("提交试卷失败: UOOC 要求人机验证：请完成智能验证（业务码 110）");
+      }
+      return Promise.resolve();
+    });
+
+    render(<ExamPaperModal exam={mockExam} isOpen={true} onClose={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText("TCP 协议建立连接需要几次握手？")).toBeInTheDocument();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "提交试卷" }));
+    });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "确认提交" }));
+    });
+    const guidance = await screen.findByRole("alertdialog", { name: "需要人机验证" });
+    // The blocking guidance must opt out of the globally enabled close button.
+    expect(guidance).toHaveClass("dialog-no-close");
+    // 无 onClose：Escape / 全局关闭按钮回调都不应消散这块阻塞指引。
+    await act(async () => {
+      fireEvent.keyDown(guidance, { key: "Escape", keyCode: 27 });
+    });
+    expect(screen.getByRole("alertdialog", { name: "需要人机验证" })).toBeInTheDocument();
+    // 两个明确的收尾按钮仍然可用。
+    expect(screen.getByRole("button", { name: "我已在官网完成" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "前往官网完成验证并提交" })).toBeInTheDocument();
+  });
 });
