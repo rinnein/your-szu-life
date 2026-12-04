@@ -1275,9 +1275,35 @@ impl Service {
     }
 
     /// 查询官网任务状态，判断试卷/任务是否已提交。
+    ///
+    /// `/exam/taskInfo` 的 `status` 是任务发布状态：真实抓取中，已提交且已批改的
+    /// 作业仍返回 `status: "1"`。提交状态以任务列表为准（`status_code >= 20`
+    /// 或存在 `commit_time`）；列表不可用时再退回 taskInfo，作为兼容性兜底。
     pub async fn paper_submitted(&self, cid: &str, task_id: &str) -> Result<bool, String> {
+        // 1. 已缓存的考试/作业列表（refresh_assessments 定期刷新）优先。
+        if let Some(submitted) = assessment_submitted(&self.assessments(), task_id) {
+            return Ok(submitted);
+        }
+
+        // 2. 缓存未命中（例如刚打开、列表尚未刷新）时直接查远端任务列表。
         let cancel = CancellationToken::new();
         let client = self.client();
+        for rows in [
+            client.exam_list(cid, &cancel).await.ok(),
+            client.homework_list(cid, &cancel).await.ok(),
+            client.quiz_list(cid, &cancel).await.ok(),
+        ] {
+            if let Some(rows) = rows {
+                if let Some(row) = rows.iter().find(|row| {
+                    id(&row["task_id"]).as_deref() == Some(task_id)
+                        || id(&row["id"]).as_deref() == Some(task_id)
+                }) {
+                    return Ok(assessment_row_submitted(row));
+                }
+            }
+        }
+
+        // 3. 列表均不可用时的兜底：taskInfo.status >= 2。
         let value = client
             .exam_task_info(task_id, cid, &cancel)
             .await
@@ -1310,7 +1336,10 @@ impl Service {
             .filter(|&t| t > 0)
             .or_else(|| info.as_ref().map(|v| number(&v["exam_time"]) as u64))
             .unwrap_or(0);
-        let is_submitted = info.as_ref().is_some_and(task_info_submitted);
+        // 与 paper_submitted 共用规则：列表状态才是提交状态，taskInfo.status 是发布状态。
+        let is_submitted = self.paper_submitted(cid, task_id).await.unwrap_or_else(|_| {
+            info.as_ref().is_some_and(task_info_submitted)
+        });
 
         let mut questions = Vec::new();
         let mut answers = quiz::model::Answers::new();
@@ -2494,7 +2523,39 @@ pub async fn qa_sync_apply_papers(
     Ok(())
 }
 
-/// 与 `get_exam_paper` 共用同一个提交判定规则：taskInfo 的 status >= 2 视为已提交。
+/// 列表行是否表示已提交/已批改：`status_code >= 20` 或存在 `commit_time`。
+/// 两者都来自官网任务列表（`home/task/{exam,homework,test}List`），是该接口
+/// 表达学生提交状态的方式；不要改用 taskInfo 的 `status`（那是任务发布状态）。
+fn assessment_row_submitted(row: &Value) -> bool {
+    if number(&row["status_code"]) as i64 >= 20 {
+        return true;
+    }
+    if !text(&row["commit_time"]).is_empty() {
+        return true;
+    }
+    if !text(&row["submit_count"]).is_empty() && number(&row["submit_count"]) as i64 > 0 {
+        return true;
+    }
+    matches!(text(&row["status"]).as_str(), "已批改" | "已完成" | "已提交")
+}
+
+/// 从缓存的任务列表判断某任务是否已提交；`None` 表示缓存中没有该任务。
+fn assessment_submitted(assessments: &Assessments, task_id: &str) -> Option<bool> {
+    assessments
+        .exams
+        .iter()
+        .find(|task| task.task_id == task_id)
+        .map(|task| task.status_code >= 20)
+        .or_else(|| {
+            assessments
+                .homeworks
+                .iter()
+                .find(|task| task.task_id == task_id)
+                .map(|task| task.status_code >= 20 || task.commit_time.is_some())
+        })
+}
+
+/// 兼容旧兜底：只有 taskInfo.status >= 2 且调用方确认该字段确为提交态时才视为已提交。
 fn task_info_submitted(value: &Value) -> bool {
     (number(&value["status"]) as i64) >= 2
 }

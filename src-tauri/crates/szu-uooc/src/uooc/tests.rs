@@ -2818,6 +2818,118 @@ fn task_info_submitted_recognizes_numeric_and_string_status() {
 }
 
 #[test]
+fn task_info_submitted_does_not_treat_publication_status_as_submission() {
+    // 真实抓取：已提交且已批改的作业 /exam/taskInfo 仍返回 status: "1"，
+    // 该字段是任务发布状态而非学生提交状态，不能据此认定已提交。
+    assert!(!task_info_submitted(&json!({
+        "id": 471668951,
+        "status": "1",
+        "type": "20",
+        "allow_view_paper": "1",
+    })));
+}
+
+#[tokio::test]
+async fn paper_submitted_detects_graded_task_from_cached_assessment() {
+    // 已批改作业：taskInfo.status=1（发布态），但列表 status_code=20 + commit_time。
+    let root = root();
+    let service = service_test(root.clone());
+    let task_info_calls = Arc::new(AtomicUsize::new(0));
+    let calls = task_info_calls.clone();
+    let server = Server::new(move |request| {
+        if request.path.starts_with("/exam/taskInfo") {
+            calls.fetch_add(1, Ordering::SeqCst);
+            return ok(json!({"title": "艺术的星空", "status": "1"}));
+        }
+        ok(json!({}))
+    });
+    *service.client.write().unwrap() =
+        Arc::new(Client::with_base(session::load(None).unwrap(), &server.base).unwrap());
+    service.change(|s| {
+        s.session = SessionStatus::Ready;
+        s.user = Some(User { id: "7".into(), name: "test".into() });
+    });
+    service.publish_assessments(Assessments {
+        exams: vec![],
+        homeworks: vec![HomeworkTask {
+            id: "471668951".into(),
+            title: "艺术的星空".into(),
+            cid: "669673711".into(),
+            course_name: "艺术的星空".into(),
+            start_time: String::new(),
+            end_time: String::new(),
+            status: 20,
+            status_text: "已批改".into(),
+            status_code: 20,
+            can_do: false,
+            can_view: true,
+            can_eval: false,
+            chance: 0,
+            submit_count: 0,
+            score: Some(92.5),
+            paper_id: None,
+            task_id: "471668951".into(),
+            has_eval: false,
+            eval_status: None,
+            chapter_text: None,
+            section_text: None,
+            res_id: None,
+            commit_time: Some("2026-12-04 21:45:31".into()),
+            do_time: Some("2026-12-03 21:00:02".into()),
+        }],
+        loaded: true,
+    });
+
+    assert_eq!(
+        service.paper_submitted("669673711", "471668951").await,
+        Ok(true),
+        "已批改任务必须判定为已提交"
+    );
+    assert_eq!(task_info_calls.load(Ordering::SeqCst), 0, "命中缓存后不应再请求 taskInfo");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn paper_submitted_falls_back_to_live_list_when_cache_empty() {
+    // 刚启动/未刷新列表时，缓存为空；直接拉取官网列表仍能识别已批改任务。
+    let root = root();
+    let service = service_test(root.clone());
+    let task_info_calls = Arc::new(AtomicUsize::new(0));
+    let calls = task_info_calls.clone();
+    let server = Server::new(move |request| {
+        if request.path.starts_with("/exam/taskInfo") {
+            calls.fetch_add(1, Ordering::SeqCst);
+            return ok(json!({"title": "艺术的星空", "status": "1"}));
+        }
+        if request.path.starts_with("/home/task/homeworkList") {
+            return ok(json!({"data": [{
+                "id": 471668951,
+                "task_id": 471668951,
+                "status_code": "20",
+                "status": "已批改",
+                "commit_time": "2026-12-04 21:45:31",
+                "score": "92.50",
+                "state": {"view": true, "do": false, "eval": false}
+            }], "page": {"pages": 1}}));
+        }
+        ok(json!({"data": [], "page": {"pages": 1}}))
+    });
+    *service.client.write().unwrap() =
+        Arc::new(Client::with_base(session::load(None).unwrap(), &server.base).unwrap());
+    service.change(|s| {
+        s.session = SessionStatus::Ready;
+        s.user = Some(User { id: "7".into(), name: "test".into() });
+    });
+
+    assert_eq!(
+        service.paper_submitted("669673711", "471668951").await,
+        Ok(true)
+    );
+    assert_eq!(task_info_calls.load(Ordering::SeqCst), 0);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn is_exam_paper_url_matches_only_task_paper_path() {
     assert!(is_exam_paper_url(
         "https://www.uooc.net.cn/exam/123?x=1",
@@ -2836,17 +2948,20 @@ fn is_exam_paper_url_matches_only_task_paper_path() {
 }
 
 #[tokio::test]
-async fn paper_submitted_reads_task_info_status() {
+async fn paper_submitted_reads_task_info_status_when_lists_unavailable() {
+    // 列表接口不可用时（返回空数据）才退回 taskInfo.status 兼容兜底。
     for (status, expected) in [(2, true), (0, false)] {
         let calls = Arc::new(AtomicUsize::new(0));
         let observed = calls.clone();
         let server = Server::new(move |request| {
-            assert!(request.path.starts_with("/exam/taskInfo"));
-            let fields = request.fields();
-            assert_eq!(fields["tid"], "123");
-            assert_eq!(fields["cid"], "42");
-            observed.fetch_add(1, Ordering::SeqCst);
-            ok(json!({"title": "考试", "status": status}))
+            if request.path.starts_with("/exam/taskInfo") {
+                let fields = request.fields();
+                assert_eq!(fields["tid"], "123");
+                assert_eq!(fields["cid"], "42");
+                observed.fetch_add(1, Ordering::SeqCst);
+                return ok(json!({"title": "考试", "status": status}));
+            }
+            ok(json!({"data": [], "page": {"pages": 1}}))
         });
         let service = service_test(root());
         *service.client.write().unwrap() =
@@ -2859,6 +2974,7 @@ async fn paper_submitted_reads_task_info_status() {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }
+
 
 #[tokio::test]
 async fn finish_portal_submitted_is_idempotent_and_emits_once() {
