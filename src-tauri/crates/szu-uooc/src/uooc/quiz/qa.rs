@@ -2689,6 +2689,11 @@ pub fn align_paper_with_task_paper(
 
             // 更新为全局真实单题数字 ID
             dom_q.id = tp_q.id.clone();
+            // 保留官方题型码：exam_data_fields 依赖它精确判断问答题（type 50）的 read 标记，
+            // 不拷贝会退化成启发式判断。
+            if tp_q.question_type_code.is_some() {
+                dom_q.question_type_code = tp_q.question_type_code.clone();
+            }
 
             // 若 tp_q 拥有纯净题干，补充题干；但 DOM 题干已含图片时不能覆盖，
             // 否则 Markdown 图片引用会丢失（getTaskPaper 只提供纯文本）。
