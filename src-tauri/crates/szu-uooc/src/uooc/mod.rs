@@ -739,6 +739,39 @@ impl Service {
         self.spawn_missing_graded_banks().await
     }
 
+    /// 补传本地题库中尚未确认上传（`uploaded == false`）的题目。
+    ///
+    /// 不重建题组、不拉服务端答案：只把本地已有的题目按题组 upsert 到 uooc-qa-share，
+    /// 让「本地有答案但一直挂在待同步」的历史遗留记录能被自动清掉。
+    pub(crate) async fn sync_pending_bank_uploads(self: &Arc<Self>) -> Result<usize, String> {
+        if self.snapshot().session != SessionStatus::Ready {
+            return Ok(0);
+        }
+        let qa_db = self.get_qa_db().await?;
+        if qa_db.count_pending_uploads().await? == 0 {
+            return Ok(0);
+        }
+        let (url, saved_key) = {
+            let r = self.runtime.lock().unwrap();
+            (
+                r.snapshot.settings.qa_server_url.clone(),
+                r.qa_api_key.clone(),
+            )
+        };
+        let key = match saved_key {
+            Some(key) if !key.trim().is_empty() => Some(key),
+            _ => self.qa_api_key_for_server(Some(&url)).await,
+        };
+        let count =
+            quiz::qa::upload_pending_questions(qa_db, &url, key.as_deref(), Some(self)).await?;
+        if count > 0 {
+            szu_core::settings_sync_signal::mark_dirty(
+                szu_core::settings_sync_items::UOOC_QA_BANK,
+            );
+        }
+        Ok(count)
+    }
+
     /// 使用当前已缓存的考试/作业列表补齐缺失题组（不重新拉取列表）。
     /// 串行处理：同一时刻只跑一个补库线程，避免一次补齐几十个题组时并发打爆官网与题库服务。
     async fn spawn_missing_graded_banks(self: &Arc<Self>) -> Result<usize, String> {
@@ -749,7 +782,9 @@ impl Service {
         let qa_db = self.get_qa_db().await?;
         let banked = qa_db.bank_tids_by_course().await?;
         let missing = self.finished_but_unbanked(&pool, &banked);
-        if missing.is_empty() {
+        // 本地已有答案、只是从未确认上传的历史题目：不走重建，直接补传。
+        let pending_uploads = qa_db.count_pending_uploads().await.unwrap_or(0);
+        if missing.is_empty() && pending_uploads == 0 {
             return Ok(0);
         }
         if self
@@ -766,6 +801,11 @@ impl Service {
                 if let Err(error) = svc.ensure_task_bank_inner(cid.clone(), tid.clone()).await {
                     log::debug!("UOOC 定时增量建库失败 [{cid}/{tid}]: {error}");
                 }
+            }
+            // 补传 uploaded=false 的题目（含已结课课程）。这一步不重建题组，也不拉服务端题库，
+            // 只把本地已经有的题按题组 upsert 一次，用于清掉历史遗留的「待同步」标记。
+            if let Err(error) = svc.sync_pending_bank_uploads().await {
+                log::warn!("UOOC 题库补传失败: {error}");
             }
             svc.bank_sync_running
                 .store(false, std::sync::atomic::Ordering::SeqCst);

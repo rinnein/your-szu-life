@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   QuizPanel,
   type AnswerSourceMap,
+  type QuizPanelProps,
   answerSourceRank,
   getQuizCacheKey,
   getQuizSourcesKey,
@@ -24,6 +25,11 @@ import type {
   QuizState,
   UoocSnapshot,
 } from "../state/types";
+type SolveAi = NonNullable<QuizPanelProps["onSolveAi"]>;
+/** 声明入参类型的 onSolveAi mock：否则 vi.fn 推断为零元函数，mock.calls 索引会报错。 */
+function solveAiMock(impl: SolveAi) {
+  return vi.fn(impl);
+}
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const { submissionHandlers } = vi.hoisted(() => ({
   submissionHandlers: [] as Array<(event: { payload: { cid: string; taskId: string } }) => void>,
@@ -929,7 +935,7 @@ it("prepares local bank before AI and only sends unconfirmed questions", async (
       };
     },
   );
-  const solveAi = vi.fn(async () => ({ answers: { q2: ["b"] }, reviews: [] }));
+  const solveAi = solveAiMock(async () => ({ answers: { q2: ["b"] }, reviews: [] }));
   render(
     <QuizPanel
       quiz={twoQuestionQuiz()}
@@ -991,7 +997,7 @@ it("passes fuzzy QA match evidence to AI but skips locked matches", async () => 
       },
     }),
   );
-  const solveAi = vi.fn(async () => ({ answers: { q2: ["a"] }, reviews: [] }));
+  const solveAi = solveAiMock(async () => ({ answers: { q2: ["a"] }, reviews: [] }));
   render(
     <QuizPanel
       quiz={twoQuestionQuiz()}
@@ -1081,7 +1087,7 @@ it("still invokes control actions for course quizzes whose prepare returns void"
 it("still calls control generate for course quizzes whose prepare returns void", async () => {
   vi.mocked(invoke).mockResolvedValue(response(quiz()));
   const prepare = vi.fn(async () => undefined);
-  const solveAi = vi.fn(async () => ({ answers: {}, reviews: [] }));
+  const solveAi = solveAiMock(async () => ({ answers: {}, reviews: [] }));
   render(
     <QuizPanel
       quiz={quiz()}
@@ -1163,7 +1169,7 @@ it("shows an indeterminate AI progress stage after local bank prepare", async ()
       };
     },
   );
-  const solveAi = vi.fn(async () => {
+  const solveAi = solveAiMock(async () => {
     aiStarted();
     return new Promise<{ answers: Record<string, string[]>; reviews: never[] }>((resolve) => {
       resolveAi = resolve;
@@ -1256,7 +1262,7 @@ it("shows AI answer chip and per-question reason when AI reviews provide 理由/
     wrongOptions: {},
     stats: { taskGroups: 1, questionsLoaded: 2, matched: 0 },
   }));
-  const solveAi = vi.fn(async () => ({
+  const solveAi = solveAiMock(async () => ({
     answers: { q1: ["a"] },
     reviews: [
       {
@@ -1557,7 +1563,7 @@ it("does not re-lock a user-unlocked question without an answer during AI matchi
     getQuizSourcesKey(cacheKey),
     JSON.stringify({ q1: { source: "user-unlocked", locked: false } }),
   );
-  const solveAi = vi.fn(async () => ({ answers: {}, reviews: [] }));
+  const solveAi = solveAiMock(async () => ({ answers: {}, reviews: [] }));
   render(
     <QuizPanel
       quiz={two}
@@ -1588,7 +1594,7 @@ it("skips user-unlocked questions that already have an answer", async () => {
   );
   // q1 has an answer in the cached quiz answers; the user made it before unlocking.
   const q = { ...two, answers: { q1: ["b"] } };
-  const solveAi = vi.fn(async () => ({ answers: {}, reviews: [] }));
+  const solveAi = solveAiMock(async () => ({ answers: {}, reviews: [] }));
   render(
     <QuizPanel
       quiz={q}
@@ -1627,7 +1633,7 @@ it("does not claim QA confirmation when all questions were already answered by A
   vi.mocked(invoke).mockImplementation(async (name) =>
     name === "save_uooc_quiz_answers" ? undefined : undefined,
   );
-  const solveAi = vi.fn(async () => ({ answers: {}, reviews: [] }));
+  const solveAi = solveAiMock(async () => ({ answers: {}, reviews: [] }));
   render(
     <QuizPanel
       quiz={two}
@@ -1656,7 +1662,7 @@ it("skips user-answered questions when selecting AI questions", async () => {
   const two = twoQuestionQuiz();
   const cacheKey = getQuizCacheKey(two.accountId, two.cid, two.taskId, two.resourceId);
   localStorage.setItem(getQuizSourcesKey(cacheKey), JSON.stringify({ q2: { source: "user" } }));
-  const solveAi = vi.fn(async () => ({ answers: {}, reviews: [] }));
+  const solveAi = solveAiMock(async () => ({ answers: {}, reviews: [] }));
   render(
     <QuizPanel
       quiz={two}
@@ -1703,7 +1709,7 @@ it("sends fuzzy QA matched questions to AI with supporting evidence retained", a
       },
     },
   }));
-  const solveAi = vi.fn(async () => ({ answers: {}, reviews: [] }));
+  const solveAi = solveAiMock(async () => ({ answers: {}, reviews: [] }));
   render(
     <QuizPanel
       quiz={two}

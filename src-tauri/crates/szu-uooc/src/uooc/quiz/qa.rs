@@ -2256,7 +2256,7 @@ pub async fn sync_missing_to_server(
     force_upload: bool,
     service: Option<&crate::uooc::Service>,
 ) -> Result<usize, String> {
-    let bank = qa_db.load_all_bank_questions().await.unwrap_or_default();
+    let bank = qa_db.load_all_bank_questions().await?;
     if bank.is_empty() {
         return Ok(0);
     }
@@ -2423,34 +2423,169 @@ pub async fn sync_missing_to_server(
     }
 
     let mut uploaded_count = 0;
+    let mut failures: Vec<String> = Vec::new();
     for (t, qs) in by_tid {
-        let first_cid = qs.first().map(|q| q.cid.clone());
-        let first_course_name = qs.first().and_then(|q| q.course_name.clone());
-        let mut ctx = UploadContext::new();
-        let upload_questions: Vec<QaUploadQuestion> = qs
-            .iter()
-            .map(|q| build_upload_question_from_local_bank(q, &mut ctx))
-            .collect();
-        let upload_payload = QaBatchUploadPayload {
-            tid: t.clone(),
-            cid: first_cid,
-            task_name: None,
-            course_name: first_course_name,
-            questions: upload_questions,
-            images: ctx.into_images(),
-        };
-
-        if let Ok(res) = upload_batch(server_url, api_key, &upload_payload, service).await {
-            if res.ok {
-                // 优先用响应里的正式 pic_id 回写题目文本与图片缓存；
-                // 响应缺少某些题目时仍标记上传成功，保留本地 temp 引用。
-                let qids: Vec<String> = qs.iter().map(|q| q.question_id.clone()).collect();
-                uploaded_count +=
-                    apply_upload_response_to_bank(qa_db, &t, &res, &qids).await;
+        match upload_question_group(qa_db, server_url, api_key, &t, &qs, service).await {
+            Ok(count) => uploaded_count += count,
+            Err(error) => {
+                let error = error.into_message();
+                log::warn!("{error}");
+                if let Some(svc) = service {
+                    svc.log_debug("bank", format!("{error}"));
+                }
+                failures.push(error);
             }
         }
     }
 
+    // 全部题组都失败时把错误抛给调用方，避免同步按钮继续提示「已保持最新」。
+    if uploaded_count == 0 && !failures.is_empty() {
+        return Err(failures.join("; "));
+    }
+    Ok(uploaded_count)
+}
+
+/// 一组题目的上传失败原因。服务端明确拒绝时可以逐题重试，网络失败则整组重试没有意义。
+enum GroupUploadError {
+    Rejected(String),
+    Transport(String),
+}
+
+impl GroupUploadError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Rejected(message) | Self::Transport(message) => message,
+        }
+    }
+}
+
+/// 上传单个题组；成功时把响应回写本地并返回标记为已上传的题目数。
+async fn upload_local_question_group(
+    qa_db: &super::db::QaDatabase,
+    server_url: &str,
+    api_key: Option<&str>,
+    tid: &str,
+    qs: &[LocalBankQuestion],
+    service: Option<&crate::uooc::Service>,
+) -> Result<usize, GroupUploadError> {
+    let first_cid = qs
+        .first()
+        .and_then(|q| (!q.cid.trim().is_empty()).then(|| q.cid.clone()));
+    let first_course_name = qs.first().and_then(|q| q.course_name.clone());
+    let mut ctx = UploadContext::new();
+    let upload_questions: Vec<QaUploadQuestion> = qs
+        .iter()
+        .map(|q| build_upload_question_from_local_bank(q, &mut ctx))
+        .collect();
+    let upload_payload = QaBatchUploadPayload {
+        tid: tid.to_string(),
+        cid: first_cid,
+        task_name: None,
+        course_name: first_course_name,
+        questions: upload_questions,
+        images: ctx.into_images(),
+    };
+
+    let res = upload_batch(server_url, api_key, &upload_payload, service)
+        .await
+        .map_err(|error| GroupUploadError::Transport(format!("上传题组 {tid} 失败: {error}")))?;
+    if !res.ok {
+        return Err(GroupUploadError::Rejected(format!(
+            "上传题组 {tid} 被服务端拒绝: {}",
+            res.error.as_deref().unwrap_or("未知错误")
+        )));
+    }
+    // 优先用响应里的正式 pic_id 回写题目文本与图片缓存；
+    // 响应缺少某些题目时仍标记上传成功，保留本地 temp 引用。
+    let qids: Vec<String> = qs.iter().map(|q| q.question_id.clone()).collect();
+    Ok(apply_upload_response_to_bank(qa_db, tid, &res, &qids).await)
+}
+
+/// 上传一个题组；整组被服务端拒绝（通常是个别题目不合法）时逐题重试，
+/// 让坏记录只影响它自己，不会把整组永远卡在待上传。
+async fn upload_question_group(
+    qa_db: &super::db::QaDatabase,
+    server_url: &str,
+    api_key: Option<&str>,
+    tid: &str,
+    qs: &[LocalBankQuestion],
+    service: Option<&crate::uooc::Service>,
+) -> Result<usize, GroupUploadError> {
+    match upload_local_question_group(qa_db, server_url, api_key, tid, qs, service).await {
+        Err(GroupUploadError::Rejected(group_error)) if qs.len() > 1 => {
+            log::warn!("{group_error}，改为逐题重试");
+            let mut uploaded = 0;
+            let mut failed = 0;
+            let mut first_error = None;
+            for question in qs {
+                let single = std::slice::from_ref(question);
+                match upload_local_question_group(qa_db, server_url, api_key, tid, single, service)
+                    .await
+                {
+                    Ok(count) => uploaded += count,
+                    Err(error) => {
+                        failed += 1;
+                        let message = error.into_message();
+                        log::warn!("{message}");
+                        first_error.get_or_insert(message);
+                    }
+                }
+            }
+            if failed == qs.len() {
+                Err(GroupUploadError::Rejected(
+                    first_error.unwrap_or(group_error),
+                ))
+            } else {
+                Ok(uploaded)
+            }
+        }
+        other => other,
+    }
+}
+
+/// 补传本地题库中尚未确认上传（`uploaded == false`）的题目。
+///
+/// 与 `sync_missing_to_server` 不同，这里不调用 `/automation/match`：本地标记本身
+/// 就是「需要重传」的依据。用于定时任务清理历史遗留的未上传记录——例如某次上传
+/// 失败后一直停在 `uploaded = false`、又因为题组已有答案而永远不再被重建的题目。
+/// 没有题干的坏记录直接跳过，避免整批被服务端拒绝。
+pub async fn upload_pending_questions(
+    qa_db: &super::db::QaDatabase,
+    server_url: &str,
+    api_key: Option<&str>,
+    service: Option<&crate::uooc::Service>,
+) -> Result<usize, String> {
+    let bank = qa_db.load_all_bank_questions().await?;
+    let mut by_tid: BTreeMap<String, Vec<LocalBankQuestion>> = BTreeMap::new();
+    for (_, q) in bank {
+        if q.uploaded || q.tid.trim().is_empty() {
+            continue;
+        }
+        if q.stem.as_deref().is_none_or(|stem| stem.trim().is_empty()) {
+            continue;
+        }
+        by_tid.entry(q.tid.clone()).or_default().push(q);
+    }
+
+    let mut uploaded_count = 0;
+    let mut failures: Vec<String> = Vec::new();
+    for (tid, qs) in by_tid {
+        match upload_question_group(qa_db, server_url, api_key, &tid, &qs, service).await {
+            Ok(count) => uploaded_count += count,
+            Err(error) => {
+                let error = error.into_message();
+                log::warn!("{error}");
+                if let Some(svc) = service {
+                    svc.log_debug("bank", format!("{error}"));
+                }
+                failures.push(error);
+            }
+        }
+    }
+
+    if uploaded_count == 0 && !failures.is_empty() {
+        return Err(failures.join("; "));
+    }
     Ok(uploaded_count)
 }
 
@@ -2503,7 +2638,7 @@ pub async fn upload_all_local_bank(
     api_key: Option<&str>,
     service: Option<&crate::uooc::Service>,
 ) -> Result<usize, String> {
-    let bank = qa_db.load_all_bank_questions().await.unwrap_or_default();
+    let bank = qa_db.load_all_bank_questions().await?;
     if bank.is_empty() {
         return Ok(0);
     }

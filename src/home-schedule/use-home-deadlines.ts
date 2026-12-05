@@ -6,7 +6,15 @@ import { formatDateKey } from "./calendar-math";
 import type { ScheduleCategory, ScheduleItem } from "./types";
 
 /** 后端 `todos::model::TodoItem` 的 `kind` 字面量（与 `TodoKind::key()` 对应）。 */
-type TodoKind = ScheduleCategory | "uooc-captcha-required";
+type TodoKind =
+  | "oj-quiz"
+  | "electricity-outage"
+  | "uooc-exam"
+  | "uooc-homework"
+  | "uooc-course-end"
+  | "uooc-captcha-required"
+  | "lms-homework"
+  | "evaluation-pending";
 
 /** 后端 `TodoKind::key()` → 首页日历分类；穷尽映射，新增 kind 会被类型检查拦下。 */
 const CATEGORY_BY_KIND: Record<TodoKind, ScheduleCategory> = {

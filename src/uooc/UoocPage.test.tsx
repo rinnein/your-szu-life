@@ -1158,7 +1158,7 @@ it("shows a warning banner with per-course portal buttons for captcha-required q
   };
   mount("/study/uooc");
   const title = await screen.findByText("需要手动完成验证码");
-  const banner = title.closest('[role="status"]')!;
+  const banner = title.closest('[role="status"]') as HTMLElement;
   // Banner 不能无条件声称答案已暂存（缺少提交协议/暂存失败时并不成立）；
   // 精确暂存状态由 QuizPanel 里的 per-quiz message 呈现。
   expect(banner).toHaveTextContent(
@@ -1178,7 +1178,7 @@ it("shows a warning banner with per-course portal buttons for captcha-required q
 });
 
 it("shows a danger toast when opening the captcha quiz portal fails", async () => {
-  const danger = vi.spyOn(toast, "danger").mockImplementation(() => {});
+  const danger = vi.spyOn(toast, "danger").mockImplementation(() => "toast-id");
   snapshot.quizzes = {
     "7:1588976494": {
       accountId: "7",

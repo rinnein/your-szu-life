@@ -537,7 +537,8 @@ pub fn start_updates(service: &Arc<Service>) {
                 last_progress = Instant::now();
             }
 
-            // 定时刷新考试/作业并补齐本地题库缺失的已批改题组（即使无人查看也保持题库更新）。
+            // 定时刷新考试/作业、补齐缺失的已批改题组，并补传 uploaded=false 的题目
+            // （即使无人查看也保持题库更新）。
             // 未登录时 refresh_assessments / ensure_missing_graded_banks 都会直接返回，不产生请求。
             if last_assessments_refresh.elapsed() >= assessment_interval {
                 last_assessments_refresh = Instant::now();

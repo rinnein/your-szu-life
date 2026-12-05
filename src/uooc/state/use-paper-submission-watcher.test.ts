@@ -10,15 +10,15 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 type Payload = { cid: string; taskId: string };
 let handlers: Array<(event: { payload: Payload }) => void>;
-let unlisten: ReturnType<typeof vi.fn>;
+let unlisten: ReturnType<typeof vi.fn<() => void>>;
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   handlers = [];
-  unlisten = vi.fn();
-  vi.mocked(listen).mockImplementation((_event, handler: (e: { payload: Payload }) => void) => {
-    handlers.push(handler);
+  unlisten = vi.fn<() => void>();
+  vi.mocked(listen).mockImplementation((...args: Parameters<typeof listen>) => {
+    handlers.push(args[1] as (event: { payload: Payload }) => void);
     return Promise.resolve(unlisten);
   });
   vi.mocked(invoke).mockResolvedValue(false);

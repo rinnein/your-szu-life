@@ -1934,7 +1934,7 @@ pub async fn build_single_task_group(
             .any(|q| details.answers.get(&q.id).is_some_and(|v| !v.is_empty()));
         if has_answer {
             if let Ok(qa_db) = service.get_qa_db().await {
-                let _ = qa::upload_answered_questions_for_tid(
+                if let Err(error) = qa::upload_answered_questions_for_tid(
                     qa_db,
                     &qa_url,
                     qa_key.as_deref(),
@@ -1942,7 +1942,11 @@ pub async fn build_single_task_group(
                     clean_tid,
                     Some(service),
                 )
-                .await;
+                .await
+                {
+                    log::warn!("UOOC 增量上传题组 {clean_tid} 失败: {error}");
+                    service.log_debug("bank", format!("增量上传题组 {clean_tid} 失败: {error}"));
+                }
             }
         }
     } else if mode == BankSyncMode::HistoryMissingCourse {
@@ -1993,18 +1997,32 @@ pub async fn build_single_task_group(
             &details.answers,
             &details.wrong_answers,
         );
-        if let Ok(res) = qa::upload_batch(&qa_url, qa_key.as_deref(), &upload_payload, Some(service)).await {
-            if res.ok && !details.questions.is_empty() {
-                if let Ok(qa_db) = service.get_qa_db().await {
-                    let qids: Vec<String> = details.questions.iter().map(|q| q.id.clone()).collect();
-                    let _ = qa::apply_upload_response_to_bank(qa_db, clean_tid, &res, &qids).await;
+        match qa::upload_batch(&qa_url, qa_key.as_deref(), &upload_payload, Some(service)).await {
+            Ok(res) if res.ok => {
+                if !details.questions.is_empty() {
+                    if let Ok(qa_db) = service.get_qa_db().await {
+                        let qids: Vec<String> = details.questions.iter().map(|q| q.id.clone()).collect();
+                        let _ = qa::apply_upload_response_to_bank(qa_db, clean_tid, &res, &qids).await;
+                    }
                 }
+            }
+            Ok(res) => {
+                let error = format!(
+                    "创建题组 {clean_tid} 被服务端拒绝: {}",
+                    res.error.as_deref().unwrap_or("未知错误")
+                );
+                log::warn!("{error}");
+                service.log_debug("bank", error);
+            }
+            Err(error) => {
+                log::warn!("创建题组 {clean_tid} 上传失败: {error}");
+                service.log_debug("bank", format!("创建题组 {clean_tid} 上传失败: {error}"));
             }
         }
     } else {
         // 服务端已有该题单，同步缺失的题目
         if let Ok(qa_db) = service.get_qa_db().await {
-            let _ = qa::sync_missing_to_server(
+            if let Err(error) = qa::sync_missing_to_server(
                 qa_db,
                 &qa_url,
                 qa_key.as_deref(),
@@ -2013,7 +2031,11 @@ pub async fn build_single_task_group(
                 mode.forces_upload(),
                 Some(service),
             )
-            .await;
+            .await
+            {
+                log::warn!("UOOC 题组 {clean_tid} 同步缺失题目失败: {error}");
+                service.log_debug("bank", format!("题组 {clean_tid} 同步缺失题目失败: {error}"));
+            }
         }
     }
 
@@ -2393,7 +2415,7 @@ pub async fn build_local_bank(service: &Arc<Service>) -> Result<usize, String> {
         //    这里只处理“服务端缺少整门课程/缺失题目”的情况。
         if only_tids.is_none() {
             if let Ok(qa_db) = service.get_qa_db().await {
-                let _ = qa::sync_missing_to_server(
+                if let Err(error) = qa::sync_missing_to_server(
                     qa_db,
                     &qa_url,
                     qa_key.as_deref(),
@@ -2402,7 +2424,14 @@ pub async fn build_local_bank(service: &Arc<Service>) -> Result<usize, String> {
                     false,
                     Some(service),
                 )
-                .await;
+                .await
+                {
+                    log::warn!("UOOC 课程 {} 题目同步失败: {error}", course.id);
+                    service.log_debug(
+                        "bank",
+                        format!("课程 {} 题目同步失败: {error}", course.id),
+                    );
+                }
             }
         }
 

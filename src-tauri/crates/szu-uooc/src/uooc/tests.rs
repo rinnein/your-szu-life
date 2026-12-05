@@ -3122,6 +3122,188 @@ async fn incremental_upload_only_sends_answered_questions_for_the_tid() {
 }
 
 #[tokio::test]
+async fn pending_uploads_are_retried_and_cleared() {
+    // 历史遗留：题目本地已有答案，但 uploaded 一直是 false（某次上传失败后再也没人补传）。
+    // 定时补传必须能把它们重新上传并回写 uploaded。
+    let root = root();
+    let service = service_test(root.clone());
+    let db = service.get_qa_db().await.unwrap();
+    let mut question = super::quiz::qa::LocalBankQuestion {
+        cid: "42".into(),
+        course_name: None,
+        tid: "t1".into(),
+        task_name: None,
+        question_id: "q1".into(),
+        question_type: "single".into(),
+        stem: Some("题一".into()),
+        options: None,
+        blanks: 0,
+        answers: vec![],
+        correct_answers: vec!["A".into()],
+        images: vec![],
+        uploaded: false,
+        updated_at_ms: 1,
+    };
+    db.upsert_bank_question(&question, Some("42"), Some("t1"))
+        .await
+        .unwrap();
+    question.question_id = "q2".into();
+    question.tid = "t2".into();
+    db.upsert_bank_question(&question, Some("42"), Some("t2"))
+        .await
+        .unwrap();
+    // 已上传题目与无题干记录都不该被补传。
+    question.question_id = "q3".into();
+    question.uploaded = true;
+    db.upsert_bank_question(&question, Some("42"), Some("t2"))
+        .await
+        .unwrap();
+    question.question_id = "q4".into();
+    question.uploaded = false;
+    question.stem = None;
+    db.upsert_bank_question(&question, Some("42"), Some("t2"))
+        .await
+        .unwrap();
+
+    assert_eq!(db.count_pending_uploads().await.unwrap(), 2);
+
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorded = bodies.clone();
+    let server = Server::new(move |request| {
+        if request.path.contains("/upload/batch") {
+            recorded.lock().unwrap().push(request.body.clone());
+            return json!({"ok": true});
+        }
+        json!({})
+    });
+
+    let uploaded =
+        super::quiz::qa::upload_pending_questions(&db, &server.base, None, None)
+            .await
+            .unwrap();
+    assert_eq!(uploaded, 2);
+    assert_eq!(db.count_pending_uploads().await.unwrap(), 0);
+
+    let bodies = bodies.lock().unwrap();
+    let mut sent: Vec<String> = bodies
+        .iter()
+        .flat_map(|body| {
+            let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+            payload["questions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|q| q["question_id"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    sent.sort();
+    assert_eq!(sent, vec!["q1".to_string(), "q2".to_string()]);
+    drop(bodies);
+
+    // 全部上传成功后再次补传不应发请求。
+    let again = super::quiz::qa::upload_pending_questions(&db, &server.base, None, None)
+        .await
+        .unwrap();
+    assert_eq!(again, 0);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn pending_upload_failure_keeps_flag_and_reports_error() {
+    // 上传失败不能被吞掉：标记保持 false，调用方要拿到错误。
+    let root = root();
+    let service = service_test(root.clone());
+    let db = service.get_qa_db().await.unwrap();
+    let question = super::quiz::qa::LocalBankQuestion {
+        cid: "42".into(),
+        course_name: None,
+        tid: "t1".into(),
+        task_name: None,
+        question_id: "q1".into(),
+        question_type: "single".into(),
+        stem: Some("题一".into()),
+        options: None,
+        blanks: 0,
+        answers: vec![],
+        correct_answers: vec!["A".into()],
+        images: vec![],
+        uploaded: false,
+        updated_at_ms: 1,
+    };
+    db.upsert_bank_question(&question, Some("42"), Some("t1"))
+        .await
+        .unwrap();
+
+    let server = Server::bytes(|_| {
+        (
+            503,
+            b"{\"ok\":false}".to_vec(),
+            "Content-Type: application/json\r\n".into(),
+        )
+    });
+    let error = super::quiz::qa::upload_pending_questions(&db, &server.base, None, None)
+        .await
+        .unwrap_err();
+    assert!(error.contains("上传题组 t1"), "错误应点名题组: {error}");
+    assert_eq!(db.count_pending_uploads().await.unwrap(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn sync_missing_reports_rejected_upload() {
+    // /automation/match 认为题目已存在、本地标记为待上传时，服务端拒绝整批必须报错，
+    // 不能再让同步按钮提示「已保持最新」。
+    let root = root();
+    let service = service_test(root.clone());
+    let db = service.get_qa_db().await.unwrap();
+    let question = super::quiz::qa::LocalBankQuestion {
+        cid: "42".into(),
+        course_name: None,
+        tid: "t1".into(),
+        task_name: None,
+        question_id: "q1".into(),
+        question_type: "single".into(),
+        stem: Some("题一".into()),
+        options: None,
+        blanks: 0,
+        answers: vec![],
+        correct_answers: vec!["A".into()],
+        images: vec![],
+        uploaded: false,
+        updated_at_ms: 1,
+    };
+    db.upsert_bank_question(&question, Some("42"), Some("t1"))
+        .await
+        .unwrap();
+
+    let server = Server::new(|request| {
+        if request.path.contains("/automation/match") {
+            return json!({"missingOnServer": []});
+        }
+        if request.path.contains("/upload/batch") {
+            return json!({"ok": false, "error": "题目 #q1 的题干包含 HTML 标签"});
+        }
+        json!({})
+    });
+    let error = super::quiz::qa::sync_missing_to_server(
+        &db,
+        &server.base,
+        None,
+        None,
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("被服务端拒绝"), "错误应保留服务端原因: {error}");
+    assert!(error.contains("HTML"), "错误应保留服务端原因: {error}");
+    assert_eq!(db.count_pending_uploads().await.unwrap(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn bank_tids_counts_only_groups_with_answers() {
     // 未批改时先写入的空题组不能算作「已入库」，否则批改后不会再补答案。
     let root = root();

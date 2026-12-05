@@ -548,6 +548,18 @@ impl QaDatabase {
             .collect())
     }
 
+    /// 统计本地尚未确认上传（`uploaded == false`）且可上传的题目数量。
+    ///
+    /// 没有题干、没有 tid 的坏记录不计入：它们既不会被上传，也会让定时任务每轮空转。
+    pub async fn count_pending_uploads(&self) -> Result<usize, String> {
+        let bank = self.load_all_bank_questions().await?;
+        Ok(bank
+            .values()
+            .filter(|q| !q.uploaded && !q.tid.trim().is_empty())
+            .filter(|q| q.stem.as_deref().is_some_and(|stem| !stem.trim().is_empty()))
+            .count())
+    }
+
     /// 该题组是否已在本地题库中带有答案（正确/排除项任一），只查单个 tid。
     pub async fn bank_tid_has_answers(&self, cid: &str, tid: &str) -> Result<bool, String> {
         let questions = self.load_bank_questions_for_tid(tid).await?;

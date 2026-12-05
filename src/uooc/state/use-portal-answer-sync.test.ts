@@ -9,14 +9,14 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 type Payload = { cid: string; taskId: string; answers: Record<string, string[]> };
 let handlers: Array<(event: { payload: Payload }) => void>;
-let unlisten: ReturnType<typeof vi.fn>;
+let unlisten: ReturnType<typeof vi.fn<() => void>>;
 
 beforeEach(() => {
   vi.clearAllMocks();
   handlers = [];
-  unlisten = vi.fn();
-  vi.mocked(listen).mockImplementation((_event, handler: (e: { payload: Payload }) => void) => {
-    handlers.push(handler);
+  unlisten = vi.fn<() => void>();
+  vi.mocked(listen).mockImplementation((...args: Parameters<typeof listen>) => {
+    handlers.push(args[1] as (event: { payload: Payload }) => void);
     return Promise.resolve(unlisten);
   });
 });
