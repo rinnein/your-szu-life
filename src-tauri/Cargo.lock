@@ -8362,6 +8362,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust_xlsxwriter"
+version = "0.105.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2eedbb371a442ed16337a70bcbe143a1a4a2ecea6b0339dd0a62aa763a10604a"
+dependencies = [
+ "zip 9.8.1",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9892,12 +9901,14 @@ name = "szu-oj"
 version = "0.18.5"
 dependencies = [
  "base64 0.23.1",
+ "calamine",
  "chrono",
  "cookie_store",
  "image",
  "log",
  "reqwest",
  "reqwest_cookie_store",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
  "sha2 0.11.1",

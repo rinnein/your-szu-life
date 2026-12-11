@@ -432,6 +432,14 @@ impl ReviewScores {
     }
 }
 
+/// 本机生成的测验成绩工作簿。
+#[derive(Clone, Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct GradeExport {
+    pub path: std::path::PathBuf,
+    pub count: usize,
+}
+
 #[derive(Clone, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveReviewInput {

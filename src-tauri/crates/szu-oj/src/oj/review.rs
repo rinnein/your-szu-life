@@ -78,7 +78,6 @@ impl Service {
         self.review_permission(id)?;
         let mut query = vec![
             ("contest", cid.to_string()),
-            ("detail", "true".to_string()),
             ("ordering", "user__username".to_string()),
             ("offset", offset.to_string()),
             ("limit", limit.to_string()),
@@ -101,6 +100,40 @@ impl Service {
             });
         }
         Ok(ReviewList { count, rows: list })
+    }
+
+    pub async fn export_contest_grades(
+        &self,
+        id: &str,
+        cid: &str,
+        directory: PathBuf,
+    ) -> Result<GradeExport, String> {
+        self.review_permission(id)?;
+        protocol::id(&json!(cid)).map_err(|_| "测验编号无效")?;
+        let e = self.entry(id)?;
+        let rows = {
+            let _guard = e.gate.lock().await;
+            self.ensure(id, &e).await?;
+            self.review_permission(id)?;
+            self.list(
+                id,
+                &e,
+                "manage/contest-submission/",
+                &[
+                    ("contest", cid.to_string()),
+                    ("detail", "true".to_string()),
+                    ("ordering", "user__username".to_string()),
+                ],
+            )
+            .await?
+        };
+        let count = rows.len();
+        let cid = cid.to_string();
+        let path =
+            tokio::task::spawn_blocking(move || grade_export::write(&directory, &cid, &rows))
+                .await
+                .map_err(|error| format!("成绩导出任务失败：{error}"))??;
+        Ok(GradeExport { path, count })
     }
 
     pub async fn review_detail(
@@ -257,7 +290,6 @@ impl Service {
         problem: &Problem,
     ) -> Result<Option<Value>, String> {
         let (path, field) = match problem.kind {
-            0 => (format!("coding_problem/{}/", problem.id), "answer"),
             1 => (format!("manage/choices/{}/", problem.id), "solution"),
             2 => (
                 format!("manage/fill-in-problems/{}/", problem.id),
@@ -288,14 +320,11 @@ impl Service {
                 .await?;
             let problems = protocol::problems(&contest_raw).map_err(|error| error.message)?;
             validate_scores(&input.scores, &problems)?;
-            let body = input.scores.wire();
+            let path = format!("manage/contest-submission/{}/", input.submission_id);
+            let current = self.read(id, &e, &path, &[]).await?;
+            let body = review_score_patch(&current, &input.scores)?;
             e.client
-                .request(
-                    reqwest::Method::PATCH,
-                    &format!("manage/contest-submission/{}/", input.submission_id),
-                    &[],
-                    Some(&body),
-                )
+                .request(reqwest::Method::PATCH, &path, &[], Some(&body))
                 .await
         };
         match result {
@@ -306,7 +335,11 @@ impl Service {
                 Ok(detail) => Ok(SaveReviewResult {
                     saved: true,
                     uncertain: false,
-                    message: String::new(),
+                    message: if detail.checked {
+                        String::new()
+                    } else {
+                        "保存已提交，但 OJ 未将答卷标记为已阅".into()
+                    },
                     detail: Some(detail),
                 }),
                 Err(error) => Ok(SaveReviewResult {
@@ -548,22 +581,24 @@ fn max_score(problem: &Problem) -> f64 {
     })
 }
 
-/// 分数表形如 `{problemId: {submissionId: score}}`；平台只取一个提交，
-/// 这里优先选择编号最大的提交，避免 JSON 键顺序变化导致拿错历史提交。
+/// 分数表形如 `{problemId: {submissionId: score}}`，其中 `-1` 表示未提交。
+/// 从真实提交中取最大编号，避免 JSON 键顺序变化导致拿错历史提交。
 fn first_score(value: &Value) -> Option<(String, f64)> {
     let rows = value.as_object()?;
-    let mut best: Option<(String, f64)> = None;
+    let mut best = None;
+    let mut best_rank = 0;
     for (submission_id, raw) in rows {
+        let Ok(rank) = submission_id.parse::<u64>() else {
+            continue;
+        };
+        if rank <= best_rank {
+            continue;
+        }
         let Some(score) = protocol::number_opt(raw) else {
             continue;
         };
-        let rank = submission_id.parse::<i64>().unwrap_or(-1);
-        let better = best
-            .as_ref()
-            .is_none_or(|(current, _)| rank > current.parse::<i64>().unwrap_or(-1));
-        if better {
-            best = Some((submission_id.clone(), score));
-        }
+        best_rank = rank;
+        best = Some((submission_id.clone(), score));
     }
     best
 }
@@ -576,6 +611,40 @@ fn fill_code_submission(row: &mut ReviewProblem, detail: &Value) {
         .and_then(|value| i32::try_from(value).ok());
     row.comment = protocol::text(&detail["comment"]);
     row.judge = Some(detail.clone());
+}
+
+/// OJ 的 PATCH 按字段接收整个题型分数表。合并指定项，避免清空同题型的其它成绩。
+fn review_score_patch(current: &Value, updates: &ReviewScores) -> Result<Value, String> {
+    let updates = updates.wire();
+    let mut body = serde_json::Map::new();
+    for (field, changes) in updates
+        .as_object()
+        .expect("ReviewScores::wire returns an object")
+    {
+        let changes = changes
+            .as_object()
+            .expect("score maps serialize as objects");
+        let mut scores = match current.get(field) {
+            Some(Value::Object(scores)) => scores.clone(),
+            None | Some(Value::Null) if changes.is_empty() => continue,
+            None | Some(Value::Null) => serde_json::Map::new(),
+            _ => return Err(format!("OJ 分数表格式不兼容：{field}")),
+        };
+        for (problem_id, score) in changes {
+            if let (Some(Value::Object(existing)), Value::Object(changes)) =
+                (scores.get_mut(problem_id), score)
+            {
+                existing.extend(changes.clone());
+            } else {
+                scores.insert(problem_id.clone(), score.clone());
+            }
+        }
+        body.insert(field.clone(), Value::Object(scores));
+    }
+    if body.is_empty() {
+        return Err("OJ 未返回可保存的分数表".into());
+    }
+    Ok(Value::Object(body))
 }
 
 fn validate_scores(scores: &ReviewScores, problems: &[Problem]) -> Result<(), String> {
