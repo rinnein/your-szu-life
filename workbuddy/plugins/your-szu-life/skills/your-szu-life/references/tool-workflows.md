@@ -60,6 +60,9 @@ UOOC 未登录时，`ensure --need uooc` 会打开 `/study/uooc`，让用户点�
 - 助教工作台：`oj_get_managed_contests`、`oj_get_manage_contest`、`oj_get_review_list`、`oj_get_review_detail`、`oj_save_review`、`oj_save_review_comment`、`oj_get_problem_submissions`、`oj_get_ta_submission`
 - 批阅详情中，`submissionId` 为 `"-1"` 表示该题未提交。非编程题的参考答案由 `oj_get_review_detail` 返回。编程题可通过 `oj_get_ta_submission` 查看已有提交的判题详情和期望输出。
 
+- `oj_save_review` 省略 `scores` 时只标记已阅。修改单题时只传对应题型和题目的分数。编程、补全和问答题还需填写单题提交 ID。
+- `oj_export_contest_grades` 将测验中已有答卷的 OJ 原始分导出至本机应用数据目录，返回 `.xlsx` 路径及答卷数。
+
 ## 畅课 / 签到 / 巡课
 
 - 畅课待办/通知：`lms_get_todos`、`lms_get_notifications`

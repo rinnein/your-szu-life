@@ -1786,7 +1786,11 @@ async fn save_review_sends_platform_payload_and_never_retries_network_errors() {
         },
         "problem_score": {"0": {"1": 20}, "1": {"2": 5}}
     });
-    let (url, handle) = server(vec![(200, contest), (503, json!({}))]);
+    let current = json!({
+        "coding_score": {"1": {"88": 10, "80": 5}},
+        "choice_score": {"2": 3}
+    });
+    let (url, handle) = server(vec![(200, contest), (200, current), (503, json!({}))]);
     let (_dir, s) = setup();
     let id = s.save_site(input(&url)).unwrap();
     let e = s.entry(&id).unwrap();
@@ -1813,11 +1817,178 @@ async fn save_review_sends_platform_payload_and_never_retries_network_errors() {
     assert!(!result.saved);
     assert!(result.uncertain);
     let requests = handle.join().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert!(requests[1].starts_with("PATCH /api/manage/contest-submission/77/"));
-    let body: Value = serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[2].starts_with("PATCH /api/manage/contest-submission/77/"));
+    let body: Value = serde_json::from_str(requests[2].split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(body["coding_score"]["1"]["88"], 15.);
+    assert_eq!(body["coding_score"]["1"]["80"], 5.);
     assert_eq!(body["choice_score"]["2"], 5.);
+}
+
+#[tokio::test]
+async fn review_marks_checked_and_updates_one_score_without_changing_others() {
+    let mut contest = fixture();
+    contest["problem_json"] = json!({"0": [
+        {"id": 1, "title": "A", "languages": ["cpp"]},
+        {"id": 2, "title": "B", "languages": ["cpp"]}
+    ]});
+    contest["problem_score"] = json!({"0": {"1": 20, "2": 20}});
+    let mut checked = json!({
+        "id": 77,
+        "user": {"id": 9, "username": "s1", "name": "学生"},
+        "total_score": 10,
+        "judged": true,
+        "checked": true,
+        "coding_score": {"1": {"88": 10}, "2": {"89": 0}}
+    });
+    let mut unchecked = checked.clone();
+    unchecked["checked"] = json!(false);
+    let code = json!({"code": "return 0;", "language": "cpp", "status": 0});
+    let before = checked.clone();
+    checked["coding_score"]["1"]["88"] = json!(15);
+    checked["total_score"] = json!(15);
+    let (url, handle) = server(vec![
+        (200, contest.clone()),
+        (200, unchecked),
+        (200, json!({})),
+        (200, contest.clone()),
+        (200, before.clone()),
+        (200, code.clone()),
+        (200, code.clone()),
+        (200, contest.clone()),
+        (200, before.clone()),
+        (200, json!({})),
+        (200, contest),
+        (200, checked),
+        (200, code.clone()),
+        (200, code),
+    ]);
+    let (_dir, s) = setup();
+    let id = s.save_site(input(&url)).unwrap();
+    let e = s.entry(&id).unwrap();
+    {
+        let mut state = e.state.lock().unwrap();
+        state.session = Session::Ready;
+        state.permission = Some(2);
+    }
+    let input = SaveReviewInput {
+        site_id: id,
+        contest_id: "12".into(),
+        submission_id: "77".into(),
+        scores: ReviewScores::default(),
+    };
+    let marked = s.save_review(input.clone()).await.unwrap();
+    assert!(marked.saved);
+    let detail = marked.detail.unwrap();
+    assert!(detail.checked);
+    assert_eq!(detail.total_score, 10.);
+
+    let mut changed = input;
+    changed
+        .scores
+        .coding
+        .insert("1".into(), [("88".into(), 15.)].into_iter().collect());
+    let updated = s.save_review(changed).await.unwrap();
+    assert!(updated.saved);
+    let detail = updated.detail.unwrap();
+    assert!(detail.checked);
+    assert_eq!(detail.total_score, 15.);
+
+    let requests = handle.join().unwrap();
+    let patches = requests
+        .iter()
+        .filter(|request| request.starts_with("PATCH /api/manage/contest-submission/77/"))
+        .map(|request| {
+            serde_json::from_str::<Value>(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(patches.len(), 2);
+    assert_eq!(patches[0]["coding_score"], before["coding_score"]);
+    assert_eq!(patches[1]["coding_score"]["1"]["88"], 15.);
+    assert_eq!(patches[1]["coding_score"]["2"], before["coding_score"]["2"]);
+}
+
+#[tokio::test]
+async fn review_comment_sends_only_the_comment_to_the_platform() {
+    let (url, handle) = server(vec![(200, json!({})), (200, json!({}))]);
+    let (_dir, s) = setup();
+    let id = s.save_site(input(&url)).unwrap();
+    let e = s.entry(&id).unwrap();
+    {
+        let mut state = e.state.lock().unwrap();
+        state.session = Session::Ready;
+        state.permission = Some(2);
+    }
+    for kind in [0, 3] {
+        let result = s
+            .save_review_comment(ReviewCommentInput {
+                site_id: id.clone(),
+                submission_id: "88".into(),
+                kind,
+                comment: "请补充边界条件".into(),
+            })
+            .await
+            .unwrap();
+        assert!(result.saved);
+        assert!(!result.uncertain);
+    }
+    let requests = handle.join().unwrap();
+    for (request, expected) in requests.iter().zip(["code-submission", "qa-submission"]) {
+        assert!(request.starts_with(&format!("PATCH /api/manage/{expected}/88/")));
+        let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, json!({"comment": "请补充边界条件"}));
+    }
+}
+
+#[tokio::test]
+async fn grade_export_reads_all_pages_and_produces_a_readable_excel_workbook() {
+    use calamine::{open_workbook, Data, Reader, Xlsx};
+
+    let row = |id, username, total| {
+        json!({
+            "id": id,
+            "user": {"id": id, "username": username, "name": "测试学生"},
+            "total_score": total,
+            "score_per_type": {"coding_score": total}
+        })
+    };
+    let (url, handle) = server(vec![
+        (200, json!({"count": 2, "results": [row(7, "00123", 15.5)]})),
+        (200, json!({"count": 2, "results": [row(8, "00124", 0.0)]})),
+    ]);
+    let (dir, s) = setup();
+    let id = s.save_site(input(&url)).unwrap();
+    let e = s.entry(&id).unwrap();
+    {
+        let mut state = e.state.lock().unwrap();
+        state.session = Session::Ready;
+        state.permission = Some(2);
+    }
+
+    let exported = s
+        .export_contest_grades(&id, "12", dir.path().join("exports"))
+        .await
+        .unwrap();
+    assert_eq!(exported.count, 2);
+    assert_eq!(exported.path.extension().unwrap(), "xlsx");
+    let mut workbook: Xlsx<_> = open_workbook(&exported.path).unwrap();
+    let sheet = workbook.worksheet_range("测验成绩").unwrap();
+    assert_eq!(sheet.height(), 3);
+    assert_eq!(
+        sheet.get_value((0, 2)),
+        Some(&Data::String("OJ 总分".into()))
+    );
+    assert_eq!(sheet.get_value((1, 0)), Some(&Data::String("00123".into())));
+    assert_eq!(sheet.get_value((1, 2)), Some(&Data::Float(15.5)));
+    assert_eq!(sheet.get_value((1, 3)), Some(&Data::Float(15.5)));
+    assert_eq!(sheet.get_value((2, 0)), Some(&Data::String("00124".into())));
+    let requests = handle.join().unwrap();
+    assert!(
+        requests[0].contains("contest=12&detail=true&ordering=user__username&offset=0&limit=100")
+    );
+    assert!(
+        requests[1].contains("contest=12&detail=true&ordering=user__username&offset=1&limit=100")
+    );
 }
 
 #[tokio::test]

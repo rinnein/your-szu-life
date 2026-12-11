@@ -93,6 +93,14 @@ pub struct ReviewListParams {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ExportGradesParams {
+    /// 目标 OJ 站点 ID
+    pub site_id: String,
+    /// 可管理的测验 ID
+    pub contest_id: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ReviewDetailParams {
     /// 目标 OJ 站点 ID
     pub site_id: String,
@@ -129,7 +137,8 @@ pub struct SaveReviewParams {
     pub contest_id: String,
     /// 学生答卷记录 ID
     pub submission_id: String,
-    /// 各题型分数；保存成功后服务端会把该答卷标记为已阅
+    /// 要修改的分数。省略时保留原分数，只标记答卷为已阅
+    #[serde(default)]
     pub scores: ReviewScoresParam,
 }
 
@@ -351,6 +360,21 @@ impl UnifiedSzuMcpService {
     }
 
     #[tool(
+        name = "oj_export_contest_grades",
+        description = "将可管理测验中全部已有答卷的学号、姓名、OJ 总分和按题型分数导出为本机 .xlsx 文件，返回绝对路径和答卷数"
+    )]
+    pub async fn oj_export_contest_grades(
+        &self,
+        Parameters(params): Parameters<ExportGradesParams>,
+    ) -> Result<String, String> {
+        let directory = szu_core::app_paths::data_root(&self.app)?.join("oj/exports");
+        let result = service(&self.app)?
+            .export_contest_grades(&params.site_id, &params.contest_id, directory)
+            .await?;
+        serde_json::to_string_pretty(&result).map_err(|e| format!("序列化失败: {e}"))
+    }
+
+    #[tool(
         name = "oj_get_review_detail",
         description = "读取单个学生的完整答卷：各题答案/代码、非编程题参考答案、判题结果、现有分数与评语；submissionId 为 -1 表示该题未提交"
     )]
@@ -367,7 +391,7 @@ impl UnifiedSzuMcpService {
 
     #[tool(
         name = "oj_save_review",
-        description = "保存学生答卷分数并标记已阅。这是写操作，会修改真实成绩；uncertain=true 时必须刷新确认，不能重发"
+        description = "标记学生答卷为已阅。可同时修改指定单题的分数，其余分数保持不变；uncertain=true 时必须刷新确认，不能重发"
     )]
     pub async fn oj_save_review(
         &self,
