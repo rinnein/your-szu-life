@@ -78,7 +78,6 @@ impl Service {
         self.review_permission(id)?;
         let mut query = vec![
             ("contest", cid.to_string()),
-            ("detail", "true".to_string()),
             ("ordering", "user__username".to_string()),
             ("offset", offset.to_string()),
             ("limit", limit.to_string()),
@@ -257,7 +256,6 @@ impl Service {
         problem: &Problem,
     ) -> Result<Option<Value>, String> {
         let (path, field) = match problem.kind {
-            0 => (format!("coding_problem/{}/", problem.id), "answer"),
             1 => (format!("manage/choices/{}/", problem.id), "solution"),
             2 => (
                 format!("manage/fill-in-problems/{}/", problem.id),
@@ -548,22 +546,24 @@ fn max_score(problem: &Problem) -> f64 {
     })
 }
 
-/// 分数表形如 `{problemId: {submissionId: score}}`；平台只取一个提交，
-/// 这里优先选择编号最大的提交，避免 JSON 键顺序变化导致拿错历史提交。
+/// 分数表形如 `{problemId: {submissionId: score}}`，其中 `-1` 表示未提交。
+/// 从真实提交中取最大编号，避免 JSON 键顺序变化导致拿错历史提交。
 fn first_score(value: &Value) -> Option<(String, f64)> {
     let rows = value.as_object()?;
-    let mut best: Option<(String, f64)> = None;
+    let mut best = None;
+    let mut best_rank = 0;
     for (submission_id, raw) in rows {
+        let Ok(rank) = submission_id.parse::<u64>() else {
+            continue;
+        };
+        if rank <= best_rank {
+            continue;
+        }
         let Some(score) = protocol::number_opt(raw) else {
             continue;
         };
-        let rank = submission_id.parse::<i64>().unwrap_or(-1);
-        let better = best
-            .as_ref()
-            .is_none_or(|(current, _)| rank > current.parse::<i64>().unwrap_or(-1));
-        if better {
-            best = Some((submission_id.clone(), score));
-        }
+        best_rank = rank;
+        best = Some((submission_id.clone(), score));
     }
     best
 }

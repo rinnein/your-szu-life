@@ -1630,7 +1630,44 @@ async fn managed_contests_are_never_cached_or_added_to_deadlines() {
 }
 
 #[tokio::test]
-async fn review_detail_parses_code_score_and_reference() {
+async fn review_list_reads_grading_flags_from_the_standard_listing() {
+    let (url, handle) = server(vec![(
+        200,
+        json!({
+            "count": 11,
+            "results": [{
+                "id": 77,
+                "user": {"id": 9, "username": "s1", "name": "学生"},
+                "total_score": 15,
+                "judged": true,
+                "checked": true
+            }]
+        }),
+    )]);
+    let (_dir, s) = setup();
+    let id = s.save_site(input(&url)).unwrap();
+    let e = s.entry(&id).unwrap();
+    {
+        let mut state = e.state.lock().unwrap();
+        state.session = Session::Ready;
+        state.permission = Some(2);
+    }
+    let list = s
+        .review_list(&id, "12", Some(" s1 "), 10, 20)
+        .await
+        .unwrap();
+    assert_eq!(list.count, 11);
+    assert_eq!(list.rows[0].total_score, 15.);
+    assert!(list.rows[0].judged);
+    assert!(list.rows[0].checked);
+    assert_eq!(
+        handle.join().unwrap()[0].lines().next(),
+        Some("GET /api/manage/contest-submission/?contest=12&ordering=user__username&offset=10&limit=20&search=s1 HTTP/1.1"),
+    );
+}
+
+#[tokio::test]
+async fn review_detail_skips_missing_submissions_and_only_reads_supported_references() {
     let contest = json!({
         "id": 12,
         "group": {"id": 3, "name": "班级"},
@@ -1640,16 +1677,23 @@ async fn review_detail_parses_code_score_and_reference() {
         "end_time": "2026-10-05T00:00:00+08:00",
         "is_exam": false,
         "scored_status": "done",
-        "problem_json": {"0": [{
-            "id": 1,
-            "title": "相加",
-            "description": "<p>计算</p>",
-            "sample_input": ["1 2\n"],
-            "sample_output": ["3"],
-            "languages": ["cpp"],
-            "hint": "提示"
-        }]},
-        "problem_score": {"0": {"1": 20}}
+        "problem_json": {
+            "0": [
+                {
+                    "id": 1,
+                    "title": "相加",
+                    "description": "<p>计算</p>",
+                    "sample_input": ["1 2\n"],
+                    "sample_output": ["3"],
+                    "languages": ["cpp"],
+                    "hint": "提示"
+                },
+                {"id": 2, "title": "相减", "languages": ["cpp"]}
+            ],
+            "3": [{"id": 3, "description": "解释"}],
+            "4": [{"id": 4, "title": "补全", "languages": ["cpp"]}]
+        },
+        "problem_score": {"0": {"1": 20, "2": 20}, "3": {"3": 5}, "4": {"4": 5}}
     });
     let (url, handle) = server(vec![
         (200, contest),
@@ -1661,14 +1705,16 @@ async fn review_detail_parses_code_score_and_reference() {
                 "total_score": 15,
                 "judged": true,
                 "checked": false,
-                "coding_score": {"1": {"88": 15}}
+                "coding_score": {"1": {"80": 10, "88": 15}, "2": {"-1": 0}},
+                "qa_score": {"3": {"-1": 0}},
+                "code_fill_score": {"4": {"-1": 0}}
             }),
         ),
         (
             200,
             json!({"id":88,"code":"print(1)","language":"cpp","status":0,"result":{"data":[]}}),
         ),
-        (200, json!({"id":1,"answer":"print(2)"})),
+        (200, json!({"id":3,"reference_answer":"参考答案"})),
     ]);
     let (_dir, s) = setup();
     let id = s.save_site(input(&url)).unwrap();
@@ -1683,14 +1729,37 @@ async fn review_detail_parses_code_score_and_reference() {
     assert_eq!(detail.total_score, 15.);
     assert!(detail.judged);
     assert!(!detail.checked);
-    assert_eq!(detail.problems.len(), 1);
-    let problem = &detail.problems[0];
+    assert_eq!(detail.problems.len(), 4);
+    assert!(detail.warnings.is_empty());
+    let problem = detail.problems.iter().find(|row| row.id == "1").unwrap();
     assert_eq!(problem.submission_id.as_deref(), Some("88"));
     assert_eq!(problem.score, 15.);
     assert_eq!(problem.max_score, 20.);
     assert_eq!(problem.code.as_deref(), Some("print(1)"));
-    assert_eq!(problem.reference_answer, Some(json!("print(2)")));
-    handle.join().unwrap();
+    assert!(problem.reference_answer.is_none());
+    for id in ["2", "3", "4"] {
+        let row = detail.problems.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(row.submission_id.as_deref(), Some("-1"));
+        assert_eq!(row.score, 0.);
+        assert!(row.load_error.is_none());
+        assert!(row.judge.is_none());
+    }
+    let qa = detail.problems.iter().find(|row| row.id == "3").unwrap();
+    assert_eq!(qa.reference_answer, Some(json!("参考答案")));
+    let requests = handle.join().unwrap();
+    let paths = requests
+        .iter()
+        .map(|request| request.lines().next().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        [
+            "GET /api/manage/contests/12/ HTTP/1.1",
+            "GET /api/manage/contest-submission/77/ HTTP/1.1",
+            "GET /api/code-submission/88/ HTTP/1.1",
+            "GET /api/manage/qa-problems/3/ HTTP/1.1",
+        ],
+    );
 }
 
 #[tokio::test]

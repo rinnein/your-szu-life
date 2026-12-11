@@ -352,7 +352,7 @@ impl UnifiedSzuMcpService {
 
     #[tool(
         name = "oj_get_review_detail",
-        description = "读取单个学生的完整答卷：各题答案/代码、参考答案、判题结果、现有分数与评语"
+        description = "读取单个学生的完整答卷：各题答案/代码、非编程题参考答案、判题结果、现有分数与评语；submissionId 为 -1 表示该题未提交"
     )]
     pub async fn oj_get_review_detail(
         &self,
