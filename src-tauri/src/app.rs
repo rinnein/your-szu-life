@@ -35,18 +35,28 @@ pub(crate) fn run() {
     let proxy_credentials = credentials.clone();
     let sync_credentials = credentials.clone();
     let (daily_writer, file_filter) = szu_core::logging::create_daily_writer();
+    let (easytier_writer, easytier_file_filter) = szu_core::logging::create_easytier_writer();
+    let format_record = |out: tauri_plugin_log::fern::FormatCallback<'_>,
+                         message: &std::fmt::Arguments,
+                         record: &log::Record| {
+        out.finish(format_args!(
+            "{}[{}][{}] {}",
+            szu_core::logging::timestamp_now(),
+            record.target(),
+            record.level(),
+            message
+        ))
+    };
     let file_dispatch = tauri_plugin_log::fern::Dispatch::new()
-        .format(move |out, message, record| {
-            out.finish(format_args!(
-                "{}[{}][{}] {}",
-                szu_core::logging::timestamp_now(),
-                record.target(),
-                record.level(),
-                message
-            ))
-        })
+        .format(format_record)
         .chain(tauri_plugin_log::fern::Output::writer(
             Box::new(daily_writer),
+            "\n",
+        ));
+    let easytier_dispatch = tauri_plugin_log::fern::Dispatch::new()
+        .format(format_record)
+        .chain(tauri_plugin_log::fern::Output::writer(
+            Box::new(easytier_writer),
             "\n",
         ));
 
@@ -109,6 +119,12 @@ pub(crate) fn run() {
                         file_dispatch,
                     ))
                     .filter(file_filter),
+                    // EasyTier 通过 tracing/log 转发进全局 logger，单独写入独立文件，
+                    // 避免组网排查时要从大量应用日志里翻 EasyTier 记录。
+                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Dispatch(
+                        easytier_dispatch,
+                    ))
+                    .filter(easytier_file_filter),
                     // WebView 目标每转发一条日志都要过一次 JNI。若放行 `jni` 自己的
                     // 调试日志，「转发 → JNI 调用 → jni 日志 → 再转发」会互相放大，
                     // 真机实测几秒内就把主线程压到 ANR。因此这里同样只收 Warn 及以上。
@@ -247,6 +263,8 @@ pub(crate) fn run() {
             szu_mesh::mesh::commands::set_mesh_enabled,
             szu_mesh::mesh::commands::set_mesh_campus_access,
             szu_mesh::mesh::commands::set_mesh_device_name,
+            szu_mesh::mesh::commands::get_mesh_management_rpc,
+            szu_mesh::mesh::commands::set_mesh_management_rpc,
             szu_mesh::mesh::pair_login::commands::pair_login_host_start,
             szu_mesh::mesh::pair_login::commands::pair_login_host_cancel,
             szu_mesh::mesh::pair_login::commands::pair_login_take_credentials,

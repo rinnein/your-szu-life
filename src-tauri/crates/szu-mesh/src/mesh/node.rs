@@ -38,7 +38,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// 只有共享同一个 manager 的实例才能用它互连；而 `native_instance_manager()`
 /// 每次调用都会新建一个 process runtime。若每个 Node 各建一个 manager，功能实例
 /// 就连不上本机的公共中继。上游 `easytier-ffi` 也是同样的全局单例做法。
-fn instance_manager() -> Arc<NativeInstanceManager> {
+pub(crate) fn instance_manager() -> Arc<NativeInstanceManager> {
     static MANAGER: OnceLock<Arc<NativeInstanceManager>> = OnceLock::new();
     MANAGER
         .get_or_init(|| Arc::new(native_instance_manager()))

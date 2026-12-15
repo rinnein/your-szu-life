@@ -33,6 +33,7 @@ vi.mock("./logical-navigation", () => ({
 
 const mockLogInfo = {
   todayLogPath: "/tmp/app_logs/your-szu-life_2026-10-25.log",
+  easytierLogPath: "/tmp/app_logs/your-szu-life-easytier_2026-10-25.log",
   logDir: "/tmp/app_logs",
   totalSizeBytes: 2048,
   fileCount: 2,
@@ -69,6 +70,17 @@ describe("debug log page", () => {
       }
       if (command === "clear_debug_logs") return undefined;
       if (command === "set_debug_mode") return { enabled: false, logCount: 0 };
+      if (command === "get_mesh_management_rpc") {
+        return { enabled: false, address: null, error: null };
+      }
+      if (command === "set_mesh_management_rpc") {
+        const { enabled } = (args ?? {}) as { enabled: boolean };
+        return {
+          enabled,
+          address: enabled ? "127.0.0.1:54231" : null,
+          error: null,
+        };
+      }
       return undefined;
     });
     vi.mocked(listen).mockImplementation(async (event, callback) => {
@@ -99,8 +111,10 @@ describe("debug log page", () => {
     expect(screen.getByText("/tmp/app_logs")).toBeInTheDocument();
     expect(screen.getByText("2 个历史文件")).toBeInTheDocument();
     expect(screen.getByText("总大小 2.0 KB")).toBeInTheDocument();
+    expect(
+      screen.getByText("/tmp/app_logs/your-szu-life-easytier_2026-10-25.log"),
+    ).toBeInTheDocument();
 
-    // Click "打开今日日志"
     fireEvent.click(screen.getByRole("button", { name: /打开今日日志/ }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("open_log_file", {
@@ -113,6 +127,33 @@ describe("debug log page", () => {
     await waitFor(() => {
       expect(revealItemInDir).toHaveBeenCalledWith("/tmp/app_logs/your-szu-life_2026-10-25.log");
     });
+  });
+
+  it("opens the EasyTier log through the backend command", async () => {
+    render(<DebugLogPage />);
+    await screen.findByText("日志文件概览");
+
+    fireEvent.click(screen.getByRole("button", { name: /打开 EasyTier 日志/ }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("open_log_file", {
+        path: "/tmp/app_logs/your-szu-life-easytier_2026-10-25.log",
+      });
+    });
+  });
+
+  it("toggles the EasyTier management RPC and shows the listen address", async () => {
+    render(<DebugLogPage />);
+    await screen.findByText("EasyTier 管理 IPC");
+
+    const rpcSwitch = await screen.findByRole("switch", { name: "暴露只读管理 RPC" });
+    expect(rpcSwitch).not.toBeChecked();
+
+    fireEvent.change(rpcSwitch, { target: { checked: true } });
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("set_mesh_management_rpc", { enabled: true });
+    });
+    expect(await screen.findByText(/当前监听：127.0.0.1:54231/)).toBeInTheDocument();
   });
 
   it("switches log level and triggers backend update", async () => {

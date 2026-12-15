@@ -25,6 +25,8 @@ pub const UPDATE_CHANNEL: &str = "update.channel";
 pub const SYNC_ENABLED: &str = "sync.enabled";
 /// 「校园网访问」开关：本机不在校园网时借用同账号设备的校园网出口。
 pub const SYNC_CAMPUS_ACCESS: &str = "sync.campus_access";
+/// 调试：暴露 EasyTier 内置实例的只读管理 RPC（仅本机、设备本地偏好，不参与同步）。
+pub const MESH_MANAGEMENT_RPC_ENABLED: &str = "mesh.management_rpc_enabled";
 /// 本机在同步网络里的稳定标识（随机 UUID，首次启用时生成）。
 pub const SYNC_DEVICE_ID: &str = "sync.device_id";
 /// 用户可见的设备名，只影响设备列表展示。

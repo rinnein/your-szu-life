@@ -162,6 +162,8 @@ permissions = [
   "allow-set-mesh-enabled",
   "allow-set-mesh-campus-access",
   "allow-set-mesh-device-name",
+  "allow-get-mesh-management-rpc",
+  "allow-set-mesh-management-rpc",
   "allow-pair-login-host-start",
   "allow-pair-login-host-cancel",
   "allow-pair-login-take-credentials",

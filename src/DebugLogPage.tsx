@@ -20,12 +20,19 @@ type LogFileInfo = {
 
 type LogInfo = {
   todayLogPath: string;
+  easytierLogPath: string;
   logDir: string;
   totalSizeBytes: number;
   fileCount: number;
   currentLevel: string;
   availableLevels: string[];
   files: LogFileInfo[];
+};
+
+type MeshManagementRpcView = {
+  enabled: boolean;
+  address: string | null;
+  error: string | null;
 };
 
 type AnalyticsSettings = {
@@ -42,6 +49,11 @@ export default function DebugLogPage() {
   const [mode, setMode] = useState<DebugMode | null>(null);
   const [isAndroid, setIsAndroid] = useState(false);
   const [analyticsEnabled, setAnalyticsEnabledState] = useState(true);
+  const [meshRpc, setMeshRpc] = useState<MeshManagementRpcView>({
+    enabled: false,
+    address: null,
+    error: null,
+  });
   const logs = useAsyncLoad(() => invoke<LogInfo>("get_log_info"));
   const pending = usePending();
 
@@ -73,6 +85,14 @@ export default function DebugLogPage() {
         // 读取失败时保持默认开启，实际发送仍由后端偏好决定。
       });
 
+    void invoke<MeshManagementRpcView>("get_mesh_management_rpc")
+      .then((value) => {
+        if (active && value) setMeshRpc(value);
+      })
+      .catch(() => {
+        // 读取失败时保持关闭，避免误显示管理地址。
+      });
+
     const unlistenPromise = listen<DebugMode>("debug-mode-changed", (event) => {
       if (!active) return;
       setMode(event.payload);
@@ -86,10 +106,20 @@ export default function DebugLogPage() {
       setAnalyticsTracking(enabled);
     });
 
+    const unlistenMeshRpc = listen<MeshManagementRpcView>(
+      "mesh-management-rpc-changed",
+      (event) => {
+        if (active) setMeshRpc(event.payload);
+      },
+    );
+
     return () => {
       active = false;
       void unlistenPromise.then((fn) => fn());
       void Promise.resolve(unlistenAnalytics)
+        .then((fn) => fn?.())
+        .catch(() => undefined);
+      void Promise.resolve(unlistenMeshRpc)
         .then((fn) => fn?.())
         .catch(() => undefined);
     };
@@ -104,15 +134,14 @@ export default function DebugLogPage() {
           ? logs.state.previous
           : undefined;
 
-  const handleOpenTodayLog = async () => {
-    const path = logInfo?.todayLogPath;
+  const handleOpenLog = async (path: string | undefined, label: string) => {
     if (!path) {
-      toast.warning("今日日志文件路径不可用");
+      toast.warning(`${label}日志文件路径不可用`);
       return;
     }
     const result = await pending.run("open", () => invoke("open_log_file", { path }));
     if (!result.ok && !result.skipped) {
-      toast.danger("打开日志文件失败", { description: errorMessage(result.error) });
+      toast.danger(`打开${label}日志文件失败`, { description: errorMessage(result.error) });
     }
   };
 
@@ -164,6 +193,22 @@ export default function DebugLogPage() {
       setAnalyticsEnabledState(previous);
       setAnalyticsTracking(previous);
       toast.danger("保存统计设置失败", { description: errorMessage(result.error) });
+    }
+  };
+
+  const handleMeshRpcToggle = async (enabled: boolean) => {
+    if (pending.isPending("mesh-rpc")) return;
+    const previous = meshRpc;
+    setMeshRpc({ ...previous, enabled });
+    const result = await pending.run("mesh-rpc", () =>
+      invoke<MeshManagementRpcView>("set_mesh_management_rpc", { enabled }),
+    );
+    if (result.ok) {
+      if (result.value) setMeshRpc(result.value);
+      toast.success(enabled ? "EasyTier 管理 IPC 已开启" : "EasyTier 管理 IPC 已关闭");
+    } else if (!result.skipped) {
+      setMeshRpc(previous);
+      toast.danger("设置管理 IPC 失败", { description: errorMessage(result.error) });
     }
   };
 
@@ -261,11 +306,17 @@ export default function DebugLogPage() {
           10MB 或单个日志文件保存超过 7 天时，系统会自动删除最旧的日志，保障磁盘空间不受占用。
         </div>
         <div className="grid gap-3">
-          <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 text-sm lg:grid-cols-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1 rounded-inner bg-surface-secondary p-3">
               <span className="text-xs font-medium text-muted">今日日志文件</span>
               <span className="select-all break-all font-mono text-xs text-foreground">
                 {logInfo.todayLogPath || "未读取"}
+              </span>
+            </div>
+            <div className="flex flex-col gap-1 rounded-inner bg-surface-secondary p-3">
+              <span className="text-xs font-medium text-muted">EasyTier 日志文件</span>
+              <span className="select-all break-all font-mono text-xs text-foreground">
+                {logInfo.easytierLogPath || "未读取"}
               </span>
             </div>
             <div className="flex flex-col gap-1 rounded-inner bg-surface-secondary p-3">
@@ -296,11 +347,21 @@ export default function DebugLogPage() {
                 variant="filled"
                 size="xs"
                 className="flex items-center gap-1.5"
-                onClick={() => void handleOpenTodayLog()}
+                onClick={() => void handleOpenLog(logInfo?.todayLogPath, "今日")}
                 disabled={pending.isPending("open")}
               >
                 <LuFileText className="size-4" />
                 <span>打开今日日志</span>
+              </Button>
+              <Button
+                variant="text"
+                size="xs"
+                className="flex items-center gap-1.5"
+                onClick={() => void handleOpenLog(logInfo?.easytierLogPath, "EasyTier ")}
+                disabled={pending.isPending("open")}
+              >
+                <LuFileText className="size-4" />
+                <span>打开 EasyTier 日志</span>
               </Button>
               {!isAndroid && (
                 <Button
@@ -389,6 +450,36 @@ export default function DebugLogPage() {
                 void handleAnalyticsToggle(checked);
               }}
               aria-label="匿名使用统计"
+            />
+          </SettingRow>
+        </SettingList>
+      </Card>
+
+      <Card variant="outlined">
+        <div slot="headline">EasyTier 管理 IPC</div>
+        <div slot="subhead">
+          开启后在本机回环暴露内置 EasyTier 实例的只读管理 RPC，可用 easytier-cli
+          查看节点与连接状态。 仅本机可连、只读，不含配置或日志写入接口；关闭即停止监听。
+        </div>
+        <SettingList>
+          <SettingRow
+            title="暴露只读管理 RPC"
+            description={
+              meshRpc.address
+                ? `当前监听：${meshRpc.address}`
+                : meshRpc.error
+                  ? `启动失败：${meshRpc.error}`
+                  : "开启后显示监听地址。"
+            }
+          >
+            <Switch
+              checked={meshRpc.enabled}
+              disabled={pending.isPending("mesh-rpc")}
+              onChange={(event: any) => {
+                const checked = Boolean(event.detail?.checked ?? event.target?.checked);
+                void handleMeshRpcToggle(checked);
+              }}
+              aria-label="暴露只读管理 RPC"
             />
           </SettingRow>
         </SettingList>

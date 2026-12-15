@@ -32,6 +32,7 @@ mod campus_proxy;
 pub mod commands;
 pub mod devices;
 pub mod identity;
+mod management_rpc;
 pub mod node;
 pub mod pair_login;
 pub mod public_node;
@@ -315,6 +316,8 @@ pub fn initialize(app: &AppHandle) {
     // 公共中继与登录状态、同步/共享开关都无关：先拉起它，功能实例才有 ring 对端。
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        // 调试开关若已打开，恢复只读管理 RPC（仅本机回环）。
+        management_rpc::restore().await;
         if let Err(error) = public_node::ensure().await {
             log::error!("公共组网初始化节点启动失败: {error}");
         }
