@@ -178,8 +178,24 @@ pub fn get_log_state() -> Arc<LogState> {
 /// 每秒上万行，而 WebView 目标每转发一条都要过一次 JNI，`jni` 又会为这次调用再记一条
 /// 日志——放行它们会在几秒内把主线程压到 ANR。逐条的 DEBUG/TRACE 应用日志仍然写进
 /// 日志文件（由用户的保留级别控制）。
+///
+/// EasyTier 的日志默认不进这两个实时目标，只写独立的日志文件，避免干扰软件本体的
+/// 输出查看；需要实时观察时设 `SZU_LOG_EASYTIER_STDIO=1`。文件输出不受此开关影响。
 pub fn quiet_targets(metadata: &log::Metadata) -> bool {
+    if is_easytier_target(metadata) && !easytier_stdio_enabled() {
+        return false;
+    }
     metadata.level() <= log::Level::Warn && !retry_noise_muted(metadata)
+}
+
+/// 是否把 EasyTier 日志也输出到 Stdout/Webview。进程内只读环境变量一次。
+fn easytier_stdio_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| easytier_stdio_from_env(std::env::var("SZU_LOG_EASYTIER_STDIO")))
+}
+
+fn easytier_stdio_from_env(value: Result<String, std::env::VarError>) -> bool {
+    value.as_deref() == Ok("1")
 }
 
 /// 上游重试循环产生的固定噪声目标。
@@ -721,14 +737,37 @@ mod tests {
     fn quiet_targets_only_let_warn_and_above_through() {
         let info = log::Metadata::builder()
             .level(log::Level::Info)
-            .target("easytier_core::peer_manager")
+            .target("your_szu_life::mesh")
             .build();
+        let warn = log::Metadata::builder()
+            .level(log::Level::Warn)
+            .target("your_szu_life::mesh")
+            .build();
+        assert!(!quiet_targets(&info));
+        assert!(quiet_targets(&warn));
+    }
+
+    #[test]
+    fn easytier_stdio_env_only_enables_on_one() {
+        assert!(easytier_stdio_from_env(Ok("1".to_string())));
+        assert!(!easytier_stdio_from_env(Ok("0".to_string())));
+        assert!(!easytier_stdio_from_env(Ok("true".to_string())));
+        assert!(!easytier_stdio_from_env(Err(
+            std::env::VarError::NotPresent
+        )));
+    }
+
+    /// EasyTier 日志默认不进实时目标（Stdout/Webview），只写文件；这段判断不受
+    /// `SZU_LOG_EASYTIER_STDIO` 之外的影响，用全局状态默认值验证即可。
+    #[test]
+    fn quiet_targets_excludes_easytier_by_default() {
         let warn = log::Metadata::builder()
             .level(log::Level::Warn)
             .target("easytier_core::peer_manager")
             .build();
-        assert!(!quiet_targets(&info));
-        assert!(quiet_targets(&warn));
+        // 该测试默认不设环境变量，因此 EasyTier 日志应被实时目标过滤掉；
+        // 文件过滤器仍会保留（见 file_filters_split_easytier_from_app_logs）。
+        assert!(!quiet_targets(&warn));
     }
 
     /// 主文件与 EasyTier 文件的过滤器对同一条记录必须互斥：EasyTier target 只进
