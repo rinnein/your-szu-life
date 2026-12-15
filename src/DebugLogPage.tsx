@@ -29,10 +29,16 @@ type LogInfo = {
   files: LogFileInfo[];
 };
 
+type MeshManagementInstanceView = {
+  name: string;
+  id: string;
+};
+
 type MeshManagementRpcView = {
   enabled: boolean;
   address: string | null;
   error: string | null;
+  instances: MeshManagementInstanceView[];
 };
 
 type AnalyticsSettings = {
@@ -53,6 +59,7 @@ export default function DebugLogPage() {
     enabled: false,
     address: null,
     error: null,
+    instances: [],
   });
   const logs = useAsyncLoad(() => invoke<LogInfo>("get_log_info"));
   const pending = usePending();
@@ -209,6 +216,17 @@ export default function DebugLogPage() {
     } else if (!result.skipped) {
       setMeshRpc(previous);
       toast.danger("设置管理 IPC 失败", { description: errorMessage(result.error) });
+    }
+  };
+
+  const handleRefreshMeshRpc = async () => {
+    const result = await pending.run("mesh-rpc-refresh", () =>
+      invoke<MeshManagementRpcView>("get_mesh_management_rpc"),
+    );
+    if (result.ok && result.value) {
+      setMeshRpc(result.value);
+    } else if (!result.ok && !result.skipped) {
+      toast.danger("刷新实例列表失败", { description: errorMessage(result.error) });
     }
   };
 
@@ -459,7 +477,8 @@ export default function DebugLogPage() {
         <div slot="headline">EasyTier 管理 IPC</div>
         <div slot="subhead">
           开启后在本机回环暴露内置 EasyTier 实例的只读管理 RPC，可用 easytier-cli
-          查看节点与连接状态。 仅本机可连、只读，不含配置或日志写入接口；关闭即停止监听。
+          查看节点与连接状态。所有实例共享同一个端口，用 `-i &lt;实例ID&gt;` 指定目标。
+          仅本机可连、只读，不含配置或日志写入接口；关闭即停止监听。
         </div>
         <SettingList>
           <SettingRow
@@ -483,6 +502,45 @@ export default function DebugLogPage() {
             />
           </SettingRow>
         </SettingList>
+        <div className="mt-3 flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted">
+              运行中的实例（{meshRpc.instances.length}）
+            </span>
+            <Button
+              variant="text"
+              size="xs"
+              aria-label="刷新实例列表"
+              onClick={() => void handleRefreshMeshRpc()}
+              disabled={pending.isPending("mesh-rpc-refresh")}
+            >
+              {pending.isPending("mesh-rpc-refresh") ? (
+                <LoadingIndicator size={16} />
+              ) : (
+                <LuRefreshCw className="size-4" />
+              )}
+            </Button>
+          </div>
+          {meshRpc.instances.length === 0 ? (
+            <p className="text-xs text-muted">当前没有运行中的 EasyTier 实例。</p>
+          ) : (
+            <div className="grid gap-2">
+              {meshRpc.instances.map((instance) => (
+                <div
+                  key={instance.id}
+                  className="flex flex-col gap-0.5 rounded-inner bg-surface-secondary p-3"
+                >
+                  <span className="select-all text-xs font-medium text-foreground">
+                    {instance.name}
+                  </span>
+                  <span className="select-all break-all font-mono text-xs text-muted">
+                    {instance.id}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </Card>
 
       <Card variant="outlined">

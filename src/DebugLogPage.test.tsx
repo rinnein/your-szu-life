@@ -53,6 +53,11 @@ const mockLogInfo = {
   ],
 };
 
+const mockMeshInstances = [
+  { name: "your-szu-life-public-init", id: "11111111-1111-4111-8111-111111111111" },
+  { name: "your-szu-life-mesh", id: "22222222-2222-4222-8222-222222222222" },
+];
+
 describe("debug log page", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -71,7 +76,7 @@ describe("debug log page", () => {
       if (command === "clear_debug_logs") return undefined;
       if (command === "set_debug_mode") return { enabled: false, logCount: 0 };
       if (command === "get_mesh_management_rpc") {
-        return { enabled: false, address: null, error: null };
+        return { enabled: false, address: null, error: null, instances: mockMeshInstances };
       }
       if (command === "set_mesh_management_rpc") {
         const { enabled } = (args ?? {}) as { enabled: boolean };
@@ -79,6 +84,7 @@ describe("debug log page", () => {
           enabled,
           address: enabled ? "127.0.0.1:54231" : null,
           error: null,
+          instances: mockMeshInstances,
         };
       }
       return undefined;
@@ -154,6 +160,22 @@ describe("debug log page", () => {
       expect(invoke).toHaveBeenCalledWith("set_mesh_management_rpc", { enabled: true });
     });
     expect(await screen.findByText(/当前监听：127.0.0.1:54231/)).toBeInTheDocument();
+  });
+
+  it("lists running EasyTier instances with their IDs", async () => {
+    render(<DebugLogPage />);
+    await screen.findByText("EasyTier 管理 IPC");
+
+    expect(await screen.findByText("运行中的实例（2）")).toBeInTheDocument();
+    expect(screen.getByText("your-szu-life-public-init")).toBeInTheDocument();
+    expect(screen.getByText("11111111-1111-4111-8111-111111111111")).toBeInTheDocument();
+    expect(screen.getByText("your-szu-life-mesh")).toBeInTheDocument();
+    expect(screen.getByText("22222222-2222-4222-8222-222222222222")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新实例列表" }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("get_mesh_management_rpc");
+    });
   });
 
   it("switches log level and triggers backend update", async () => {

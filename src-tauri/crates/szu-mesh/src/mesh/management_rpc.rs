@@ -39,13 +39,24 @@ fn state() -> &'static Mutex<State> {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MeshManagementInstanceView {
+    /// instance_name，用于 `easytier-cli -n <name>` 寻址（重名有歧义时改用 id）。
+    pub name: String,
+    /// instance_id（UUID），多实例时按它寻址。
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MeshManagementRpcView {
     /// 持久化开关值，决定开关的显示状态。
     pub enabled: bool,
-    /// 当前实际监听的回环地址（运行中才有）。
+    /// 当前实际监听的回环地址（运行中才有）；所有实例共享这一个端口。
     pub address: Option<String>,
     /// 最近一次启动失败的原因。
     pub error: Option<String>,
+    /// 当前进程内全部运行中的 EasyTier 实例（名称 + 实例 ID）。
+    pub instances: Vec<MeshManagementInstanceView>,
 }
 
 pub fn enabled() -> bool {
@@ -60,10 +71,19 @@ fn snapshot() -> MeshManagementRpcView {
         .lock()
         .map(|guard| (guard.address.clone(), guard.error.clone()))
         .unwrap_or((None, None));
+    let instances = super::node::instance_manager()
+        .instances()
+        .into_iter()
+        .map(|instance| MeshManagementInstanceView {
+            name: instance.instance_name().to_string(),
+            id: instance.instance_id().to_string(),
+        })
+        .collect();
     MeshManagementRpcView {
         enabled: enabled(),
         address,
         error,
+        instances,
     }
 }
 
