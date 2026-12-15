@@ -408,6 +408,8 @@ fn main() {
             "set_mesh_enabled",
             "set_mesh_campus_access",
             "set_mesh_device_name",
+            "get_mesh_management_rpc",
+            "set_mesh_management_rpc",
             "pair_login_host_start",
             "pair_login_host_cancel",
             "pair_login_take_credentials",

@@ -442,6 +442,7 @@ p {
 
 .campus-network-layout {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 24px;
 }
 
@@ -2198,6 +2199,10 @@ m-top-app-bar::part(trailing) {
 
 .setting-row {
   display: flex;
+  /* 控件比剩余宽度宽时（典型是行内放 `m-text-field`）整行折成两行：
+   * 第一行图标 + 标题/说明，控件落到下一行；`m-switch` 这类窄控件
+   * 基尺寸很小，仍然留在同一行。 */
+  flex-wrap: wrap;
   align-items: center;
   gap: 16px;
   min-block-size: 56px;
@@ -2242,9 +2247,16 @@ m-top-app-bar::part(trailing) {
 
 .setting-row-control {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
   gap: 8px;
+  min-inline-size: 0;
+}
+
+/* 行内输入框跟随控件宽度收缩，不要用固有 280px 把说明文字挤成竖排。 */
+.setting-row-control > m-text-field {
+  flex: 1 1 auto;
+  min-inline-size: 0;
 }
 
 /* ---------- 卡片内分组 ---------- */
@@ -2583,12 +2595,20 @@ m-card {
 }
 
 /* ---------- AdaptiveTabs 自适应标签切换器 ---------- */
+/* 两种形态的宽度都该由外层容器给出，选项文字（尤其窄档触发器里不换行的
+ * 「标签：当前项」）不能反过来抬高自己的最小宽度：`contain: inline-size`
+ * 把对祖先的 min-content 贡献清零，隐式 auto 栅格列才不会跟着涨宽。 */
+.adaptive-tabs {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
 .adaptive-tabs-strip-container {
   position: relative;
   width: 100%;
   display: flex;
   align-items: center;
   min-width: 0;
+  contain: inline-size;
 }
 .adaptive-tabs-scroll-btn {
   position: absolute;
@@ -2637,6 +2657,7 @@ m-card {
   width: 100%;
   margin-block-end: 0.5rem;
   overflow: visible !important;
+  contain: inline-size;
 }
 [data-adaptive-mode="dropdown"] {
   overflow: visible !important;

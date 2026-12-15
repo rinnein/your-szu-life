@@ -1194,7 +1194,7 @@ it("shows the TA workbench for a review-capable site", async () => {
 it("does not show the TA workbench to a student", async () => {
   search.site = "test";
   render(<OjPage />);
-  expect(await screen.findByText("查找班级")).toBeTruthy();
+  expect(await screen.findByLabelText("查找班级")).toBeTruthy();
   expect(screen.queryByText("助教工作台")).toBeNull();
 });
 

@@ -16,9 +16,26 @@ use tauri::AppHandle;
 mod android;
 
 pub const APP_LOG_PREFIX: &str = "your-szu-life";
+pub const EASYTIER_LOG_PREFIX: &str = "your-szu-life-easytier";
 const MAX_STARTUP_BUFFER_BYTES: usize = 256 * 1024;
 const MAX_LOG_SIZE_BYTES: u64 = 10 * 1024 * 1024; // 10MB
 const MAX_RETENTION_DAYS: i64 = 7;
+
+/// 每条日志写入哪个文件。EasyTier 通过 `tracing/log` 转发进全局 logger，按 target 前缀分流。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogKind {
+    Main,
+    Easytier,
+}
+
+impl LogKind {
+    fn prefix(self) -> &'static str {
+        match self {
+            LogKind::Main => APP_LOG_PREFIX,
+            LogKind::Easytier => EASYTIER_LOG_PREFIX,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +49,7 @@ pub struct LogFileInfo {
 #[serde(rename_all = "camelCase")]
 pub struct LogInfo {
     pub today_log_path: String,
+    pub easytier_log_path: String,
     pub log_dir: String,
     pub total_size_bytes: u64,
     pub file_count: usize,
@@ -43,6 +61,7 @@ pub struct LogInfo {
 pub struct LogState {
     pub log_dir: OnceLock<PathBuf>,
     inner: Mutex<WriterInner>,
+    easytier_inner: Mutex<WriterInner>,
     active_level: AtomicU8,
 }
 
@@ -54,13 +73,14 @@ struct WriterInner {
 
 pub struct DailyLogWriter {
     state: Arc<LogState>,
+    kind: LogKind,
 }
 
 impl Write for DailyLogWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let mut inner = self
             .state
-            .inner
+            .inner_for(self.kind)
             .lock()
             .map_err(|e| io::Error::other(e.to_string()))?;
 
@@ -74,7 +94,7 @@ impl Write for DailyLogWriter {
                 if !log_dir.exists() {
                     let _ = fs::create_dir_all(log_dir);
                 }
-                let file_path = log_dir.join(format!("{APP_LOG_PREFIX}_{today}.log"));
+                let file_path = log_dir.join(format!("{}_{}.log", self.kind.prefix(), today));
                 match OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -108,13 +128,22 @@ impl Write for DailyLogWriter {
     fn flush(&mut self) -> io::Result<()> {
         let mut inner = self
             .state
-            .inner
+            .inner_for(self.kind)
             .lock()
             .map_err(|e| io::Error::other(e.to_string()))?;
         if let Some(file) = &mut inner.current_file {
             file.flush()?;
         }
         Ok(())
+    }
+}
+
+impl LogState {
+    fn inner_for(&self, kind: LogKind) -> &Mutex<WriterInner> {
+        match kind {
+            LogKind::Main => &self.inner,
+            LogKind::Easytier => &self.easytier_inner,
+        }
     }
 }
 
@@ -126,6 +155,11 @@ pub fn get_log_state() -> Arc<LogState> {
             Arc::new(LogState {
                 log_dir: OnceLock::new(),
                 inner: Mutex::new(WriterInner {
+                    current_date: None,
+                    current_file: None,
+                    startup_buffer: Vec::new(),
+                }),
+                easytier_inner: Mutex::new(WriterInner {
                     current_date: None,
                     current_file: None,
                     startup_buffer: Vec::new(),
@@ -144,8 +178,24 @@ pub fn get_log_state() -> Arc<LogState> {
 /// 每秒上万行，而 WebView 目标每转发一条都要过一次 JNI，`jni` 又会为这次调用再记一条
 /// 日志——放行它们会在几秒内把主线程压到 ANR。逐条的 DEBUG/TRACE 应用日志仍然写进
 /// 日志文件（由用户的保留级别控制）。
+///
+/// EasyTier 的日志默认不进这两个实时目标，只写独立的日志文件，避免干扰软件本体的
+/// 输出查看；需要实时观察时设 `SZU_LOG_EASYTIER_STDIO=1`。文件输出不受此开关影响。
 pub fn quiet_targets(metadata: &log::Metadata) -> bool {
+    if is_easytier_target(metadata) && !easytier_stdio_enabled() {
+        return false;
+    }
     metadata.level() <= log::Level::Warn && !retry_noise_muted(metadata)
+}
+
+/// 是否把 EasyTier 日志也输出到 Stdout/Webview。进程内只读环境变量一次。
+fn easytier_stdio_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| easytier_stdio_from_env(std::env::var("SZU_LOG_EASYTIER_STDIO")))
+}
+
+fn easytier_stdio_from_env(value: Result<String, std::env::VarError>) -> bool {
+    value.as_deref() == Ok("1")
 }
 
 /// 上游重试循环产生的固定噪声目标。
@@ -162,6 +212,10 @@ fn is_retry_noise(metadata: &log::Metadata) -> bool {
     metadata.level() == log::Level::Error && RETRY_NOISE_TARGETS.contains(&metadata.target())
 }
 
+pub fn is_easytier_target(metadata: &log::Metadata) -> bool {
+    metadata.target().starts_with("easytier")
+}
+
 fn retry_noise_muted(metadata: &log::Metadata) -> bool {
     if !is_retry_noise(metadata) {
         return false;
@@ -170,7 +224,9 @@ fn retry_noise_muted(metadata: &log::Metadata) -> bool {
     level_from_u8(active) <= log::LevelFilter::Warn
 }
 
-pub fn create_daily_writer() -> (
+fn make_writer(
+    kind: LogKind,
+) -> (
     DailyLogWriter,
     impl Fn(&log::Metadata) -> bool + Send + Sync + 'static,
 ) {
@@ -180,14 +236,33 @@ pub fn create_daily_writer() -> (
 
     let writer = DailyLogWriter {
         state: writer_state,
+        kind,
     };
     let filter = move |metadata: &log::Metadata| {
         let max_val = filter_state.active_level.load(Ordering::Relaxed);
         let max_level = level_from_u8(max_val);
-        metadata.level() <= max_level && !retry_noise_muted(metadata)
+        let target_matches = match kind {
+            LogKind::Main => !is_easytier_target(metadata),
+            LogKind::Easytier => is_easytier_target(metadata),
+        };
+        target_matches && metadata.level() <= max_level && !retry_noise_muted(metadata)
     };
 
     (writer, filter)
+}
+
+pub fn create_daily_writer() -> (
+    DailyLogWriter,
+    impl Fn(&log::Metadata) -> bool + Send + Sync + 'static,
+) {
+    make_writer(LogKind::Main)
+}
+
+pub fn create_easytier_writer() -> (
+    DailyLogWriter,
+    impl Fn(&log::Metadata) -> bool + Send + Sync + 'static,
+) {
+    make_writer(LogKind::Easytier)
 }
 
 pub fn initialize(app: &AppHandle) {
@@ -199,22 +274,8 @@ pub fn initialize(app: &AppHandle) {
         log::info!("日志目录: {}", dir.display());
 
         // Drain any startup buffer into today's log file
-        if let Ok(mut inner) = state.inner.lock() {
-            let today = today_date_str();
-            let file_path = dir.join(format!("{APP_LOG_PREFIX}_{today}.log"));
-            if let Ok(mut file) = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&file_path)
-            {
-                if !inner.startup_buffer.is_empty() {
-                    let _ = file.write_all(&inner.startup_buffer);
-                    inner.startup_buffer.clear();
-                }
-                inner.current_file = Some(file);
-                inner.current_date = Some(today);
-            }
-        }
+        drain_startup_buffer(&state, &dir, LogKind::Main);
+        drain_startup_buffer(&state, &dir, LogKind::Easytier);
 
         let _ = auto_cleanup(&dir);
     }
@@ -227,6 +288,25 @@ pub fn initialize(app: &AppHandle) {
         state
             .active_level
             .store(level as usize as u8, Ordering::Release);
+    }
+}
+
+fn drain_startup_buffer(state: &LogState, dir: &Path, kind: LogKind) {
+    if let Ok(mut inner) = state.inner_for(kind).lock() {
+        let today = today_date_str();
+        let file_path = dir.join(format!("{}_{}.log", kind.prefix(), today));
+        if let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file_path)
+        {
+            if !inner.startup_buffer.is_empty() {
+                let _ = file.write_all(&inner.startup_buffer);
+                inner.startup_buffer.clear();
+            }
+            inner.current_file = Some(file);
+            inner.current_date = Some(today);
+        }
     }
 }
 
@@ -333,6 +413,7 @@ pub fn get_log_info(app: &AppHandle) -> Result<LogInfo, String> {
 
     let today = today_date_str();
     let today_log_path = log_dir.join(format!("{APP_LOG_PREFIX}_{today}.log"));
+    let easytier_log_path = log_dir.join(format!("{EASYTIER_LOG_PREFIX}_{today}.log"));
 
     let mut total_size_bytes = 0u64;
     let mut files = Vec::new();
@@ -373,6 +454,7 @@ pub fn get_log_info(app: &AppHandle) -> Result<LogInfo, String> {
 
     Ok(LogInfo {
         today_log_path: today_log_path.to_string_lossy().to_string(),
+        easytier_log_path: easytier_log_path.to_string_lossy().to_string(),
         log_dir: log_dir.to_string_lossy().to_string(),
         total_size_bytes,
         file_count: files.len(),
@@ -392,6 +474,11 @@ pub fn clear_logs(app: &AppHandle) -> Result<LogInfo, String> {
     let log_dir = configured_log_dir(app)?;
 
     if let Ok(mut inner) = state.inner.lock() {
+        inner.current_file = None;
+        inner.current_date = None;
+        inner.startup_buffer.clear();
+    }
+    if let Ok(mut inner) = state.easytier_inner.lock() {
         inner.current_file = None;
         inner.current_date = None;
         inner.startup_buffer.clear();
@@ -507,8 +594,11 @@ pub fn auto_cleanup(log_dir: &Path) -> io::Result<()> {
 
 fn parse_date_from_file_name(file_name: &str) -> Option<NaiveDate> {
     let name_without_ext = file_name.strip_suffix(".log")?;
+    // 两种前缀（your-szu-life / your-szu-life-easytier）都以 `_YYYY-MM-DD` 结尾，
+    // 取最后一个下划线之后的日期段即可。
     let date_part = name_without_ext
-        .strip_prefix(&format!("{APP_LOG_PREFIX}_"))
+        .rsplit_once('_')
+        .map(|(_, date)| date)
         .unwrap_or(name_without_ext);
 
     // Matches YYYY-MM-DD
@@ -531,6 +621,10 @@ mod tests {
             Some(NaiveDate::from_ymd_opt(2026, 10, 25).unwrap())
         );
         assert_eq!(
+            parse_date_from_file_name("your-szu-life-easytier_2026-10-25.log"),
+            Some(NaiveDate::from_ymd_opt(2026, 10, 25).unwrap())
+        );
+        assert_eq!(
             parse_date_from_file_name("2026-10-25.log"),
             Some(NaiveDate::from_ymd_opt(2026, 10, 25).unwrap())
         );
@@ -538,7 +632,10 @@ mod tests {
     }
 
     fn metadata<'a>(level: log::Level, target: &'a str) -> log::Metadata<'a> {
-        log::MetadataBuilder::new().level(level).target(target).build()
+        log::MetadataBuilder::new()
+            .level(level)
+            .target(target)
+            .build()
     }
 
     /// 默认保留级别下屏蔽 EasyTier peer center 的重试 ERROR；用户主动降级到
@@ -640,14 +737,54 @@ mod tests {
     fn quiet_targets_only_let_warn_and_above_through() {
         let info = log::Metadata::builder()
             .level(log::Level::Info)
-            .target("easytier_core::peer_manager")
+            .target("your_szu_life::mesh")
             .build();
+        let warn = log::Metadata::builder()
+            .level(log::Level::Warn)
+            .target("your_szu_life::mesh")
+            .build();
+        assert!(!quiet_targets(&info));
+        assert!(quiet_targets(&warn));
+    }
+
+    #[test]
+    fn easytier_stdio_env_only_enables_on_one() {
+        assert!(easytier_stdio_from_env(Ok("1".to_string())));
+        assert!(!easytier_stdio_from_env(Ok("0".to_string())));
+        assert!(!easytier_stdio_from_env(Ok("true".to_string())));
+        assert!(!easytier_stdio_from_env(Err(
+            std::env::VarError::NotPresent
+        )));
+    }
+
+    /// EasyTier 日志默认不进实时目标（Stdout/Webview），只写文件；这段判断不受
+    /// `SZU_LOG_EASYTIER_STDIO` 之外的影响，用全局状态默认值验证即可。
+    #[test]
+    fn quiet_targets_excludes_easytier_by_default() {
         let warn = log::Metadata::builder()
             .level(log::Level::Warn)
             .target("easytier_core::peer_manager")
             .build();
-        assert!(!quiet_targets(&info));
-        assert!(quiet_targets(&warn));
+        // 该测试默认不设环境变量，因此 EasyTier 日志应被实时目标过滤掉；
+        // 文件过滤器仍会保留（见 file_filters_split_easytier_from_app_logs）。
+        assert!(!quiet_targets(&warn));
+    }
+
+    /// 主文件与 EasyTier 文件的过滤器对同一条记录必须互斥：EasyTier target 只进
+    /// EasyTier 文件，应用 target 只进主文件，两个文件合起来不丢记录。
+    #[test]
+    fn file_filters_split_easytier_from_app_logs() {
+        let (_, main_filter) = create_daily_writer();
+        let (_, easytier_filter) = create_easytier_writer();
+
+        // 用 Warn 级别：默认保留级别（Warn）下一定放行，不需要改动全局 active_level。
+        let app = metadata(log::Level::Warn, "your_szu_life::mesh");
+        let easytier = metadata(log::Level::Warn, "easytier_core::peer_manager");
+
+        assert!(main_filter(&app));
+        assert!(!easytier_filter(&app));
+        assert!(!main_filter(&easytier));
+        assert!(easytier_filter(&easytier));
     }
 
     #[test]

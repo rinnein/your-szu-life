@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
 use super::devices::MeshDeviceView;
+use super::management_rpc::{self, MeshManagementRpcView};
 use super::{status, MeshStatusView, MeshStore};
 
 #[tauri::command]
@@ -50,5 +51,20 @@ pub fn set_mesh_device_name(
         .map_err(|error| format!("保存设备名称失败: {error}"))?;
     let view = status(&store);
     let _ = app.emit(super::STATUS_EVENT, view.clone());
+    Ok(view)
+}
+
+#[tauri::command]
+pub fn get_mesh_management_rpc() -> MeshManagementRpcView {
+    management_rpc::view()
+}
+
+#[tauri::command]
+pub async fn set_mesh_management_rpc(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<MeshManagementRpcView, String> {
+    let view = management_rpc::set(enabled).await?;
+    management_rpc::emit(&app, &view);
     Ok(view)
 }

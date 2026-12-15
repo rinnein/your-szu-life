@@ -58,3 +58,19 @@ describe("material component narrow screen layout contract", () => {
     );
   });
 });
+
+describe("adaptive tabs narrow screen layout contract", () => {
+  // 窄档触发器里的「标签：当前项」是 nowrap，内容宽度会作为 min-content 贡献
+  // 传给祖先的隐式 auto 栅格列，把整页撑宽；min-width: 0 对此无效，只能靠
+  // inline-size 容器化切断内容对自身横向尺寸的影响。
+  it("keeps both adaptive modes from inflating ancestor grid tracks", () => {
+    expect(styles).toMatch(/\.adaptive-tabs-strip-container\s*\{[^}]*contain:\s*inline-size/);
+    expect(styles).toMatch(/\.adaptive-tabs-container\s*\{[^}]*contain:\s*inline-size/);
+  });
+
+  it("gives the campus network page a shrinkable single column", () => {
+    expect(styles).toMatch(
+      /\.campus-network-layout\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    );
+  });
+});

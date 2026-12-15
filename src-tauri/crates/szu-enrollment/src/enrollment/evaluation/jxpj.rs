@@ -116,7 +116,11 @@ impl JxpjClient {
                     .get(reqwest::header::LOCATION)
                     .and_then(|value| value.to_str().ok())
                     .ok_or_else(|| Error::new(Failure::Protocol, "评教登录跳转缺少目标地址"))?;
-                url = resolve_url(&url, location)?;
+                let next = resolve_url(&url, location)?;
+                if !self.on_platform(&next) {
+                    return Err(campus_gate_error());
+                }
+                url = next;
                 continue;
             }
             if !status.is_success() {
@@ -126,8 +130,8 @@ impl JxpjClient {
                 .text()
                 .map_err(|_| Error::new(Failure::Network, "评教登录响应读取中断"))?;
             if let Some(next) = js_redirect(&body) {
-                if !next.starts_with(&self.auth) {
-                    return Err(session_error());
+                if !self.on_platform(&next) {
+                    return Err(campus_gate_error());
                 }
                 url = next;
                 continue;
@@ -139,6 +143,21 @@ impl JxpjClient {
             return self.account();
         }
         Err(session_error())
+    }
+
+    /// 该地址是否仍在评教服务或统一认证上。
+    ///
+    /// 校外访问时网关（不是评教服务本身）会把人导向 `www1.szu.edu.cn` 一类的
+    /// 校外访问提醒页：那不是平台响应，必须按「校园网限制」报错，而不是把它
+    /// 当成接口格式变化或会话失效。
+    fn on_platform(&self, url: &str) -> bool {
+        let Some(host) = host_of(url) else {
+            return true;
+        };
+        let matches = |other: &str| {
+            host_of(other).is_some_and(|candidate| candidate.eq_ignore_ascii_case(&host))
+        };
+        matches(&self.base) || matches(&self.auth)
     }
 
     /// `sso/login`：确认登录态、取当前学期与学生评教角色。
@@ -255,9 +274,24 @@ impl JxpjClient {
             .map_err(|_| Error::new(Failure::Network, "评教平台暂时无法访问"))?;
         self.capture_csrf(&response);
         let status = response.status();
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         let body = response
             .text()
             .map_err(|_| Error::new(Failure::Network, "评教接口响应读取中断"))?;
+        if status.is_redirection() {
+            // 接口请求不跟随跳转：被导向平台之外就是校外访问提醒页，说明没连校园网。
+            let target = location
+                .as_deref()
+                .and_then(|location| resolve_url(url, location).ok());
+            return match target {
+                Some(target) if !self.on_platform(&target) => Err(campus_gate_error()),
+                _ => Err(Error::new(Failure::Protocol, "评教接口请求被意外重定向")),
+            };
+        }
         if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
             return Err(session_error());
         }
@@ -286,6 +320,24 @@ fn session_error() -> Error {
         Failure::Session,
         "统一认证会话已失效，请重新登录应用",
     )
+}
+
+/// 校外访问时平台（经由网关）拒绝服务。
+///
+/// 校外访问校内系统会被网关导向 `www1.szu.edu.cn` 一类提醒页，平台本身
+/// 没有任何响应；这类失败必须说清是「校园网限制」，不能报成格式变化。
+const CAMPUS_ONLY_MESSAGE: &str =
+    "评教平台只对校园网开放：请先连接校园网，或让在校设备开启「同账户校园网共享」后重试";
+
+fn campus_gate_error() -> Error {
+    Error::new(Failure::Network, CAMPUS_ONLY_MESSAGE)
+}
+
+/// 取 URL 的主机名（小写由比较端处理）。
+fn host_of(raw: &str) -> Option<String> {
+    reqwest::Url::parse(raw)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
 }
 
 fn ensure_ok(value: &Value) -> Result<()> {

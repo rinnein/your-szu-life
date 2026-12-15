@@ -544,3 +544,56 @@ fn end_to_end_login_overview_and_submit() {
     assert_eq!(logins, 1);
 }
 
+
+#[test]
+fn off_campus_gate_redirect_reports_campus_restriction() {
+    // 校外访问评教平台会被网关 302 到 www1.szu.edu.cn 的提醒页；
+    // 这既不是「接口格式变化」也不是「会话失效」，必须报校园网限制。
+    let server = Server::start("127.0.0.1", |_base| {
+        |_method: &str, _path: &str, _body: &str| {
+            (
+                302,
+                vec![(
+                    "Location".to_string(),
+                    "https://www1.szu.edu.cn/notice".to_string(),
+                )],
+                String::new(),
+            )
+        }
+    });
+    let client = JxpjClient::new(&server.base, "https://authserver.szu.edu.cn", empty_jar())
+        .expect("client");
+    let error = client.bootstrap().expect_err("gate redirect");
+    assert!(error.message.contains("校园网"), "{}", error.message);
+}
+
+#[test]
+fn api_redirect_to_off_campus_notice_reports_campus_restriction() {
+    // 登录页正常返回，但接口请求被网关重定向到提醒页（校外）；
+    // request() 不跟随跳转，必须识别出平台外的目标。
+    let server = Server::start("127.0.0.1", |_base| {
+        move |method: &str, path: &str, _body: &str| match (method, path) {
+            ("GET", path) if path.starts_with("/sso/szulogin") => (
+                200,
+                vec![(
+                    "Content-Type".to_string(),
+                    "text/html;charset=UTF-8".to_string(),
+                )],
+                "<!DOCTYPE html><html></html>".to_string(),
+            ),
+            ("GET", "/sso/login") => (
+                302,
+                vec![(
+                    "Location".to_string(),
+                    "https://www1.szu.edu.cn/notice".to_string(),
+                )],
+                String::new(),
+            ),
+            _ => (404, Vec::new(), String::new()),
+        }
+    });
+    let client = JxpjClient::new(&server.base, "https://authserver.szu.edu.cn", empty_jar())
+        .expect("client");
+    let error = client.bootstrap().expect_err("api gate redirect");
+    assert!(error.message.contains("校园网"), "{}", error.message);
+}
