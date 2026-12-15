@@ -19,8 +19,8 @@ name: Build and publish packages
 # 不限制的话推一次分支就会跑整套构建并覆盖 canary release。
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [ main ]
+    tags: [ "v*" ]
   workflow_dispatch:
 
 permissions:
@@ -42,7 +42,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up vp
-        uses: voidzero-dev/setup-vp@v1.22.0
+        uses: voidzero-dev/setup-vp@v1.22.1
 
       - name: Read version from package.json
         id: version
@@ -111,7 +111,7 @@ jobs:
     # 构建步骤与 PR 构建共用，见 build-packages.yml。这里的入口都是可信事件
     # （main push / 版本 tag / 手动触发），所以直接用仓库正式签名。
     # 复用 canary 资产时整个构建被跳过，publish 改从 canary release 取资产。
-    needs: [detect]
+    needs: [ detect ]
     if: needs.detect.outputs.reuse != 'true'
     permissions:
       contents: read
@@ -122,7 +122,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [detect, packages]
+    needs: [ detect, packages ]
     # packages 被跳过（复用 canary 资产）时也要继续发布，否则正式版发不出去。
     if: >-
       ${{
@@ -146,7 +146,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up vp
-        uses: voidzero-dev/setup-vp@v1.22.0
+        uses: voidzero-dev/setup-vp@v1.22.1
 
       - name: Download this run's packages
         if: needs.detect.outputs.reuse != 'true'
@@ -271,7 +271,7 @@ jobs:
   # 长期 PAT。任一凭据缺失时跳过派发，不影响 release 本身的发布。
   aur:
     name: Publish to AUR
-    needs: [publish, detect]
+    needs: [ publish, detect ]
     # AUR 的 your-szu-life-bin 只吃 canary：复用 canary 资产的 tag push 里，
     # canary 渠道在 main push 那次已经发布并派发过 AUR，这里再派发是重复劳动。
     if: >-
@@ -344,7 +344,7 @@ jobs:
   # canary 都会被镜像；失败不影响已经发出去的 release。
   sync-cnb:
     name: Trigger CNB sync
-    needs: [publish]
+    needs: [ publish ]
     # 复用 canary 资产的 tag push 里 packages 被跳过，GitHub 的 skip 会沿
     # needs 传递闭包扩散（publish 靠自己的 !cancelled() 才幸免，但跳过的
     # packages 仍在 sync-cnb 的闭包里）：不写显式条件时隐式 success() 会把

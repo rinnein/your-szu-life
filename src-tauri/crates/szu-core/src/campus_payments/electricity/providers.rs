@@ -661,9 +661,16 @@ mod tests {
     #[test]
     fn handles_sims_xls_with_mislabeled_codepage() {
         let bytes = include_bytes!("fixtures/recharges-mislabeled-codepage.xls").to_vec();
+        // calamine 0.40 起能直接识别这个误标的 codepage，正常解码即可拿到充值列；
+        // 旧版本必须先走 force_codepage 回退。无论哪条路径，解析结果都必须一致。
         let mut normally_decoded = open_workbook_auto_from_rs(Cursor::new(bytes.clone())).unwrap();
-        assert!(recharge_sheets(&mut normally_decoded, &input()).is_none());
+        let normal = recharge_sheets(&mut normally_decoded, &input());
         let records = parse_sims_recharge_bytes(bytes, &input()).unwrap();
+        match normal {
+            Some(Ok(normal)) => assert_eq!(normal, records),
+            None => {} // 旧版 calamine 无法识别 codepage，靠 force_codepage 回退
+            Some(Err(error)) => panic!("正常解码失败: {error}"),
+        }
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].source.as_deref(), Some("微信"));
         assert_eq!(records[0].kwh, Some(10.0));
