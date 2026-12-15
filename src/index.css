@@ -442,6 +442,7 @@ p {
 
 .campus-network-layout {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 24px;
 }
 
@@ -2583,12 +2584,20 @@ m-card {
 }
 
 /* ---------- AdaptiveTabs 自适应标签切换器 ---------- */
+/* 两种形态的宽度都该由外层容器给出，选项文字（尤其窄档触发器里不换行的
+ * 「标签：当前项」）不能反过来抬高自己的最小宽度：`contain: inline-size`
+ * 把对祖先的 min-content 贡献清零，隐式 auto 栅格列才不会跟着涨宽。 */
+.adaptive-tabs {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
 .adaptive-tabs-strip-container {
   position: relative;
   width: 100%;
   display: flex;
   align-items: center;
   min-width: 0;
+  contain: inline-size;
 }
 .adaptive-tabs-scroll-btn {
   position: absolute;
@@ -2637,6 +2646,7 @@ m-card {
   width: 100%;
   margin-block-end: 0.5rem;
   overflow: visible !important;
+  contain: inline-size;
 }
 [data-adaptive-mode="dropdown"] {
   overflow: visible !important;
