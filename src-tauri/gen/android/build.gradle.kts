@@ -34,11 +34,9 @@ tasks.register("clean").configure {
 }
 
 
-// Tauri 2.12's AppPlugin installs an always-enabled fallback even when
-// WryActivity.handleBackNavigation is false. Give this app ownership without
-// modifying Cargo's registry or relying on private AndroidX reflection. The
-// same patch also replaces the deprecated Activity.onBackPressed() dispatch
-// with the OnBackPressedDispatcher call it forwards to.
+// Tauri's AppPlugin can take over back handling when its WebView has history.
+// Keep app-owned Activities on the state-aware application handler instead,
+// and route Tauri's fallback through AndroidX's dispatcher API.
 project(":tauri-android") {
     val upstream = layout.projectDirectory.file("src/main/java/app/tauri/AppPlugin.kt")
     val generated = layout.buildDirectory.dir("generated/szu-back-navigation")
@@ -49,13 +47,14 @@ project(":tauri-android") {
             val source = upstream.asFile.readText().replace("\r\n", "\n")
             val hash = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(source.toByteArray()).joinToString("") { "%02x".format(it) }
-            check(hash == "087ae5fb739031d886365aeed1c27bde043c5f7d00f892050662bc602e7451b4") {
+            check(hash == "38087483770c76263ddea51a609fad1138670f1ae100bf1ff1d705821bc13ae7") {
                 "Tauri AppPlugin changed: review the predictive-back compatibility patch before building."
             }
             val patched = source
                 .replace(
-                    "object : OnBackPressedCallback(true)",
-                    "object : OnBackPressedCallback(activity !is AppBackNavigationOwner)",
+                    "callback.isEnabled = hasListener(BACK_BUTTON_EVENT) || webView?.canGoBack() == true",
+                    "callback.isEnabled = activity !is AppBackNavigationOwner &&\n" +
+                        "        (hasListener(BACK_BUTTON_EVENT) || webView?.canGoBack() == true)",
                 )
                 .replace(
                     "this@AppPlugin.activity.onBackPressed()",
