@@ -96,6 +96,16 @@ fn test_all_tools_registered() {
     assert!(tool_names.contains(&"oj_get_records"));
     assert!(tool_names.contains(&"oj_get_result"));
     assert!(tool_names.contains(&"oj_submit_code"));
+    assert!(tool_names.contains(&"oj_save_review"));
+    assert!(tool_names.contains(&"oj_save_review_comment"));
+    assert!(tool_names.contains(&"oj_export_contest_grades"));
+
+    let save_review = tools
+        .iter()
+        .find(|tool| tool.name == "oj_save_review")
+        .unwrap();
+    let required = save_review.input_schema["required"].as_array().unwrap();
+    assert!(!required.iter().any(|field| field == "scores"));
 
     // 7. OCR 模块工具
     assert!(tool_names.contains(&"ocr_recognize_image"));

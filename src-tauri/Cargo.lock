@@ -8225,6 +8225,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust_xlsxwriter"
+version = "0.105.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2eedbb371a442ed16337a70bcbe143a1a4a2ecea6b0339dd0a62aa763a10604a"
+dependencies = [
+ "zip 9.9.0",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9577,7 +9586,7 @@ dependencies = [
 
 [[package]]
 name = "szu-ai"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "futures-util",
  "http",
@@ -9596,7 +9605,7 @@ dependencies = [
 
 [[package]]
 name = "szu-app-content"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "flate2",
  "image",
@@ -9618,7 +9627,7 @@ dependencies = [
 
 [[package]]
 name = "szu-build-support"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "dotenvy",
  "serde_json",
@@ -9626,7 +9635,7 @@ dependencies = [
 
 [[package]]
 name = "szu-core"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "android-native-keyring-store",
  "base16384",
@@ -9681,7 +9690,7 @@ dependencies = [
 
 [[package]]
 name = "szu-download"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -9705,7 +9714,7 @@ dependencies = [
 
 [[package]]
 name = "szu-enrollment"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -9735,7 +9744,7 @@ dependencies = [
 
 [[package]]
 name = "szu-jxxk"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -9756,7 +9765,7 @@ dependencies = [
 
 [[package]]
 name = "szu-lms"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "chrono",
  "cookie_store",
@@ -9774,7 +9783,7 @@ dependencies = [
 
 [[package]]
 name = "szu-mesh"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "argon2",
  "async-trait",
@@ -9804,15 +9813,17 @@ dependencies = [
 
 [[package]]
 name = "szu-oj"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "base64 0.23.1",
+ "calamine",
  "chrono",
  "cookie_store",
  "image",
  "log",
  "reqwest",
  "reqwest_cookie_store",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -9830,7 +9841,7 @@ dependencies = [
 
 [[package]]
 name = "szu-runtime"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "ddddocr-core",
  "ddddocr-tract2",
@@ -9849,7 +9860,7 @@ dependencies = [
 
 [[package]]
 name = "szu-signin"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -9875,7 +9886,7 @@ dependencies = [
 
 [[package]]
 name = "szu-timetable"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "chrono",
  "jni 0.21.1",
@@ -9896,7 +9907,7 @@ dependencies = [
 
 [[package]]
 name = "szu-todos"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "chrono",
  "log",
@@ -9919,7 +9930,7 @@ dependencies = [
 
 [[package]]
 name = "szu-uooc"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "agent-client-protocol",
  "base64 0.23.1",
@@ -12722,7 +12733,7 @@ dependencies = [
 
 [[package]]
 name = "your-szu-life"
-version = "0.18.6"
+version = "0.18.7"
 dependencies = [
  "axum",
  "base64 0.23.1",
