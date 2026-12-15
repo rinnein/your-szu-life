@@ -14,12 +14,13 @@ function isImageDataUri(value: string): boolean {
 }
 
 export function cleanHtml(html: string, base: string): string {
-  const fragment = DOMPurify.sanitize(html, {
-    RETURN_DOM_FRAGMENT: true,
-    USE_PROFILES: { html: true, mathMl: true },
-    FORBID_TAGS: ["form", "input", "button", "iframe", "style"],
-    FORBID_ATTR: ["style"],
-  });
+  const fragment =
+    DOMPurify.sanitize(html, {
+      RETURN_DOM_FRAGMENT: true,
+      USE_PROFILES: { html: true, mathMl: true },
+      FORBID_TAGS: ["form", "input", "button", "iframe", "style"],
+      FORBID_ATTR: ["style"],
+    }) ?? document.createDocumentFragment();
   for (const el of fragment.querySelectorAll("[href], [src]")) {
     for (const attr of ["href", "src"]) {
       const value = el.getAttribute(attr);
