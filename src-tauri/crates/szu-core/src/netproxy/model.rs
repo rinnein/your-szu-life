@@ -718,6 +718,9 @@ mod tests {
             "ehall.szu.edu.cn",
             "bkxk.szu.edu.cn",
             "webvpn.szu.edu.cn",
+            // 评教平台只对校园网开放，必须算校内资源（默认直连、校内 DNS 优先），
+            // 而不是在校外被送进代理再得到一个误导性的失败。
+            "jxpj.szu.edu.cn",
         ] {
             assert!(campus.campus.matches(host), "{host} 应算校内网");
         }

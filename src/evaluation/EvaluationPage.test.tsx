@@ -131,4 +131,38 @@ describe("EvaluationPage", () => {
     expect(screen.getByText(/统一认证会话已失效/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "开始评教" })).toBeDisabled();
   });
+
+  it("校外加载失败时说明校园网限制、统计留空并给出校园网入口", async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "evaluation_overview") {
+        throw "评教平台只对校园网开放：请先连接校园网，或让在校设备开启「同账户校园网共享」后重试";
+      }
+      return undefined;
+    });
+    render(<EvaluationPage />);
+
+    await waitFor(() => expect(screen.getByText("评教清单未能加载")).toBeInTheDocument());
+    expect(screen.getAllByText(/只对校园网开放/).length).toBeGreaterThan(0);
+    // 失败不再伪装成「正在读取」或「本学期没有评教任务」。
+    expect(screen.queryByText("正在读取…")).not.toBeInTheDocument();
+    expect(screen.queryByText("本学期没有评教任务")).not.toBeInTheDocument();
+    // 统计值留空，而不是把失败显示成 0。
+    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+    expect(screen.getByText("评教数据未加载，无法开始")).toBeInTheDocument();
+  });
+
+  it("校内加载失败保持中性文案，不引导去连校园网", async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "evaluation_overview") {
+        throw "评教平台暂时无法访问，请稍后重试";
+      }
+      return undefined;
+    });
+    render(<EvaluationPage />);
+
+    await waitFor(() => expect(screen.getByText("评教清单未能加载")).toBeInTheDocument());
+    expect(screen.queryByText(/校园网/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+  });
 });

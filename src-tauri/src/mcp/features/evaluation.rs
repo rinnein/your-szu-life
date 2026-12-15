@@ -20,7 +20,7 @@ pub struct EvaluationRunParams {
 impl UnifiedSzuMcpService {
     #[tool(
         name = "evaluation_list_pending",
-        description = "获取深大教学质量综合评价平台（jxpj.szu.edu.cn）当前学期的学生评教清单：每个评价目标的待评/已评记录、题目与选项、截止日期，以及「一键评教」将采用的评价档位说明。读取会通过统一认证自动建立评教会话，结果缓存 30 分钟。对应资源 your-szu-life://data/evaluation/pending"
+        description = "获取深大教学质量综合评价平台（jxpj.szu.edu.cn）当前学期的学生评教清单：每个评价目标的待评/已评记录、题目与选项、截止日期，以及「一键评教」将采用的评价档位说明。读取会通过统一认证自动建立评教会话，结果缓存 30 分钟。该平台只对校园网开放，校外未连接校园网时读取会失败并返回校园网提示。对应资源 your-szu-life://data/evaluation/pending"
     )]
     pub async fn evaluation_list_pending(&self) -> Result<String, String> {
         let app = self.app.clone();

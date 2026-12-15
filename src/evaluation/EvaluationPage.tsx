@@ -11,7 +11,7 @@ import {
   LuUsers,
 } from "react-icons/lu";
 import { errorMessage, useLatestRequest } from "../async-state";
-import { ModuleHeader, PageShell, SkeletonTable, StatCard } from "../components";
+import { EmptyState, ModuleHeader, PageShell, SkeletonTable, StatCard } from "../components";
 import { createTaskChannel } from "../tauri-channel";
 import { usePending } from "../use-pending";
 import { Banner, bindField, Chip, Disclosure, SettingList, SettingRow, toast } from "../ui";
@@ -83,6 +83,10 @@ export default function EvaluationPage() {
         : undefined;
   const loading = state.status === "loading";
   const running = pending.isPending("run");
+  const failed = state.status === "error";
+  // 校外访问会被网关导向提醒页，后端把它归为校园网限制并在文案里写明；
+  // 清单区的空态据此换成对应的说明。
+  const campusOnly = failed && state.message.includes("校园网");
 
   useEffect(() => {
     if (!overview || commentLoaded) return;
@@ -180,7 +184,7 @@ export default function EvaluationPage() {
       />
 
       <div className="mx-auto grid w-full max-w-[1100px] min-w-0 gap-5">
-        {state.status === "error" && (
+        {failed && (
           <Banner status="danger">
             <Banner.Title>评教数据加载失败</Banner.Title>
             <Banner.Description>
@@ -193,22 +197,22 @@ export default function EvaluationPage() {
         <div className="grid auto-rows-fr items-stretch gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard
             label="待评目标"
-            value={overview?.pendingTargets ?? 0}
+            value={overview ? overview.pendingTargets : "—"}
             icon={<LuClipboardCheck />}
             description="当前学期的评价批次"
           />
           <StatCard
             label="待评教师"
-            value={pendingCount}
+            value={overview ? pendingCount : "—"}
             icon={<LuUsers />}
-            color={pendingCount > 0 ? "warning" : "success"}
+            color={!overview ? "default" : pendingCount > 0 ? "warning" : "success"}
             description="每条课程-教师记录算一项"
           />
           <StatCard
             label="已过期记录"
-            value={overview?.expiredRecords ?? 0}
+            value={overview ? overview.expiredRecords : "—"}
             icon={<LuTriangleAlert />}
-            color={(overview?.expiredRecords ?? 0) > 0 ? "danger" : "default"}
+            color={overview && overview.expiredRecords > 0 ? "danger" : "default"}
             description="超过截止日期，无法再提交"
           />
           <StatCard
@@ -250,7 +254,9 @@ export default function EvaluationPage() {
               >
                 开始评教
               </Button>
-              {pendingCount === 0 && overview ? (
+              {!overview && failed ? (
+                <span className="text-xs text-muted">评教数据未加载，无法开始</span>
+              ) : pendingCount === 0 && overview ? (
                 <span className="text-xs text-muted">当前没有待评记录</span>
               ) : null}
             </div>
@@ -307,7 +313,7 @@ export default function EvaluationPage() {
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-semibold">评价清单</h2>
             <span className="text-xs text-muted">
-              {overview ? `${overview.targets.length} 个目标` : "正在读取…"}
+              {overview ? `${overview.targets.length} 个目标` : loading ? "正在读取…" : "尚未加载"}
             </span>
           </div>
 
@@ -317,6 +323,20 @@ export default function EvaluationPage() {
                 <SkeletonTable rows={4} cols={3} />
               </div>
             </Card>
+          ) : null}
+
+          {!overview && failed ? (
+            <EmptyState
+              variant="error"
+              icon={<LuTriangleAlert aria-hidden="true" />}
+              title="评教清单未能加载"
+              description={
+                campusOnly
+                  ? "教学评价平台只对校园网开放：请先连接校园网，或让在校设备开启「同账户校园网共享」后重试。"
+                  : "读取当前学期的评价清单失败，请稍后重试。"
+              }
+              onRetry={() => void reload(true)}
+            />
           ) : null}
 
           {overview && overview.targets.length === 0 && !loading ? (

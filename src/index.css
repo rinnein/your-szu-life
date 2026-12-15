@@ -2199,6 +2199,10 @@ m-top-app-bar::part(trailing) {
 
 .setting-row {
   display: flex;
+  /* 控件比剩余宽度宽时（典型是行内放 `m-text-field`）整行折成两行：
+   * 第一行图标 + 标题/说明，控件落到下一行；`m-switch` 这类窄控件
+   * 基尺寸很小，仍然留在同一行。 */
+  flex-wrap: wrap;
   align-items: center;
   gap: 16px;
   min-block-size: 56px;
@@ -2243,9 +2247,16 @@ m-top-app-bar::part(trailing) {
 
 .setting-row-control {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
   gap: 8px;
+  min-inline-size: 0;
+}
+
+/* 行内输入框跟随控件宽度收缩，不要用固有 280px 把说明文字挤成竖排。 */
+.setting-row-control > m-text-field {
+  flex: 1 1 auto;
+  min-inline-size: 0;
 }
 
 /* ---------- 卡片内分组 ---------- */

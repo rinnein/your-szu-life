@@ -62,10 +62,12 @@ mod tests {
             "http://172.31.221.67/images/a.png".into(),
             "http://net.szu.edu.cn/".into(),
             "http://oj.szu.edu.cn/problem/1".into(),
+            // 评教平台只对校园网开放：必须按校内目标直连。
+            "https://jxpj.szu.edu.cn/education-jxcp-service-web/sso/szulogin".into(),
             "https://github.com/a.png".into(),
             "http://8.8.8.8/a.png".into(),
             "not a url".into(),
         ]);
-        assert_eq!(results, vec![true, true, true, false, false, false]);
+        assert_eq!(results, vec![true, true, true, true, false, false, false]);
     }
 }
