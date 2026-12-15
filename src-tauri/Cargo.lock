@@ -9777,12 +9777,14 @@ name = "szu-mesh"
 version = "0.18.6"
 dependencies = [
  "argon2",
+ "async-trait",
  "axum",
  "base64 0.23.1",
  "chacha20poly1305",
  "chrono",
  "easytier",
  "easytier-core",
+ "hickory-resolver",
  "log",
  "loro",
  "rand 0.10.5",

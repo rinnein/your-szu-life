@@ -152,6 +152,10 @@ impl Node {
             tcp_udp: allocated.next().expect("已请求 2 个端口"),
             ws_quic: allocated.next().expect("已请求 2 个端口"),
         };
+        // 公共中继是唯一消费预置发现协议的地方：把 txt/srv/http(s) 展开成实际端点、去重，
+        // 避免 EasyTier 内建解析每次只随机取一个候选。
+        let fetch = super::discovery::HickoryHttpFetch::new();
+        let peers = super::discovery::expand_discovery_peers(&peers, &fetch).await;
         let toml = build_config_named(
             instance_name,
             identity,
@@ -450,7 +454,7 @@ fn preset_peers() -> Vec<String> {
 /// 形式的 `host:port` 与无端口的 `txt://` 发现域（端点由 DNS TXT/SRV 解析），
 /// 拒绝带凭据、路径或查询串的地址。`faketcp://` 不在白名单里：该 feature 未编译
 /// 进本应用（见 workspace `Cargo.toml` 的说明），连它只会在运行时失败。
-fn validate_peer_uri(raw: &str) -> Option<String> {
+pub(crate) fn validate_peer_uri(raw: &str) -> Option<String> {
     let raw = raw.trim();
     let url = reqwest::Url::parse(raw).ok()?;
     let scheme = url.scheme();

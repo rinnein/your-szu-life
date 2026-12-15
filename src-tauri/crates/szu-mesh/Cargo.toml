@@ -24,6 +24,8 @@ log = { workspace = true }
 chrono = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }
+hickory-resolver = { workspace = true }
+async-trait = { workspace = true }
 axum = { workspace = true }
 sha2 = { workspace = true }
 uuid = { workspace = true }
