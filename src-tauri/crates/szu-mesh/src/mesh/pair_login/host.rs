@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn pair_network_config_passes_easytier_validation() {
-        use crate::mesh::node::{build_config_named, MeshRole};
+        use crate::mesh::node::{build_config_named, ListenerPorts, MeshRole};
 
         let pair = PairSecret::from_hex(&"a".repeat(64)).unwrap();
         let toml = build_config_named(
@@ -418,10 +418,14 @@ mod tests {
             &pair.identity(),
             "测试设备",
             MeshRole::Client {
-                relay_peer: "ring://00000000-0000-0000-0000-000000000001",
+                listeners: ListenerPorts {
+                    tcp_udp: 54230,
+                    ws_quic: 54231,
+                },
+                peers: vec!["ring://00000000-0000-0000-0000-000000000001".to_string()],
             },
         );
-        assert!(toml.contains("listeners = []"));
+        assert!(toml.contains("listeners = [\"tcp://0.0.0.0:54230\""));
         let config =
             easytier_core::config::toml::TomlConfig::new_from_str(&toml).expect("配置应能解析");
         let manager = easytier::instance::factory::native_instance_manager();

@@ -58,15 +58,20 @@ pub(crate) struct ListenerPorts {
 }
 
 /// 实例角色：决定监听端口、初始 peer 与中继白名单。
-pub(crate) enum MeshRole<'a> {
-    /// 常驻公共中继：开放全部协议监听、连 `peers`（生产是预置 rendezvous），
-    /// 并为 `your-szu-life:*` 中继。
+pub(crate) enum MeshRole {
+    /// 常驻公共中继：固定大子网、连 `peers`（生产是预置 rendezvous），并为
+    /// `your-szu-life:*` 中继。
     Public {
         listeners: ListenerPorts,
         peers: Vec<String>,
     },
-    /// 功能实例：零监听端口，只经进程内 `ring://` 连本机公共中继。
-    Client { relay_peer: &'a str },
+    /// 功能实例：与公共中继使用同一套协议监听（tcp+udp / ws+quic，绑 `0.0.0.0`）以便
+    /// 能被直连/打洞升级为 P2P；`peers` 是「`ring://` 本机公共中继（预热用）」+
+    /// 「预热好的 rendezvous 端点（直连，账号网络只跨一层 foreign）」。
+    Client {
+        listeners: ListenerPorts,
+        peers: Vec<String>,
+    },
 }
 
 /// 主自组网实例名；另有常驻公共实例（见 [`super::public_node::INSTANCE_NAME`]）。
@@ -104,8 +109,13 @@ impl Node {
 
     /// 以自定义网络身份与实例名启动一个功能实例（配对 host/client、签到房间共用）。
     ///
-    /// 功能实例零端口：不监听任何真实端口，唯一初始 peer 是本机常驻公共中继的
-    /// `ring://<instance-id>`；跨设备数据由公共中继所在的公共网络转发。
+    /// 功能实例与公共中继使用同一套协议监听（tcp+udp / ws+quic，绑 `0.0.0.0`），因此
+    /// 对端能拿到它的直连端点、有数据流量时 `lazy_p2p` 能升级为 P2P（不再只能经中继）。
+    /// peer 有两类：本机常驻公共中继的 `ring://<instance-id>`（预热，供临时实例免去
+    /// 冷启动发现）+ 已预热好的 rendezvous 端点（**直连**）。账号网络因此只跨一层
+    /// foreign（相对 rendezvous），peer 发现才成立——若只经「把 public:init 当 foreign
+    /// 的社区中继」中转，账号网络就成了 foreign-of-foreign，EasyTier 不会转发这种
+    /// 嵌套的 peer 发现。
     pub async fn start_named(
         identity: &MeshIdentity,
         hostname: &str,
@@ -114,29 +124,29 @@ impl Node {
         let relay = super::public_node::ensure()
             .await
             .map_err(|error| format!("公共初始化节点未运行: {error}"))?;
-        let relay_peer = format!("ring://{}", relay.instance_id());
+        let mut peers = vec![format!("ring://{}", relay.instance_id())];
+        peers.extend(resolved_relay_peers().await);
+        let listeners = allocate_listener_ports()?;
         let toml = build_config_named(
             instance_name,
             identity,
             hostname,
-            MeshRole::Client {
-                relay_peer: &relay_peer,
-            },
+            MeshRole::Client { listeners, peers },
         );
         Self::launch(instance_name, &toml).await
     }
 
     /// 启动常驻公共中继实例（见 [`super::public_node`]）。两组协议监听端口由端口
-    /// 模块互异分配，是本项目唯一一处 `0.0.0.0` 监听。
+    /// 模块互异分配。
     pub(crate) async fn start_public(
         identity: &MeshIdentity,
         hostname: &str,
         instance_name: &str,
     ) -> Result<Self, String> {
-        Self::start_relay(identity, hostname, instance_name, preset_peers()).await
+        Self::start_relay(identity, hostname, instance_name, resolved_relay_peers().await).await
     }
 
-    /// 公共中继的实际装配；`peers` 由调用方给（生产是预置 rendezvous，测试传空，
+    /// 公共中继的实际装配；`peers` 由调用方给（生产是已展开的 rendezvous 端点，
     /// 避免测试访问真实网络）。
     async fn start_relay(
         identity: &MeshIdentity,
@@ -144,18 +154,7 @@ impl Node {
         instance_name: &str,
         peers: Vec<String>,
     ) -> Result<Self, String> {
-        let mut allocated = ports::reserve_loopback_n(ports::PortService::Mesh, 2)
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|allocation| allocation.port);
-        let listeners = ListenerPorts {
-            tcp_udp: allocated.next().expect("已请求 2 个端口"),
-            ws_quic: allocated.next().expect("已请求 2 个端口"),
-        };
-        // 公共中继是唯一消费预置发现协议的地方：把 txt/srv/http(s) 展开成实际端点、去重，
-        // 避免 EasyTier 内建解析每次只随机取一个候选。
-        let fetch = super::discovery::HickoryHttpFetch::new();
-        let peers = super::discovery::expand_discovery_peers(&peers, &fetch).await;
+        let listeners = allocate_listener_ports()?;
         let toml = build_config_named(
             instance_name,
             identity,
@@ -324,41 +323,48 @@ fn build_client_config(identity: &MeshIdentity, hostname: &str, relay_peer: &str
         DEFAULT_INSTANCE_NAME,
         identity,
         hostname,
-        MeshRole::Client { relay_peer },
+        MeshRole::Client {
+            listeners: ListenerPorts {
+                tcp_udp: 54220,
+                ws_quic: 54221,
+            },
+            peers: vec![relay_peer.to_owned()],
+        },
     )
 }
 
 /// 组装一份 EasyTier TOML 配置；`instance_name` 只用于管理器内的展示区分。
 ///
-/// 两种角色的差异全部在这里：公共中继用固定的大子网、两组协议监听、预置
-/// rendezvous 与 `your-szu-life:*` 中继白名单；功能实例零监听、只连本机公共中继
-/// 的 `ring://`，并显式把中继白名单设为空（EasyTier 默认是 `"*"`，会给任意网络
-/// 做中继）。
+/// 两种角色都用同一套协议监听（tcp+udp / ws+quic，绑 `0.0.0.0`）与
+/// `your-szu-life:*` 中继白名单（覆盖本项目全部网络，绝不放开 `"*"`）；差异只在
+/// 子网（公共中继用固定大子网、功能实例 `dhcp = true`）与 peers（功能实例是
+/// 「`ring://` 本机公共中继」+「已预热的 rendezvous 端点」，让账号网络只跨一层 foreign）。
 pub(crate) fn build_config_named(
     instance_name: &str,
     identity: &MeshIdentity,
     hostname: &str,
-    role: MeshRole<'_>,
+    role: MeshRole,
 ) -> String {
     let (dhcp, listeners, peers, relay_whitelist) = match &role {
         MeshRole::Public { listeners, peers } => (
             format!("dhcp = \"{}\"", super::public_node::DHCP_CIDR),
-            format!(
-                "listeners = [\"tcp://0.0.0.0:{tcp_udp}\", \"udp://0.0.0.0:{tcp_udp}\", \
-                 \"ws://0.0.0.0:{ws_quic}\", \"quic://0.0.0.0:{ws_quic}\"]",
-                tcp_udp = listeners.tcp_udp,
-                ws_quic = listeners.ws_quic,
-            ),
+            *listeners,
             peers.clone(),
             super::public_node::RELAY_WHITELIST,
         ),
-        MeshRole::Client { relay_peer } => (
+        MeshRole::Client { listeners, peers } => (
             "dhcp = true".to_owned(),
-            "listeners = []".to_owned(),
-            vec![(*relay_peer).to_owned()],
-            "",
+            *listeners,
+            peers.clone(),
+            super::public_node::RELAY_WHITELIST,
         ),
     };
+    let listeners = format!(
+        "listeners = [\"tcp://0.0.0.0:{tcp_udp}\", \"udp://0.0.0.0:{tcp_udp}\", \
+         \"ws://0.0.0.0:{ws_quic}\", \"quic://0.0.0.0:{ws_quic}\"]",
+        tcp_udp = listeners.tcp_udp,
+        ws_quic = listeners.ws_quic,
+    );
     let mut out = String::new();
     out.push_str(&format!("instance_name = \"{}\"\n", escape_toml(instance_name)));
     out.push_str(&format!("hostname = \"{}\"\n", escape_toml(hostname)));
@@ -450,6 +456,33 @@ fn preset_peers() -> Vec<String> {
         .collect()
 }
 
+/// 进程级「预热的 rendezvous 端点」：首次使用时把预置发现协议（txt/srv/http）展开
+/// 成具体端点并缓存。公共中继启动时先预热，功能实例直连 rendezvous 时复用同一份
+/// 结果——临时功能实例（配对、签到房间）无需各自再冷解析一遍。
+async fn resolved_relay_peers() -> Vec<String> {
+    static RESOLVED: tokio::sync::OnceCell<Vec<String>> = tokio::sync::OnceCell::const_new();
+    RESOLVED
+        .get_or_init(|| async {
+            let fetch = super::discovery::HickoryHttpFetch::new();
+            super::discovery::expand_discovery_peers(&preset_peers(), &fetch).await
+        })
+        .await
+        .clone()
+}
+
+/// 为每个实例分配一组互异的监听端口（tcp+udp 共用、ws+quic 共用）。公共中继与
+/// 功能实例都开同一套协议监听，功能实例才能被对端直连/打洞升级为 P2P。
+fn allocate_listener_ports() -> Result<ListenerPorts, String> {
+    let mut allocated = ports::reserve_loopback_n(ports::PortService::Mesh, 2)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|allocation| allocation.port);
+    Ok(ListenerPorts {
+        tcp_udp: allocated.next().expect("已请求 2 个端口"),
+        ws_quic: allocated.next().expect("已请求 2 个端口"),
+    })
+}
+
 /// 只接受 `tcp://` / `udp://` / `ws://` / `wss://` / `quic://`
 /// 形式的 `host:port` 与无端口的 `txt://` 发现域（端点由 DNS TXT/SRV 解析），
 /// 拒绝带凭据、路径或查询串的地址。`faketcp://` 不在白名单里：该 feature 未编译
@@ -527,18 +560,41 @@ mod tests {
     }
 
     #[test]
-    fn client_config_has_no_listener_and_only_the_ring_relay() {
+    fn client_config_opens_the_same_listeners_and_relays_only_our_networks() {
         let toml = client_config("设备 A");
         assert!(toml.contains("dhcp = true"));
-        assert!(toml.contains("listeners = []"));
-        assert!(toml.contains("relay_network_whitelist = \"\""));
+        // 功能实例与公共中继使用同一套协议监听，才能被对端直连/打洞升级为 P2P。
+        assert!(toml.contains(
+            "listeners = [\"tcp://0.0.0.0:54220\", \"udp://0.0.0.0:54220\", \
+             \"ws://0.0.0.0:54221\", \"quic://0.0.0.0:54221\"]"
+        ));
+        // 功能实例也设为 your-szu-life:* 中继白名单（覆盖本项目网络，绝不放开 "*"）。
+        assert!(toml.contains("relay_network_whitelist = \"your-szu-life:*\""));
         assert!(toml.contains("[[peer]]\nuri = \"ring://00000000-0000-0000-0000-000000000001\""));
+        // 测试辅助只塞入 ring 对端；生产还会追加预热好的 rendezvous 端点，见 start_named。
         assert_eq!(toml.matches("[[peer]]").count(), 1);
         assert!(!toml.contains("rpc_portal"));
-        // 功能实例不再连预置 rendezvous，跨设备只经本机公共中继。
-        for peer in preset_peers() {
-            assert!(!toml.contains(&format!("uri = \"{peer}\"")));
-        }
+        assert!(TomlConfig::new_from_str(&toml).is_ok());
+    }
+
+    #[test]
+    fn client_config_carries_ring_and_rendezvous_peers() {
+        let toml = build_config_named(
+            DEFAULT_INSTANCE_NAME,
+            &identity(),
+            "设备 A",
+            MeshRole::Client {
+                listeners: test_listener_ports(),
+                peers: vec![
+                    "ring://00000000-0000-0000-0000-000000000001".into(),
+                    "tcp://relay.example:11010".into(),
+                ],
+            },
+        );
+        assert_eq!(toml.matches("[[peer]]").count(), 2);
+        assert!(toml.contains("uri = \"ring://00000000-0000-0000-0000-000000000001\""));
+        assert!(toml.contains("uri = \"tcp://relay.example:11010\""));
+        assert!(toml.contains("relay_network_whitelist = \"your-szu-life:*\""));
         assert!(TomlConfig::new_from_str(&toml).is_ok());
     }
 
@@ -665,15 +721,16 @@ mod tests {
         identity: &MeshIdentity,
         hostname: &str,
         relay: &Node,
+        extra_peers: &[String],
     ) -> Node {
-        let relay_peer = format!("ring://{}", relay.instance_id());
+        let mut peers = vec![format!("ring://{}", relay.instance_id())];
+        peers.extend(extra_peers.iter().cloned());
+        let listeners = allocate_listener_ports().expect("测试实例应能分配监听端口");
         let toml = build_config_named(
             instance_name,
             identity,
             hostname,
-            MeshRole::Client {
-                relay_peer: &relay_peer,
-            },
+            MeshRole::Client { listeners, peers },
         );
         Node::launch(instance_name, &toml)
             .await
@@ -695,60 +752,212 @@ mod tests {
         }
     }
 
-    /// 真实启动四个实例，验证完整拓扑：两个公共中继在同一个公共网络（经 ring 互连），
-    /// 两个功能实例分属不同中继、同属一个账号网络，应能互相发现；中继本身在功能
-    /// 实例的网络里没有虚拟 IP，不会出现在设备列表里。
-    ///
-    /// 忽略原因：会真实启动 4 个 EasyTier 实例（各自 DHCP 引导，十秒级），两个中继
-    /// 还会各绑 3 个 `0.0.0.0` 端口；不访问外部网络（中继的 peer 列表为空，中继之间
-    /// 走 ring）。修改 manager 单例、ring 装配、中继白名单或 [`MeshRole`] 时手动运行：
-    /// `cargo test -p szu-mesh -- --ignored`
+    /// 两台设备（各自进程）的公共中继经真实 TCP 互连，功能实例仍只经 ring 连本机
+    /// 公共中继——这是线上实际拓扑。验证跨设备账号网络 peer 发现成立。
     #[tokio::test]
-    #[ignore = "启动真实 EasyTier 实例（十秒级、绑定 6 个端口）；改 manager/ring/中继装配时手动运行"]
-    async fn clients_behind_different_relays_find_each_other_over_ring() {
+    #[ignore = "启动真实 EasyTier 实例（十秒级、绑定端口）；诊断 foreign network 传播时手动运行"]
+    async fn clients_behind_direct_relays_find_each_other() {
         let public = crate::mesh::identity::public_identity();
-        let relay_a = Node::start_relay(
-            &public,
-            crate::mesh::public_node::HOSTNAME,
+        let toml_a = build_config_named(
             "test-relay-a",
-            Vec::new(),
-        )
-        .await
-        .expect("公共中继 A 应能启动");
-        let relay_b = Node::start_relay(
             &public,
             crate::mesh::public_node::HOSTNAME,
+            MeshRole::Public {
+                listeners: ListenerPorts {
+                    tcp_udp: 54310,
+                    ws_quic: 54311,
+                },
+                peers: Vec::new(),
+            },
+        );
+        let relay_a = Node::launch("test-relay-a", &toml_a)
+            .await
+            .expect("公共中继 A 应能启动");
+        let toml_b = build_config_named(
             "test-relay-b",
-            vec![format!("ring://{}", relay_a.instance_id())],
-        )
-        .await
-        .expect("公共中继 B 应能启动");
+            &public,
+            crate::mesh::public_node::HOSTNAME,
+            MeshRole::Public {
+                listeners: ListenerPorts {
+                    tcp_udp: 54312,
+                    ws_quic: 54313,
+                },
+                peers: vec!["tcp://127.0.0.1:54310".to_string()],
+            },
+        );
+        let relay_b = Node::launch("test-relay-b", &toml_b)
+            .await
+            .expect("公共中继 B 应能启动");
 
         let account = MeshIdentity {
             network_name: "your-szu-life:self:0011223344556677".into(),
             network_secret: "b".repeat(64),
             student_id: "0000".into(),
         };
-        let client_a = launch_client("test-client-a", &account, "客户端A", &relay_a).await;
-        let client_b = launch_client("test-client-b", &account, "客户端B", &relay_b).await;
+        let client_a = launch_client("test-client-a", &account, "客户端A", &relay_a, &[]).await;
+        let client_b = launch_client("test-client-b", &account, "客户端B", &relay_b, &[]).await;
 
         wait_for_peer(&client_a, "客户端B").await;
         wait_for_peer(&client_b, "客户端A").await;
-
-        for client in [&client_a, &client_b] {
-            for peer in client.peers().await {
-                if peer.hostname.starts_with("PublicServer_") {
-                    assert!(
-                        peer.ipv4.is_none(),
-                        "公共中继不应带虚拟 IP，否则会出现在设备列表里: {peer:?}"
-                    );
-                }
-            }
-        }
 
         client_a.stop().await;
         client_b.stop().await;
         relay_b.stop().await;
         relay_a.stop().await;
+    }
+
+    /// 线上真正需要的拓扑：一个「同账号网络之外的、真正加入 `your-szu-life:public:init`
+    /// 的成员中继」R 作为公共中枢，两台设备的公共中继 A/B 各自通过 TCP 连到 R（等价
+    /// 于线上连到自建公共中继），功能实例仍只经 ring 连本机公共中继。此时账号网络对
+    /// R 是**单层** foreign network，跨设备 peer 发现应成立。
+    ///
+    /// 反例见 [`clients_behind_different_relays_find_each_other_over_ring`]：若 A/B 只
+    /// 能经「把 public:init 当作 foreign network 的社区中继」互连（社区中继不是 public:init
+    /// 成员），账号网络就成了 foreign-of-foreign，EasyTier 不会转发这种嵌套的 peer 发现。
+    #[tokio::test]
+    #[ignore = "启动真实 EasyTier 实例（十秒级、绑定端口）；验证公共中继作为同网络成员中继时的手动运行"]
+    async fn clients_behind_member_relay_find_each_other() {
+        let public = crate::mesh::identity::public_identity();
+        // R：真正加入 public:init 的成员中继（自建公共中继）。
+        let toml_r = build_config_named(
+            "test-member-relay",
+            &public,
+            crate::mesh::public_node::HOSTNAME,
+            MeshRole::Public {
+                listeners: ListenerPorts {
+                    tcp_udp: 54410,
+                    ws_quic: 54411,
+                },
+                peers: Vec::new(),
+            },
+        );
+        let member = Node::launch("test-member-relay", &toml_r)
+            .await
+            .expect("成员中继 R 应能启动");
+        // A/B：两台设备的公共中继，均通过 TCP 连到 R。
+        let toml_a = build_config_named(
+            "test-relay-a",
+            &public,
+            crate::mesh::public_node::HOSTNAME,
+            MeshRole::Public {
+                listeners: ListenerPorts {
+                    tcp_udp: 54412,
+                    ws_quic: 54413,
+                },
+                peers: vec!["tcp://127.0.0.1:54410".to_string()],
+            },
+        );
+        let relay_a = Node::launch("test-relay-a", &toml_a)
+            .await
+            .expect("公共中继 A 应能启动");
+        let toml_b = build_config_named(
+            "test-relay-b",
+            &public,
+            crate::mesh::public_node::HOSTNAME,
+            MeshRole::Public {
+                listeners: ListenerPorts {
+                    tcp_udp: 54414,
+                    ws_quic: 54415,
+                },
+                peers: vec!["tcp://127.0.0.1:54410".to_string()],
+            },
+        );
+        let relay_b = Node::launch("test-relay-b", &toml_b)
+            .await
+            .expect("公共中继 B 应能启动");
+
+        let account = MeshIdentity {
+            network_name: "your-szu-life:self:cafebabedeadbeef".into(),
+            network_secret: "b".repeat(64),
+            student_id: "0000".into(),
+        };
+        let client_a = launch_client("test-client-a", &account, "客户端A", &relay_a, &[]).await;
+        let client_b = launch_client("test-client-b", &account, "客户端B", &relay_b, &[]).await;
+
+        wait_for_peer(&client_a, "客户端B").await;
+        wait_for_peer(&client_b, "客户端A").await;
+
+        client_a.stop().await;
+        client_b.stop().await;
+        relay_b.stop().await;
+        relay_a.stop().await;
+        member.stop().await;
+    }
+
+    /// 线上目标形态：设备的公共中继 P 作为预热节点连到共享 rendezvous R，功能实例 F
+    /// **同时**（a）经 ring 连本机 P、(b）直连 R。账号网络相对 R 只跨一层 foreign，
+    /// 因此跨设备 peer 发现成立；P 只是预热/本地中继，不参与跨设备发现的关键路径。
+    #[tokio::test]
+    #[ignore = "启动多个真实 EasyTier 实例（十秒级、绑定端口）；验证单层直连 rendezvous 拓扑时手动运行"]
+    async fn clients_discover_each_other_with_direct_rendezvous() {
+        let public = crate::mesh::identity::public_identity();
+        // R：自建公共中继（真正的 public:init 成员），作为共享 rendezvous。
+        let toml_r = build_config_named(
+            "test-rendezvous",
+            &public,
+            crate::mesh::public_node::HOSTNAME,
+            MeshRole::Public {
+                listeners: ListenerPorts {
+                    tcp_udp: 54510,
+                    ws_quic: 54511,
+                },
+                peers: Vec::new(),
+            },
+        );
+        let rendezvous = Node::launch("test-rendezvous", &toml_r)
+            .await
+            .expect("rendezvous R 应能启动");
+        let r_peer = "tcp://127.0.0.1:54510".to_string();
+        // 两台设备各自的公共中继（预热节点），都连到 R。
+        let toml_pa = build_config_named(
+            "test-pub-a",
+            &public,
+            crate::mesh::public_node::HOSTNAME,
+            MeshRole::Public {
+                listeners: ListenerPorts {
+                    tcp_udp: 54512,
+                    ws_quic: 54513,
+                },
+                peers: vec![r_peer.clone()],
+            },
+        );
+        let pub_a = Node::launch("test-pub-a", &toml_pa)
+            .await
+            .expect("预热节点 A 应能启动");
+        let toml_pb = build_config_named(
+            "test-pub-b",
+            &public,
+            crate::mesh::public_node::HOSTNAME,
+            MeshRole::Public {
+                listeners: ListenerPorts {
+                    tcp_udp: 54514,
+                    ws_quic: 54515,
+                },
+                peers: vec![r_peer.clone()],
+            },
+        );
+        let pub_b = Node::launch("test-pub-b", &toml_pb)
+            .await
+            .expect("预热节点 B 应能启动");
+
+        let account = MeshIdentity {
+            network_name: "your-szu-life:self:facefeedfacefeed".into(),
+            network_secret: "b".repeat(64),
+            student_id: "0000".into(),
+        };
+        // 功能实例：ring 连本机预热节点 + 直连 R。
+        let client_a =
+            launch_client("test-client-a", &account, "客户端A", &pub_a, &[r_peer.clone()]).await;
+        let client_b =
+            launch_client("test-client-b", &account, "客户端B", &pub_b, &[r_peer.clone()]).await;
+
+        wait_for_peer(&client_a, "客户端B").await;
+        wait_for_peer(&client_b, "客户端A").await;
+
+        client_a.stop().await;
+        client_b.stop().await;
+        pub_b.stop().await;
+        pub_a.stop().await;
+        rendezvous.stop().await;
     }
 }

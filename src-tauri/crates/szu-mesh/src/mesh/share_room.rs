@@ -482,10 +482,14 @@ mod tests {
             &identity,
             "测试设备",
             super::super::node::MeshRole::Client {
-                relay_peer: "ring://00000000-0000-0000-0000-000000000001",
+                listeners: super::super::node::ListenerPorts {
+                    tcp_udp: 54232,
+                    ws_quic: 54233,
+                },
+                peers: vec!["ring://00000000-0000-0000-0000-000000000001".to_string()],
             },
         );
-        assert!(toml.contains("listeners = []"));
+        assert!(toml.contains("listeners = [\"tcp://0.0.0.0:54232\""));
         let config =
             easytier_core::config::toml::TomlConfig::new_from_str(&toml).expect("配置应能解析");
         let instance = manager
