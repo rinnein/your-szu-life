@@ -1,26 +1,20 @@
 //! 远程授权登录：在未登录的新设备与已登录设备之间，用一次性的 EasyTier
 //! 配对网络传递初始化向导 `auth` 步骤所需的校园卡号与统一认证密码。
 //!
-//! 传输复用 [`super::share_room`] 的同一套原语（零端口的临时 EasyTier 实例、
-//! overlay→回环桥、每 peer 出站桥），但协议是请求/响应 + 一次性授权，不是广播
-//! 房间，因此单独成模块，避免把签到逻辑耦合进来。临时实例只经 `ring://` 连本机
-//! 常驻公共中继，跨设备数据由公共网络转发。
+//! 启动临时配对实例前，双方先通过常驻 `public-init` 网络（双方都已加入并持有
+//! 虚拟 IP）在 overlay 预交换服务上交换启动信息：对端 public-init 内网地址
+//! （或二维码/URL 里的 `ip`）用于定位，拨入方生成 `PairSecret` 并交给等待方，
+//! 随后两端以同一 secret 启动临时配对网络完成设备信息交换、6 位码核对与凭据回传。
 //!
-//! 身份派生：
-//! - 二维码 URL 只携带 32 字节随机 secret；
-//! - 网络名 `your-szu-life:login/pair:<hash>` 与界面 6 位码都由 secret 散列得到，
-//!   因此网络名与 peer 列表不会泄露密钥；
-//! - EasyTier 网络密钥、应用层 token、凭据载荷 AEAD key 都从 secret 再派生。
-//!
-//! 安全边界：拿到二维码（截图/旁观）的人即可加入配对网络。授权页必须展示对端
-//! 设备信息与 6 位码供用户核对；凭据只在一次性 POST 中传输，且先用
-//! XChaCha20-Poly1305 加密——即使 EasyTier secure-mode 回退，overlay 上也不会
-//! 出现明文密码。
+//! 安全边界：凭据不裸传，仍只在临时配对网络的 `/v1/pair/authorize` 中用
+//! XChaCha20-Poly1305 加密一次性发送；authorize 页必须展示对端设备信息与 6 位码
+//! 供用户核对。预交换只携带 `PairSecret`/角色/public-init 地址，不含账户密码。
 //!
 //! 刻意不对 MCP 开放：本模块会读写统一认证明文密码，任何本地 MCP 客户端若能
 //! 触发或读取都等于凭据外泄口；流程也必须依赖另一台设备的物理扫码与人工确认，
 //! AI 调用没有合法场景。
 
+use std::net::Ipv4Addr;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -35,13 +29,26 @@ use sha2::{Digest, Sha256};
 pub mod client;
 pub mod commands;
 pub mod host;
+pub mod preflight;
+
+/// 临时配对实例使用的 `/24` 子网（仅单次两设备配对）。
+pub const PAIR_DHCP_CIDR: &str = "10.130.0.0/24";
 
 /// 配对服务在虚拟网内的端口（overlay 命名空间，与 SYNC_API_PORT /
 /// CAMPUS_PROXY_PORT / SHARE_ROOM_PORT 同一惯例；回环端口由 ports 模块分配）。
 pub const PAIR_PORT: u16 = 54304;
 
+/// public-init overlay 上的配对预交换服务端口。
+pub const PAIR_PREFLIGHT_PORT: u16 = 54305;
+
+/// 配对预交换协议版本。
+pub const PAIR_PREFLIGHT_PROTOCOL: u32 = 1;
+
 /// host 端状态变化事件；payload 是 [`PairHostView`]。
 pub const PAIR_HOST_EVENT: &str = "pair-login-host-changed";
+
+/// 配对预交换状态变化事件；payload 是 [`PairPreflightView`]。
+pub const PAIR_PREFLIGHT_EVENT: &str = "pair-login-preflight-changed";
 
 /// 两个方向都只跑一个临时实例；角色分开命名，避免同机同时承担两种角色时混淆。
 pub const HOST_INSTANCE: &str = "your-szu-life-login-pair-host";
@@ -49,7 +56,7 @@ pub const CLIENT_INSTANCE: &str = "your-szu-life-login-pair-client";
 
 pub const TOKEN_HEADER: &str = "x-pair-token";
 
-/// 配对链接的固定路径（`your-szu-life://page/pair-login?secret=...`）。
+/// 配对链接的固定路径（`your-szu-life://page/pair-login?ip=...`）。
 pub const PAIR_PAGE: &str = "/pair-login";
 
 /// 配对房间的有效期。
@@ -141,34 +148,9 @@ impl PairSecret {
         })
     }
 
-    /// 解析深链或设置页粘贴的配对链接。
-    ///
-    /// 接受 `your-szu-life://page/pair-login?secret=...` 与 `/pair-login?secret=...`；
-    /// 路径末尾必须是 [`PAIR_PAGE`]，其余查询参数忽略。
-    pub fn parse_invite(input: &str) -> Result<Self, String> {
-        let raw = input.trim();
-        if raw.is_empty() {
-            return Err("配对链接为空".into());
-        }
-        let (target, query) = raw
-            .split_once('?')
-            .ok_or_else(|| "配对链接缺少密钥".to_string())?;
-        let target = target.trim_end_matches('/');
-        if !target.ends_with(PAIR_PAGE) {
-            return Err("配对链接无效".into());
-        }
-        let query = query.split('#').next().unwrap_or(query);
-        let secret = query
-            .split('&')
-            .filter_map(|pair| pair.split_once('='))
-            .find(|(key, _)| *key == "secret")
-            .map(|(_, value)| value)
-            .ok_or_else(|| "配对链接缺少密钥".to_string())?;
-        Self::from_hex(secret)
-    }
-
-    pub fn deep_link(&self) -> String {
-        format!("your-szu-life://page/pair-login?secret={}", self.secret)
+    /// 供 public-init 预交换请求传递的 hex 文本；不要写入日志或事件。
+    pub fn secret_hex(&self) -> &str {
+        &self.secret
     }
 
     /// EasyTier 网络身份；学号只用于展示，配对网络没有账户概念。
@@ -246,6 +228,114 @@ impl PairSecret {
             serde_json::from_slice(&plain).map_err(|_| "配对载荷内容无效".to_string())?;
         credentials.validate()?;
         Ok(credentials.normalized())
+    }
+}
+
+/// 配对预交换的角色：新设备端为 host，已登录授权端为 client。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PairRole {
+    Host,
+    Client,
+}
+
+impl PairRole {
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Host => Self::Client,
+            Self::Client => Self::Host,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PairPreflightStatus {
+    Waiting,
+    Accepted,
+    Expired,
+    Failed,
+}
+
+/// public-init 预交换请求/响应。请求包含一次性 `PairSecret`，不实现 Debug。
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairPreflightRequest {
+    pub protocol: u32,
+    pub role: PairRole,
+    pub public_init_ip: String,
+    pub secret: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairPreflightResponse {
+    pub protocol: u32,
+    pub accepted: bool,
+    pub role: PairRole,
+    pub public_init_ip: String,
+}
+
+/// 预交换等待/事件视图。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairPreflightView {
+    pub role: PairRole,
+    pub status: PairPreflightStatus,
+    pub public_init_ip: String,
+    pub deep_link: String,
+    pub expires_at_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_public_init_ip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_view: Option<PairHostView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// 从 public-init 内网 IP 或配对链接中解析目标地址。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairTarget(pub Ipv4Addr);
+
+impl PairTarget {
+    pub fn parse(input: &str) -> Result<Self, String> {
+        let raw = input.trim();
+        if raw.is_empty() {
+            return Err("请输入对方的 public-init 内网 IP 或配对链接".into());
+        }
+        let ip = if let Ok(ip) = raw.parse::<Ipv4Addr>() {
+            ip
+        } else {
+            let (target, query) = raw
+                .split_once('?')
+                .ok_or_else(|| "配对地址格式无效，请输入 public-init 内网 IP 或配对链接".to_string())?;
+            let target = target.trim_end_matches('/');
+            if target != PAIR_PAGE && target != "your-szu-life://page/pair-login" {
+                return Err("配对链接无效".into());
+            }
+            let query = query.split('#').next().unwrap_or(query);
+            let value = query
+                .split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .find(|(key, _)| *key == "ip")
+                .map(|(_, value)| value.trim())
+                .ok_or_else(|| "配对链接缺少 public-init 内网 IP".to_string())?;
+            value
+                .parse::<Ipv4Addr>()
+                .map_err(|_| "配对链接中的 public-init IP 格式无效".to_string())?
+        };
+        if !super::public_node::is_public_init_ip(ip) {
+            return Err("地址不在 public-init 网络范围内（10.0.0.0/9）".into());
+        }
+        Ok(Self(ip))
+    }
+
+    pub fn ip(self) -> Ipv4Addr {
+        self.0
+    }
+
+    pub fn deep_link(ip: Ipv4Addr) -> String {
+        format!("your-szu-life://page/pair-login?ip={ip}")
     }
 }
 
@@ -339,7 +429,6 @@ pub enum PairHostStatus {
 pub struct PairHostView {
     pub status: PairHostStatus,
     pub code: String,
-    pub deep_link: String,
     pub expires_at_ms: i64,
 }
 
@@ -407,6 +496,7 @@ pub struct PairLoginStore {
     pub(crate) host: tokio::sync::Mutex<Option<host::HostSession>>,
     pub(crate) client: tokio::sync::Mutex<Option<client::ClientSession>>,
     pub(crate) invite: Mutex<Option<client::StoredInvite>>,
+    pub(crate) preflight: tokio::sync::Mutex<Option<preflight::PreflightSession>>,
 }
 
 impl PairLoginStore {
@@ -415,6 +505,7 @@ impl PairLoginStore {
             host: tokio::sync::Mutex::new(None),
             client: tokio::sync::Mutex::new(None),
             invite: Mutex::new(None),
+            preflight: tokio::sync::Mutex::new(None),
         }
     }
 }
@@ -451,7 +542,9 @@ mod tests {
         assert_eq!(a.network_name(), format!("your-szu-life:login/pair:{}", a.code()));
         assert_eq!(a.network_secret().len(), 64);
         assert_eq!(a.token().len(), 64);
-        assert!(!a.deep_link().contains(a.network_secret()));
+        assert!(!a.secret_hex().contains(a.network_secret()));
+        assert!(!PairTarget::deep_link("10.127.12.34".parse().unwrap())
+            .contains(a.network_secret()));
 
         let other = PairSecret::from_hex(&"b".repeat(64)).expect("另一个 secret");
         assert_ne!(a.code(), other.code());
@@ -465,36 +558,84 @@ mod tests {
         let b = PairSecret::generate();
         assert_ne!(a.code(), b.code());
         assert_eq!(a.code().len(), CODE_HASH_LEN);
-        assert!(a.deep_link().starts_with("your-szu-life://page/pair-login?secret="));
+        assert_eq!(a.secret_hex().len(), SECRET_HEX_LEN);
     }
 
     #[test]
-    fn invite_urls_accept_scheme_route_and_extra_params() {
+    fn pair_target_accepts_ip_and_link_forms() {
+        let expected: Ipv4Addr = "10.127.12.34".parse().unwrap();
+        let link = PairTarget::deep_link(expected);
+        assert_eq!(link, "your-szu-life://page/pair-login?ip=10.127.12.34");
+        for input in [
+            "10.127.12.34".to_string(),
+            link.clone(),
+            "your-szu-life://page/pair-login/?ip=10.127.12.34&v=1".to_string(),
+            "/pair-login?ip=10.127.12.34".to_string(),
+            "  /pair-login?ip=10.127.12.34#ignored  ".to_string(),
+        ] {
+            assert_eq!(PairTarget::parse(&input).expect(&input).ip(), expected);
+        }
+    }
+
+    #[test]
+    fn pair_target_rejects_bad_shapes_and_old_secret_links() {
         let raw = "c".repeat(64);
-        let expected = PairSecret::from_hex(&raw).unwrap();
         for input in [
-            format!("your-szu-life://page/pair-login?secret={raw}"),
-            format!("your-szu-life://page/pair-login/?secret={raw}&v=1"),
+            "".to_string(),
+            "not-an-ip".to_string(),
+            "your-szu-life://page/pair-login".to_string(),
+            "your-szu-life://page/other?ip=10.127.12.34".to_string(),
+            "/pair-login?ip=10.128.0.1".to_string(),
+            "/pair-login?ip=zz".to_string(),
             format!("/pair-login?secret={raw}"),
-            format!("  /pair-login?secret={raw}#ignored  "),
+            "https://example.com/pair-login?ip=10.127.12.34".to_string(),
         ] {
-            let parsed = PairSecret::parse_invite(&input).expect(&input);
-            assert_eq!(parsed.code(), expected.code(), "{input}");
+            assert!(PairTarget::parse(&input).is_err(), "{input}");
         }
     }
 
     #[test]
-    fn invite_urls_reject_bad_shapes() {
-        for input in [
-            "",
-            "your-szu-life://page/pair-login",
-            "your-szu-life://page/other?secret=aa",
-            "/pair-login?secret=zz",
-            "/pair-login?secret=abc",
-            "https://example.com/pair-login?secret=aa",
-        ] {
-            assert!(PairSecret::parse_invite(input).is_err(), "{input}");
-        }
+    fn preflight_wire_types_and_roles_serialize_camel_case() {
+        let request = PairPreflightRequest {
+            protocol: PAIR_PREFLIGHT_PROTOCOL,
+            role: PairRole::Host,
+            public_init_ip: "10.127.1.2".into(),
+            secret: "a".repeat(64),
+        };
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value["protocol"], 1);
+        assert_eq!(value["role"], "host");
+        assert_eq!(value["publicInitIp"], "10.127.1.2");
+        assert_eq!(value["secret"], "a".repeat(64));
+        assert_eq!(PairRole::Host.opposite(), PairRole::Client);
+        assert_eq!(PairRole::Client.opposite(), PairRole::Host);
+
+        let response: PairPreflightResponse = serde_json::from_value(serde_json::json!({
+            "protocol": 1,
+            "accepted": true,
+            "role": "client",
+            "publicInitIp": "10.127.1.3"
+        }))
+        .unwrap();
+        assert!(response.accepted);
+        assert_eq!(response.role, PairRole::Client);
+
+        let view = PairPreflightView {
+            role: PairRole::Host,
+            status: PairPreflightStatus::Waiting,
+            public_init_ip: "10.127.1.2".into(),
+            deep_link: PairTarget::deep_link("10.127.1.2".parse().unwrap()),
+            expires_at_ms: 1,
+            peer_public_init_ip: None,
+            host_view: None,
+            error: None,
+        };
+        let value = serde_json::to_value(&view).unwrap();
+        assert_eq!(value["role"], "host");
+        assert_eq!(value["status"], "waiting");
+        assert_eq!(value["publicInitIp"], "10.127.1.2");
+        assert!(value.get("hostView").is_none());
+        assert!(value.get("peerPublicInitIp").is_none());
     }
 
     #[test]
@@ -547,7 +688,6 @@ mod tests {
     fn network_name_does_not_contain_the_secret() {
         let secret = PairSecret::from_hex(&"9".repeat(64)).unwrap();
         assert!(!secret.network_name().contains(&"9".repeat(32)));
-        assert!(!secret.deep_link().contains(secret.network_secret()));
     }
 
     #[test]

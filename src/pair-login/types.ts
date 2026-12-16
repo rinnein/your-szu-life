@@ -14,9 +14,24 @@ export type PairHostView = {
   status: PairHostStatus;
   /** 只用于两端肉眼核对的 6 位码。 */
   code: string;
-  /** 二维码内容：your-szu-life://page/pair-login?secret=... */
+  expiresAtMs: number;
+};
+
+export type PairRole = "host" | "client";
+
+export type PairPreflightStatus = "waiting" | "accepted" | "expired" | "failed";
+
+export type PairPreflightView = {
+  role: PairRole;
+  status: PairPreflightStatus;
+  /** 本机 public-init 虚拟 IPv4。 */
+  publicInitIp: string;
+  /** your-szu-life://page/pair-login?ip=<publicInitIp> */
   deepLink: string;
   expiresAtMs: number;
+  peerPublicInitIp?: string;
+  hostView?: PairHostView;
+  error?: string;
 };
 
 export type PairPeerView = {

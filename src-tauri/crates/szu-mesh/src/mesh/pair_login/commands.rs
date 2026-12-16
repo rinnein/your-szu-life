@@ -9,8 +9,10 @@ use tauri::{AppHandle, Manager, State};
 
 use super::client::{self, ClientSession};
 use super::host::HostSession;
+use super::preflight;
 use super::{
     PairClientStatusView, PairCredentialsView, PairHostView, PairLoginStore, PairPeerView,
+    PairPreflightView, PairRole,
 };
 
 fn mesh_store(app: &AppHandle) -> Result<Arc<super::super::MeshStore>, String> {
@@ -25,22 +27,48 @@ fn clear_invite(store: &PairLoginStore) {
     }
 }
 
+async fn stop_host(store: &PairLoginStore) {
+    let session = store.host.lock().await.take();
+    if let Some(session) = session {
+        session.stop().await;
+    }
+}
+
+async fn stop_client(store: &PairLoginStore) {
+    let session = store.client.lock().await.take();
+    if let Some(session) = session {
+        session.stop().await;
+    }
+    clear_invite(store);
+}
+
+/// host（未登录新设备）进入等待配对：确保 public-init 就绪并短暂监听预交换端口。
 #[tauri::command]
-pub async fn pair_login_host_start(
+pub async fn pair_login_host_wait(
     app: AppHandle,
     store: State<'_, Arc<PairLoginStore>>,
+) -> Result<PairPreflightView, String> {
+    let store = store.inner().clone();
+    stop_host(&store).await;
+    preflight::wait(store, app, PairRole::Host).await
+}
+
+/// host 主动通过 public-init 内网 IP 或配对链接拨入已登录端等待中的预交换服务。
+#[tauri::command]
+pub async fn pair_login_host_dial(
+    app: AppHandle,
+    store: State<'_, Arc<PairLoginStore>>,
+    target: String,
 ) -> Result<PairHostView, String> {
     let store = store.inner().clone();
+    preflight::stop_current(&store).await;
+    stop_host(&store).await;
+
     let mesh = mesh_store(&app)?;
     let device_id = mesh.device_id()?;
     let device_name = mesh.device_name();
-
-    let previous = store.host.lock().await.take();
-    if let Some(previous) = previous {
-        previous.stop().await;
-    }
-
-    let session = HostSession::start(app.clone(), &device_id, &device_name).await?;
+    let (pair, _peer_ip) = preflight::exchange(PairRole::Host, &target).await?;
+    let session = HostSession::start(app.clone(), &device_id, &device_name, pair).await?;
     let view = session.view();
     *store.host.lock().await = Some(session);
     Ok(view)
@@ -48,10 +76,7 @@ pub async fn pair_login_host_start(
 
 #[tauri::command]
 pub async fn pair_login_host_cancel(store: State<'_, Arc<PairLoginStore>>) -> Result<(), String> {
-    let session = store.host.lock().await.take();
-    if let Some(session) = session {
-        session.stop().await;
-    }
+    stop_host(&store).await;
     Ok(())
 }
 
@@ -69,18 +94,43 @@ pub async fn pair_login_take_credentials(
     Ok(credentials.map(PairCredentialsView::from))
 }
 
-/// 接受一条配对链接（深链或设置页粘贴/扫码结果）。secret 只留在 Rust 内存。
+/// client（已登录授权端）进入等待配对：确保 public-init 就绪并短暂监听预交换端口。
 #[tauri::command]
-pub fn pair_login_client_accept_url(
+pub async fn pair_login_client_wait(
+    app: AppHandle,
     store: State<'_, Arc<PairLoginStore>>,
-    url: String,
+) -> Result<PairPreflightView, String> {
+    let store = store.inner().clone();
+    client::ensure_can_authorize()?;
+    stop_client(&store).await;
+    preflight::wait(store, app, PairRole::Client).await
+}
+
+/// client 主动通过 public-init 内网 IP 或配对链接拨入新设备等待中的预交换服务。
+#[tauri::command]
+pub async fn pair_login_client_dial(
+    store: State<'_, Arc<PairLoginStore>>,
+    target: String,
 ) -> Result<(), String> {
-    let invite = client::accept_invite(&url)?;
+    let store = store.inner().clone();
+    client::ensure_can_authorize()?;
+    preflight::stop_current(&store).await;
+    stop_client(&store).await;
+
+    let (pair, _peer_ip) = preflight::exchange(PairRole::Client, &target).await?;
     let mut guard = store
         .invite
         .lock()
         .map_err(|_| "配对邀请状态不可用".to_string())?;
-    *guard = Some(invite);
+    *guard = Some(client::StoredInvite::new(pair));
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn pair_login_preflight_cancel(
+    store: State<'_, Arc<PairLoginStore>>,
+) -> Result<(), String> {
+    preflight::stop_current(&store).await;
     Ok(())
 }
 
@@ -101,14 +151,14 @@ pub async fn pair_login_client_connect(
             Some(invite) => invite,
             None => {
                 let _ = on_status.send(PairClientStatusView::failed());
-                return Err("配对邀请已失效，请重新扫码".into());
+                return Err("配对邀请已失效，请重新发起配对".into());
             }
         }
     };
     if invite.is_expired() {
         clear_invite(&store);
         let _ = on_status.send(PairClientStatusView::failed());
-        return Err("配对邀请已过期，请重新扫码".into());
+        return Err("配对邀请已过期，请重新发起配对".into());
     }
 
     let existing = store.client.lock().await.take();
@@ -166,10 +216,6 @@ pub async fn pair_login_client_authorize(
 
 #[tauri::command]
 pub async fn pair_login_client_cancel(store: State<'_, Arc<PairLoginStore>>) -> Result<(), String> {
-    let session = store.client.lock().await.take();
-    if let Some(session) = session {
-        session.stop().await;
-    }
-    clear_invite(&store);
+    stop_client(&store).await;
     Ok(())
 }

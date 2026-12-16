@@ -1,11 +1,22 @@
 /** 远程授权登录的 Tauri 命令包装。密码只在 Rust 侧与一次性返回值中出现。 */
 import { invoke } from "@tauri-apps/api/core";
 import { createTaskChannel } from "../tauri-channel";
-import type { PairClientStatusView, PairCredentials, PairHostView, PairPeerView } from "./types";
+import type {
+  PairClientStatusView,
+  PairCredentials,
+  PairHostView,
+  PairPeerView,
+  PairPreflightView,
+} from "./types";
 
-/** host（未登录的新设备）开始一个配对房间。 */
-export function pairLoginHostStart() {
-  return invoke<PairHostView>("pair_login_host_start");
+/** host（未登录的新设备）进入等待配对，监听 public-init 预交换端口。 */
+export function pairLoginHostWait() {
+  return invoke<PairPreflightView>("pair_login_host_wait");
+}
+
+/** host 主动通过对方 public-init 内网 IP / 配对链接预交换并启动临时 host 会话。 */
+export function pairLoginHostDial(target: string) {
+  return invoke<PairHostView>("pair_login_host_dial", { target });
 }
 
 export function pairLoginHostCancel() {
@@ -17,12 +28,22 @@ export function pairLoginTakeCredentials() {
   return invoke<PairCredentials | null>("pair_login_take_credentials");
 }
 
-/** 接受一条配对链接（深链或设置页粘贴/扫码）。secret 只留在 Rust 内存。 */
-export function pairLoginAcceptUrl(url: string) {
-  return invoke<void>("pair_login_client_accept_url", { url });
+/** client（已登录授权端）进入等待配对，监听 public-init 预交换端口。 */
+export function pairLoginClientWait() {
+  return invoke<PairPreflightView>("pair_login_client_wait");
 }
 
-/** 加入配对网络并拉取新设备信息；节点匹配与连接状态经 Channel 实时推送。 */
+/** client 主动通过对方 public-init 内网 IP / 配对链接预交换并保存邀请。 */
+export function pairLoginClientDial(target: string) {
+  return invoke<void>("pair_login_client_dial", { target });
+}
+
+/** 取消 public-init 上的配对预交换等待。 */
+export function pairLoginPreflightCancel() {
+  return invoke<void>("pair_login_preflight_cancel");
+}
+
+/** 加入临时配对网络并拉取新设备信息；节点匹配与连接状态经 Channel 实时推送。 */
 export function pairLoginConnect(onStatus: (status: PairClientStatusView) => void) {
   const channel = createTaskChannel<PairClientStatusView>(onStatus);
   return invoke<PairPeerView>("pair_login_client_connect", { onStatus: channel });

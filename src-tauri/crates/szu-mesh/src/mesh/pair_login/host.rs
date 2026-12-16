@@ -17,6 +17,7 @@ use tauri::Emitter;
 use super::super::api;
 use super::super::bridge;
 use super::super::node::Node;
+use super::super::public_node;
 use super::{
     now_ms, PairDevice, PairHostStatus, PairHostView, PairInfoResponse, PairSecret, PairSealedPayload,
     PAIR_HOST_EVENT, PAIR_PORT, PAIR_PROTOCOL, PAIR_TTL,
@@ -124,7 +125,6 @@ impl HostState {
         PairHostView {
             status: status.view(),
             code: self.pair.display_code().to_owned(),
-            deep_link: self.pair.deep_link(),
             expires_at_ms: self.expires_at_ms,
         }
     }
@@ -170,10 +170,18 @@ impl HostSession {
         app: tauri::AppHandle,
         device_id: &str,
         device_name: &str,
+        pair: PairSecret,
     ) -> Result<Self, String> {
-        let pair = Arc::new(PairSecret::generate());
+        let _ = public_node::ensure_ready().await?;
+        let pair = Arc::new(pair);
         let node = Arc::new(
-            Node::start_named(&pair.identity(), device_name, super::HOST_INSTANCE).await?,
+            Node::start_named(
+                &pair.identity(),
+                device_name,
+                super::HOST_INSTANCE,
+                super::PAIR_DHCP_CIDR,
+            )
+            .await?,
         );
 
         match Self::start_inner(app, device_id, device_name, pair.clone(), node.clone()).await {
@@ -404,7 +412,12 @@ mod tests {
         // overlay 端口不能与 sync / campus proxy / 签到房间撞号。
         assert_ne!(PAIR_PORT, crate::mesh::SYNC_API_PORT);
         assert_ne!(PAIR_PORT, crate::mesh::CAMPUS_PROXY_PORT);
-        assert_ne!(PAIR_PORT, crate::mesh::share_room::SHARE_ROOM_PORT);
+            assert_ne!(PAIR_PORT, crate::mesh::share_room::SHARE_ROOM_PORT);
+        assert_ne!(PAIR_PORT, crate::mesh::pair_login::PAIR_PREFLIGHT_PORT);
+        assert_ne!(
+            crate::mesh::pair_login::PAIR_PREFLIGHT_PORT,
+            crate::mesh::share_room::SHARE_ROOM_PORT
+        );
         assert_eq!(TOKEN_HEADER, "x-pair-token");
     }
 
@@ -423,8 +436,10 @@ mod tests {
                     ws_quic: 54231,
                 },
                 peers: vec!["ring://00000000-0000-0000-0000-000000000001".to_string()],
+                dhcp_cidr: crate::mesh::pair_login::PAIR_DHCP_CIDR,
             },
         );
+        assert!(toml.contains("dhcp = \"10.130.0.0/24\""));
         assert!(toml.contains("listeners = [\"tcp://0.0.0.0:54230\""));
         let config =
             easytier_core::config::toml::TomlConfig::new_from_str(&toml).expect("配置应能解析");

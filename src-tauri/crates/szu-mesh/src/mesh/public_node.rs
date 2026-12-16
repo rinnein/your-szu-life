@@ -9,6 +9,7 @@
 //! 变化。它不承载任何本机应用数据面（没有 overlay 端口、没有 HTTP 接口），只
 //! 交换节点信息并转发端到端加密后的数据。
 
+use std::net::Ipv4Addr;
 use std::sync::{Arc, OnceLock};
 
 use super::identity;
@@ -20,9 +21,12 @@ pub const INSTANCE_NAME: &str = "your-szu-life-public-init";
 /// 公共实例的 peer 列表里显示的名字。固定值，不暴露用户的设备名。
 pub const HOSTNAME: &str = "public-init";
 
-/// 公共网络的引导子网：/16 给全部用户留足地址，并与 EasyTier 默认的
-/// `10.126.126.0/24` 引导子网错开（功能实例仍用默认子网）。
-pub const DHCP_CIDR: &str = "10.127.0.0/16";
+/// 公共网络的引导子网：面向所有用户共享的公共频道，使用较大的 `/9`
+/// （覆盖旧版 `10.127.0.0/16`，并避开功能实例使用的 `10.128.0.0/9`）。
+pub const DHCP_CIDR: &str = "10.0.0.0/9";
+
+/// `DHCP_CIDR` 的前缀长度，与 [`DHCP_CIDR`] 保持一致。
+const DHCP_PREFIX_LEN: u32 = 9;
 
 /// 只为本项目自己的网络名做中继。EasyTier 的默认值是 `"*"`（任何网络）。
 pub const RELAY_WHITELIST: &str = "your-szu-life:*";
@@ -48,4 +52,24 @@ pub async fn ensure() -> Result<Arc<Node>, String> {
     );
     *guard = Some(node.clone());
     Ok(node)
+}
+
+/// 取得公共实例并校验它已经加入网络且正确持有虚拟 IPv4。
+pub async fn ensure_ready() -> Result<(Arc<Node>, Ipv4Addr), String> {
+    let node = ensure().await?;
+    let info = node
+        .self_info()
+        .await
+        .ok_or_else(|| "公共初始化节点未运行".to_string())?;
+    let ipv4 = info
+        .ipv4
+        .ok_or_else(|| "公共初始化节点尚未分配到虚拟 IP".to_string())?;
+    Ok((node, ipv4))
+}
+
+/// 判断地址是否属于 public-init 的 overlay 子网。
+pub fn is_public_init_ip(ip: Ipv4Addr) -> bool {
+    let network = u32::from(Ipv4Addr::new(10, 0, 0, 0));
+    let mask = !((1u32 << (32 - DHCP_PREFIX_LEN)) - 1);
+    u32::from(ip) & mask == network & mask
 }

@@ -14,8 +14,10 @@ import {
   isCampusCardComplete,
 } from "../campus-card";
 import { PairHostPanel } from "../pair-login/HostPanel";
-import { pairLoginHostStart } from "../pair-login/api";
-import type { PairCredentials, PairHostView } from "../pair-login/types";
+import { PairPreflightPanel } from "../pair-login/PreflightPanel";
+import { pairLoginHostDial, pairLoginHostWait } from "../pair-login/api";
+import { subscribePendingPairTarget, takePendingPairTarget } from "../pair-login/pending";
+import type { PairCredentials, PairHostView, PairPreflightView } from "../pair-login/types";
 import type { StepProps } from "./step-types";
 import { authStepView, isTerminalAuthFailure, type AutoAttempt } from "./auth-view";
 import { beginSetupAuthentication, cancelAuthentication, consumeAuthFailureNotice } from "./api";
@@ -28,7 +30,11 @@ export function AuthStep({ onComplete, registerNext, reauth }: StepProps) {
   const [manual, setManual] = useState(false);
   const [autoAttempt, setAutoAttempt] = useState<AutoAttempt>("idle");
   const [profileWaitExpired, setProfileWaitExpired] = useState(false);
-  const [pairing, setPairing] = useState<PairHostView | null>(null);
+  const [pairing, setPairing] = useState<
+    | { phase: "preflight"; preflight: PairPreflightView }
+    | { phase: "host"; host: PairHostView }
+    | null
+  >(null);
   const lastFailure = useRef<string | undefined>(undefined);
   const { run, isPending } = usePending();
   const submitPending = isPending("submit");
@@ -156,15 +162,28 @@ export function AuthStep({ onComplete, registerNext, reauth }: StepProps) {
   );
 
   const startPairing = async () => {
-    const result = await run("pair", () => pairLoginHostStart());
+    const result = await run("pair", () => pairLoginHostWait());
     if (!result.ok) {
       if (!result.skipped) {
         toast.danger("无法开始远程授权", { description: errorMessage(result.error) });
       }
       return;
     }
-    setPairing(result.value);
+    setPairing({ phase: "preflight", preflight: result.value });
   };
+
+  const dialPendingTarget = useCallback(async () => {
+    const target = takePendingPairTarget();
+    if (!target) return;
+    const result = await run("pair", () => pairLoginHostDial(target));
+    if (!result.ok) {
+      if (!result.skipped) {
+        toast.danger("无法连接对方设备", { description: errorMessage(result.error) });
+      }
+      return;
+    }
+    setPairing({ phase: "host", host: result.value });
+  }, [run]);
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -174,6 +193,14 @@ export function AuthStep({ onComplete, registerNext, reauth }: StepProps) {
   const cardError = campusCardError(campusCard, cardSubmitted);
 
   const view = authStepView(state, { reauth, autoAttempt });
+
+  useEffect(() => {
+    if (view.kind !== "credentials" || pairing) return;
+    void dialPendingTarget();
+    return subscribePendingPairTarget(() => {
+      void dialPendingTarget();
+    });
+  }, [view.kind, pairing, dialPendingTarget]);
 
   let nextAction: StepNextAction | null = null;
   if (view.kind === "authenticated") {
@@ -278,11 +305,25 @@ export function AuthStep({ onComplete, registerNext, reauth }: StepProps) {
       );
 
     case "credentials":
-      if (pairing) {
+      if (pairing?.phase === "preflight") {
+        return (
+          <PairPreflightPanel
+            initial={pairing.preflight}
+            onHostReady={(host) => setPairing({ phase: "host", host })}
+            onClientAccepted={() => undefined}
+            onCancel={() => setPairing(null)}
+          />
+        );
+      }
+      if (pairing?.phase === "host") {
         return (
           <PairHostPanel
-            initial={pairing}
+            initial={pairing.host}
             onCancel={() => setPairing(null)}
+            onRestart={() => {
+              setPairing(null);
+              void startPairing();
+            }}
             onAuthorized={handleAuthorized}
           />
         );

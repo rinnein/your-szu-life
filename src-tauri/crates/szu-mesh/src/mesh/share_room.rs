@@ -33,6 +33,9 @@ use super::identity::MeshIdentity;
 use super::node::Node;
 use szu_core::ports;
 
+/// 签到信息共享房间使用的 `/16` 子网（同选课/房间特征的用户共享）。
+pub const DHCP_CIDR: &str = "10.129.0.0/16";
+
 /// 房间虚拟网内的服务端口（overlay 命名空间，与 SYNC_API_PORT / CAMPUS_PROXY_PORT
 /// 同一惯例；回环端口由 ports 模块动态分配）。
 pub const SHARE_ROOM_PORT: u16 = 54303;
@@ -220,7 +223,7 @@ impl RoomHandle {
             student_id: String::new(),
         };
         let node = Arc::new(
-            Node::start_named(&identity, hostname, "your-szu-life-signin-room").await?,
+            Node::start_named(&identity, hostname, "your-szu-life-signin-room", DHCP_CIDR).await?,
         );
         let self_ip = node.self_info().await.and_then(|info| info.ipv4);
 
@@ -487,8 +490,10 @@ mod tests {
                     ws_quic: 54233,
                 },
                 peers: vec!["ring://00000000-0000-0000-0000-000000000001".to_string()],
+                dhcp_cidr: DHCP_CIDR,
             },
         );
+        assert!(toml.contains("dhcp = \"10.129.0.0/16\""));
         assert!(toml.contains("listeners = [\"tcp://0.0.0.0:54232\""));
         let config =
             easytier_core::config::toml::TomlConfig::new_from_str(&toml).expect("配置应能解析");

@@ -71,11 +71,15 @@ pub(crate) enum MeshRole {
     Client {
         listeners: ListenerPorts,
         peers: Vec<String>,
+        dhcp_cidr: &'static str,
     },
 }
 
 /// 主自组网实例名；另有常驻公共实例（见 [`super::public_node::INSTANCE_NAME`]）。
 pub const DEFAULT_INSTANCE_NAME: &str = "your-szu-life-mesh";
+
+/// 主自组网（同账号设备同步、同账号校园网共享）使用的 `/24` 子网。
+pub(crate) const MESH_DHCP_CIDR: &str = "10.128.0.0/24";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayPeer {
@@ -104,7 +108,7 @@ pub struct Node {
 impl Node {
     /// 启动主自组网实例。所有功能实例都依赖本机公共中继。
     pub async fn start(identity: &MeshIdentity, hostname: &str) -> Result<Self, String> {
-        Self::start_named(identity, hostname, DEFAULT_INSTANCE_NAME).await
+        Self::start_named(identity, hostname, DEFAULT_INSTANCE_NAME, MESH_DHCP_CIDR).await
     }
 
     /// 以自定义网络身份与实例名启动一个功能实例（配对 host/client、签到房间共用）。
@@ -120,6 +124,7 @@ impl Node {
         identity: &MeshIdentity,
         hostname: &str,
         instance_name: &str,
+        dhcp_cidr: &'static str,
     ) -> Result<Self, String> {
         let relay = super::public_node::ensure()
             .await
@@ -131,7 +136,11 @@ impl Node {
             instance_name,
             identity,
             hostname,
-            MeshRole::Client { listeners, peers },
+            MeshRole::Client {
+                listeners,
+                peers,
+                dhcp_cidr,
+            },
         );
         Self::launch(instance_name, &toml).await
     }
@@ -329,6 +338,7 @@ fn build_client_config(identity: &MeshIdentity, hostname: &str, relay_peer: &str
                 ws_quic: 54221,
             },
             peers: vec![relay_peer.to_owned()],
+            dhcp_cidr: MESH_DHCP_CIDR,
         },
     )
 }
@@ -337,7 +347,7 @@ fn build_client_config(identity: &MeshIdentity, hostname: &str, relay_peer: &str
 ///
 /// 两种角色都用同一套协议监听（tcp+udp / ws+quic，绑 `0.0.0.0`）与
 /// `your-szu-life:*` 中继白名单（覆盖本项目全部网络，绝不放开 `"*"`）；差异只在
-/// 子网（公共中继用固定大子网、功能实例 `dhcp = true`）与 peers（功能实例是
+/// 子网（公共中继用固定 `/9`、功能实例按作用域显式指定 CIDR）与 peers（功能实例是
 /// 「`ring://` 本机公共中继」+「已预热的 rendezvous 端点」，让账号网络只跨一层 foreign）。
 pub(crate) fn build_config_named(
     instance_name: &str,
@@ -352,8 +362,12 @@ pub(crate) fn build_config_named(
             peers.clone(),
             super::public_node::RELAY_WHITELIST,
         ),
-        MeshRole::Client { listeners, peers } => (
-            "dhcp = true".to_owned(),
+        MeshRole::Client {
+            listeners,
+            peers,
+            dhcp_cidr,
+        } => (
+            format!("dhcp = \"{dhcp_cidr}\""),
             *listeners,
             peers.clone(),
             super::public_node::RELAY_WHITELIST,
@@ -542,7 +556,7 @@ mod tests {
     #[test]
     fn public_config_opens_every_protocol_and_relays_only_our_networks() {
         let toml = build_public_config(&identity(), "public-init", &test_listener_ports());
-        assert!(toml.contains("dhcp = \"10.127.0.0/16\""));
+        assert!(toml.contains("dhcp = \"10.0.0.0/9\""));
         assert!(toml.contains(
             "listeners = [\"tcp://0.0.0.0:54210\", \"udp://0.0.0.0:54210\", \
              \"ws://0.0.0.0:54211\", \"quic://0.0.0.0:54211\"]"
@@ -562,7 +576,7 @@ mod tests {
     #[test]
     fn client_config_opens_the_same_listeners_and_relays_only_our_networks() {
         let toml = client_config("设备 A");
-        assert!(toml.contains("dhcp = true"));
+        assert!(toml.contains("dhcp = \"10.128.0.0/24\""));
         // 功能实例与公共中继使用同一套协议监听，才能被对端直连/打洞升级为 P2P。
         assert!(toml.contains(
             "listeners = [\"tcp://0.0.0.0:54220\", \"udp://0.0.0.0:54220\", \
@@ -589,6 +603,7 @@ mod tests {
                     "ring://00000000-0000-0000-0000-000000000001".into(),
                     "tcp://relay.example:11010".into(),
                 ],
+                dhcp_cidr: MESH_DHCP_CIDR,
             },
         );
         assert_eq!(toml.matches("[[peer]]").count(), 2);
@@ -685,6 +700,51 @@ mod tests {
         assert!(parse_inet_address(&"not-an-address").is_none());
     }
 
+    #[test]
+    fn instance_subnets_are_scoped_and_disjoint() {
+        fn cidr(value: &str) -> (u32, u32) {
+            let (base, bits) = value.split_once('/').unwrap();
+            let base = u32::from(base.parse::<Ipv4Addr>().unwrap());
+            let bits: u32 = bits.parse().unwrap();
+            let mask = if bits == 0 {
+                0
+            } else {
+                u32::MAX << (32 - bits)
+            };
+            (base & mask, mask)
+        }
+        fn contains(network: (u32, u32), ip: Ipv4Addr) -> bool {
+            u32::from(ip) & network.1 == network.0
+        }
+        let public = cidr(crate::mesh::public_node::DHCP_CIDR);
+        let mesh = cidr(MESH_DHCP_CIDR);
+        let room = cidr(crate::mesh::share_room::DHCP_CIDR);
+        let pair = cidr(crate::mesh::pair_login::PAIR_DHCP_CIDR);
+        assert_eq!(crate::mesh::public_node::DHCP_CIDR, "10.0.0.0/9");
+        assert_eq!(MESH_DHCP_CIDR, "10.128.0.0/24");
+        assert_eq!(crate::mesh::share_room::DHCP_CIDR, "10.129.0.0/16");
+        assert_eq!(crate::mesh::pair_login::PAIR_DHCP_CIDR, "10.130.0.0/24");
+        assert!(contains(public, "10.127.0.0".parse().unwrap()));
+        assert!(!contains(public, "10.128.0.0".parse().unwrap()));
+        let networks = [mesh, room, pair];
+        for network in networks {
+            assert!(!contains(public, Ipv4Addr::from(network.0)));
+        }
+        for (index, network) in networks.iter().enumerate() {
+            for (other_index, other) in networks.iter().enumerate() {
+                if index != other_index {
+                    assert!(!contains(*network, Ipv4Addr::from(other.0)));
+                }
+            }
+        }
+        assert!(crate::mesh::public_node::is_public_init_ip(
+            "10.127.12.34".parse().unwrap()
+        ));
+        assert!(!crate::mesh::public_node::is_public_init_ip(
+            "10.128.0.1".parse().unwrap()
+        ));
+    }
+
     /// 真实创建一次实例（不启动），确保生成的 TOML 通过 EasyTier 的能力校验。
     /// 缺 `dhcp-ipv4` / `icmp-proxy` 等 feature 时，这里会像运行时一样报错。
     ///
@@ -730,7 +790,11 @@ mod tests {
             instance_name,
             identity,
             hostname,
-            MeshRole::Client { listeners, peers },
+            MeshRole::Client {
+                listeners,
+                peers,
+                dhcp_cidr: MESH_DHCP_CIDR,
+            },
         );
         Node::launch(instance_name, &toml)
             .await

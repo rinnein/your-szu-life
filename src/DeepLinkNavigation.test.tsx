@@ -11,7 +11,8 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { LogicalNavigationProvider } from "./logical-navigation";
 import { DeepLinkNavigation } from "./DeepLinkNavigation";
 import { setupDeepLinkListener } from "./deep-link";
-import { pairLoginAcceptUrl } from "./pair-login/api";
+import { pairLoginClientDial } from "./pair-login/api";
+import { takePendingPairTarget } from "./pair-login/pending";
 
 vi.mock("@tanstack/react-router", () => ({
   useRouter: vi.fn(),
@@ -39,7 +40,7 @@ vi.mock("./deep-link", () => ({
 }));
 
 vi.mock("./pair-login/api", () => ({
-  pairLoginAcceptUrl: vi.fn(),
+  pairLoginClientDial: vi.fn(),
 }));
 
 type TrayEventHandler = (event: { payload?: { route?: string } }) => void;
@@ -68,7 +69,8 @@ describe("DeepLinkNavigation tray bridge", () => {
     } as unknown as ReturnType<typeof getCurrentWebviewWindow>);
     navigate = vi.fn().mockResolvedValue(undefined);
     vi.mocked(invoke).mockImplementation(async () => ({ Authenticated: { name: "test" } }));
-    vi.mocked(pairLoginAcceptUrl).mockResolvedValue(undefined);
+    vi.mocked(pairLoginClientDial).mockResolvedValue(undefined);
+    takePendingPairTarget();
     vi.mocked(useRouter).mockReturnValue({
       history: { canGoBack: () => true, back: vi.fn() },
       navigate,
@@ -144,7 +146,7 @@ describe("DeepLinkNavigation tray bridge", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it("accepts a pair invite into Rust state without putting the secret in the route", async () => {
+  it("dials a pair target on the signed-in device without putting the target in the route", async () => {
     render(
       <LogicalNavigationProvider>
         <DeepLinkNavigation />
@@ -152,15 +154,15 @@ describe("DeepLinkNavigation tray bridge", () => {
     );
 
     await vi.waitFor(() => expect(deepLinkHandler).toBeDefined());
-    const invite = "/pair-login?secret=" + "a".repeat(64);
+    const invite = "/pair-login?ip=10.127.12.34";
     deepLinkHandler?.(invite);
 
-    await vi.waitFor(() => expect(pairLoginAcceptUrl).toHaveBeenCalledWith(invite));
+    await vi.waitFor(() => expect(pairLoginClientDial).toHaveBeenCalledWith(invite));
     await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: "/pair-login" }));
-    expect(JSON.stringify(vi.mocked(navigate).mock.calls)).not.toContain("secret=");
+    expect(JSON.stringify(vi.mocked(navigate).mock.calls)).not.toContain("10.127.12.34");
   });
 
-  it("refuses to open the authorize page when the device is not signed in", async () => {
+  it("queues a pair target and returns to onboarding on an unauthenticated device", async () => {
     vi.mocked(invoke).mockImplementation(async () => ({ Unauthenticated: null }));
     render(
       <LogicalNavigationProvider>
@@ -169,10 +171,17 @@ describe("DeepLinkNavigation tray bridge", () => {
     );
 
     await vi.waitFor(() => expect(deepLinkHandler).toBeDefined());
-    deepLinkHandler?.("/pair-login?secret=" + "b".repeat(64));
+    const invite = "/pair-login?ip=10.127.12.34";
+    deepLinkHandler?.(invite);
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(pairLoginAcceptUrl).not.toHaveBeenCalled();
-    expect(navigate).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith({
+        to: "/",
+        replace: true,
+        resetScroll: true,
+      }),
+    );
+    expect(pairLoginClientDial).not.toHaveBeenCalled();
+    expect(takePendingPairTarget()).toBe(invite);
   });
 });

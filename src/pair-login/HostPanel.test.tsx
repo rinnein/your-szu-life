@@ -8,13 +8,7 @@ import * as api from "./api";
 import type { PairHostView } from "./types";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("qrcode.react", () => ({
-  QRCodeSVG: ({ value }: { value: string }) => (
-    <svg data-testid="pair-qr" data-value={value} aria-hidden="true" />
-  ),
-}));
 vi.mock("./api", () => ({
-  pairLoginHostStart: vi.fn(),
   pairLoginHostCancel: vi.fn(),
   pairLoginTakeCredentials: vi.fn(),
 }));
@@ -22,7 +16,6 @@ vi.mock("./api", () => ({
 const initial: PairHostView = {
   status: "waiting",
   code: "A1B2C3",
-  deepLink: "your-szu-life://page/pair-login?secret=" + "a".repeat(64),
   expiresAtMs: 1,
 };
 
@@ -38,24 +31,28 @@ beforeEach(() => {
   });
   vi.mocked(api.pairLoginHostCancel).mockResolvedValue(undefined);
   vi.mocked(api.pairLoginTakeCredentials).mockResolvedValue(null);
-  vi.mocked(api.pairLoginHostStart).mockResolvedValue(initial);
 });
 
 afterEach(cleanup);
 
-function renderPanel(onAuthorized = vi.fn(), onCancel = vi.fn()) {
-  render(<PairHostPanel initial={initial} onCancel={onCancel} onAuthorized={onAuthorized} />);
-  return { onAuthorized, onCancel };
+function renderPanel(onAuthorized = vi.fn(), onCancel = vi.fn(), onRestart = vi.fn()) {
+  render(
+    <PairHostPanel
+      initial={initial}
+      onCancel={onCancel}
+      onAuthorized={onAuthorized}
+      onRestart={onRestart}
+    />,
+  );
+  return { onAuthorized, onCancel, onRestart };
 }
 
 describe("PairHostPanel", () => {
-  it("shows the pairing code, QR payload and the waiting state", async () => {
+  it("shows the pairing code and the waiting state", async () => {
     renderPanel();
 
     expect(screen.getByText("A1B2C3")).toBeInTheDocument();
-    expect(screen.getByTestId("pair-qr")).toHaveAttribute("data-value", initial.deepLink);
-    expect(screen.getByText(initial.deepLink)).toBeInTheDocument();
-    expect(screen.getByText("等待已登录设备扫码…")).toBeInTheDocument();
+    expect(screen.getByText("等待已登录设备确认授权…")).toBeInTheDocument();
   });
 
   it("switches to connected once the authorize device pulls its info", async () => {
@@ -90,19 +87,19 @@ describe("PairHostPanel", () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
-  it("regenerates an expired pair", async () => {
+  it("asks the parent to restart waiting after expiry", async () => {
+    const onRestart = vi.fn();
     render(
       <PairHostPanel
         initial={{ ...initial, status: "expired" }}
         onCancel={vi.fn()}
         onAuthorized={vi.fn()}
+        onRestart={onRestart}
       />,
     );
 
     expect(screen.getByText("配对已过期")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /重新生成/ }));
-
-    await waitFor(() => expect(api.pairLoginHostStart).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText("等待已登录设备扫码…")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重新进入等待" }));
+    expect(onRestart).toHaveBeenCalledTimes(1);
   });
 });

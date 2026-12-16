@@ -23,7 +23,43 @@ const api = vi.hoisted(() => ({
 }));
 
 const pairApi = vi.hoisted(() => ({
-  pairLoginHostStart: vi.fn(),
+  pairLoginHostWait: vi.fn(),
+  pairLoginHostDial: vi.fn(),
+}));
+
+const pendingPair = vi.hoisted(() => ({
+  target: null as string | null,
+}));
+
+vi.mock("../pair-login/pending", () => ({
+  takePendingPairTarget: () => {
+    const value = pendingPair.target;
+    pendingPair.target = null;
+    return value;
+  },
+  subscribePendingPairTarget: () => () => {},
+}));
+
+vi.mock("../pair-login/PreflightPanel", () => ({
+  PairPreflightPanel: ({
+    onHostReady,
+    onCancel,
+  }: {
+    onHostReady: (host: { status: "waiting"; code: string; expiresAtMs: number }) => void;
+    onCancel: () => void;
+  }) => (
+    <div>
+      <button
+        type="button"
+        onClick={() => onHostReady({ status: "waiting", code: "A1B2C3", expiresAtMs: 1 })}
+      >
+        进入配对
+      </button>
+      <button type="button" onClick={onCancel}>
+        取消预交换
+      </button>
+    </div>
+  ),
 }));
 
 vi.mock("../auth", () => ({
@@ -128,6 +164,19 @@ describe("AuthStep", () => {
     api.beginSetupAuthentication.mockResolvedValue(undefined);
     api.cancelAuthentication.mockResolvedValue(undefined);
     api.consumeAuthFailureNotice.mockResolvedValue(null);
+    pairApi.pairLoginHostWait.mockResolvedValue({
+      role: "host",
+      status: "waiting",
+      publicInitIp: "10.127.1.2",
+      deepLink: "your-szu-life://page/pair-login?ip=10.127.1.2",
+      expiresAtMs: 1,
+    });
+    pairApi.pairLoginHostDial.mockResolvedValue({
+      status: "waiting",
+      code: "A1B2C3",
+      expiresAtMs: 1,
+    });
+    pendingPair.target = null;
   });
 
   afterEach(() => cleanup());
@@ -268,41 +317,43 @@ describe("AuthStep", () => {
     expect(await screen.findByRole("button", { name: "保存并继续" })).toBeInTheDocument();
   });
 
-  it("starts remote pairing and submits the credentials handed over by the peer", async () => {
-    pairApi.pairLoginHostStart.mockResolvedValue({
-      status: "waiting",
-      code: "A1B2C3",
-      deepLink: "your-szu-life://page/pair-login?secret=" + "a".repeat(64),
-      expiresAtMs: 1,
-    });
+  it("starts remote pairing through public-init preflight and submits the peer credentials", async () => {
     render(<Harness />);
 
     fireEvent.click(await screen.findByRole("button", { name: "远程授权登录" }));
-    await vi.waitFor(() => expect(pairApi.pairLoginHostStart).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(pairApi.pairLoginHostWait).toHaveBeenCalledTimes(1));
     // 配对期间底栏不提供「登录并继续」。
     await vi.waitFor(() =>
       expect(screen.queryByRole("button", { name: "登录并继续" })).not.toBeInTheDocument(),
     );
 
+    fireEvent.click(await screen.findByRole("button", { name: "进入配对" }));
     fireEvent.click(await screen.findByRole("button", { name: "交付凭据" }));
     await vi.waitFor(() => {
       expect(api.beginSetupAuthentication).toHaveBeenCalledWith("654321", "remote-pass");
     });
   });
 
-  it("returns to the manual form when pairing is cancelled", async () => {
-    pairApi.pairLoginHostStart.mockResolvedValue({
-      status: "waiting",
-      code: "A1B2C3",
-      deepLink: "your-szu-life://page/pair-login?secret=" + "a".repeat(64),
-      expiresAtMs: 1,
-    });
+  it("returns to the manual form when preflight waiting is cancelled", async () => {
     const { container } = render(<Harness />);
 
     fireEvent.click(await screen.findByRole("button", { name: "远程授权登录" }));
-    fireEvent.click(await screen.findByRole("button", { name: "取消配对" }));
+    fireEvent.click(await screen.findByRole("button", { name: "取消预交换" }));
 
     await vi.waitFor(() => expect(container.querySelectorAll("m-text-field").length).toBe(2));
     expect(screen.getByRole("button", { name: "登录并继续" })).toBeInTheDocument();
+  });
+
+  it("dials a pending host target from a deep link automatically", async () => {
+    pendingPair.target = "/pair-login?ip=10.127.1.9";
+    render(<Harness />);
+
+    await vi.waitFor(() =>
+      expect(pairApi.pairLoginHostDial).toHaveBeenCalledWith("/pair-login?ip=10.127.1.9"),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "交付凭据" }));
+    await vi.waitFor(() =>
+      expect(api.beginSetupAuthentication).toHaveBeenCalledWith("654321", "remote-pass"),
+    );
   });
 });

@@ -3,14 +3,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { setupDeepLinkListener } from "./deep-link";
 import { isChildDocument, useLogicalNavigation } from "./logical-navigation";
-import { pairLoginAcceptUrl } from "./pair-login/api";
+import { pairLoginClientDial } from "./pair-login/api";
+import { setPendingPairTarget } from "./pair-login/pending";
 import { toast } from "./ui";
 import { errorMessage } from "./async-state";
 
 /** 与 Rust 侧 `desktop::TRAY_OPEN_ROUTE_EVENT` 对应的托盘「打开待办」事件。 */
 const TRAY_OPEN_ROUTE_EVENT = "tray-open-route";
 
-/** 远程授权页的固定路由；邀请密钥不进入路由，只通过 Rust 内存传递。 */
+/** 远程授权页的固定路由；配对参数不进入路由，只通过 Rust 内存传递。 */
 const PAIR_ROUTE = "/pair-login";
 
 function isPairRoute(route: string) {
@@ -27,26 +28,25 @@ export function DeepLinkNavigation() {
     if (child) return;
     let cleanup: (() => void) | undefined;
 
-    const acceptPairInvite = async (route: string) => {
+    const handlePairRoute = async (route: string) => {
       try {
         const state = await invoke<Record<string, unknown>>("get_auth_state");
-        if (!("Authenticated" in state)) {
-          toast.warning("请先在本机完成统一认证", {
-            description: "只有已登录的设备才能授权另一台设备完成登录。",
-          });
+        if ("Authenticated" in state) {
+          await pairLoginClientDial(route);
+          await push(PAIR_ROUTE);
           return;
         }
-        await pairLoginAcceptUrl(route);
-        await push(PAIR_ROUTE);
+        // 未登录的新设备：暂存配对目标，进入初始化登录步骤后主动拨入对方。
+        setPendingPairTarget(route);
+        await replace("/");
       } catch (error) {
         toast.danger("无法打开授权页面", { description: errorMessage(error) });
       }
     };
 
     void setupDeepLinkListener((route) => {
-      // 配对邀请：先把 secret 收进 Rust 内存，再打开不带 query 的授权页。
       if (isPairRoute(route)) {
-        void acceptPairInvite(route);
+        void handlePairRoute(route);
         return;
       }
       // 根路由（课表提醒的「回首页」）要在当前窗口内替换：Android 上 push 会

@@ -11,6 +11,7 @@ use tauri::{AppHandle, Manager};
 
 use super::super::bridge::{self, Bridge};
 use super::super::node::{Node, OverlayPeer, OverlaySelf};
+use super::super::public_node;
 use super::{
     now_ms, PairClientPeerView, PairClientStage, PairClientStatusView, PairCredentials,
     PairInfoResponse, PairPeerState, PairPeerView, PairSealedPayload, PairSecret, CONNECT_TIMEOUT,
@@ -53,16 +54,15 @@ impl StoredInvite {
     }
 }
 
-/// 解析粘贴/深链里的配对链接。要求本机已有完整账户资料，且不在演示模式。
-pub fn accept_invite(input: &str) -> Result<StoredInvite, String> {
+/// 授权端发起配对/等待前的前置校验：非演示模式且本机已完成统一认证。
+pub fn ensure_can_authorize() -> Result<(), String> {
     if szu_core::demo::is_enabled() {
         return Err("演示模式下不能授权其它设备登录".into());
     }
     if !szu_core::onboarding::has_complete_profile() {
         return Err("本机尚未完成统一认证，无法授权其它设备登录".into());
     }
-    let pair = PairSecret::parse_invite(input)?;
-    Ok(StoredInvite::new(pair))
+    Ok(())
 }
 
 pub struct ClientSession {
@@ -88,6 +88,10 @@ impl ClientSession {
     ) -> Result<Self, String> {
         let expires_at_ms = invite.expires_at_ms();
         let pair = invite.pair().clone();
+        if let Err(error) = public_node::ensure_ready().await {
+            on_status(PairClientStatusView::failed());
+            return Err(error);
+        }
         on_status(client_status(
             PairClientStage::Starting,
             false,
@@ -95,14 +99,20 @@ impl ClientSession {
             &[],
             &HashMap::new(),
         ));
-        let node =
-            match Node::start_named(&pair.identity(), device_name, super::CLIENT_INSTANCE).await {
-                Ok(node) => Arc::new(node),
-                Err(error) => {
-                    on_status(PairClientStatusView::failed());
-                    return Err(error);
-                }
-            };
+        let node = match Node::start_named(
+            &pair.identity(),
+            device_name,
+            super::CLIENT_INSTANCE,
+            super::PAIR_DHCP_CIDR,
+        )
+        .await
+        {
+            Ok(node) => Arc::new(node),
+            Err(error) => {
+                on_status(PairClientStatusView::failed());
+                return Err(error);
+            }
+        };
         match Self::join_inner(node.clone(), pair, expires_at_ms, on_status).await {
             Ok(session) => Ok(session),
             Err(error) => {
