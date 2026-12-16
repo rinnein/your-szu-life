@@ -351,6 +351,57 @@ pub struct PairPeerView {
     pub device: PairDevice,
 }
 
+/// 授权端临时 EasyTier 节点的连接阶段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PairClientStage {
+    Starting,
+    WaitingPeers,
+    Matching,
+    Connected,
+    Failed,
+}
+
+/// 授权端探测到的单个 EasyTier 节点状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PairPeerState {
+    Discovered,
+    Unreachable,
+    Mismatch,
+    Matched,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairClientPeerView {
+    pub hostname: String,
+    pub ipv4: String,
+    pub latency_ms: Option<u64>,
+    pub state: PairPeerState,
+}
+
+/// 授权页展示的 EasyTier 节点匹配与连接状态，经 Channel 实时推送。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairClientStatusView {
+    pub stage: PairClientStage,
+    pub node_ready: bool,
+    pub overlay_ip: Option<String>,
+    pub peers: Vec<PairClientPeerView>,
+}
+
+impl PairClientStatusView {
+    pub fn failed() -> Self {
+        Self {
+            stage: PairClientStage::Failed,
+            node_ready: false,
+            overlay_ip: None,
+            peers: Vec::new(),
+        }
+    }
+}
+
 /// 配对会话的唯一持有者，作为 Tauri state 管理。
 pub struct PairLoginStore {
     pub(crate) host: tokio::sync::Mutex<Option<host::HostSession>>,
@@ -497,5 +548,38 @@ mod tests {
         let secret = PairSecret::from_hex(&"9".repeat(64)).unwrap();
         assert!(!secret.network_name().contains(&"9".repeat(32)));
         assert!(!secret.deep_link().contains(secret.network_secret()));
+    }
+
+    #[test]
+    fn client_status_serializes_progress_and_peer_states() {
+        let status = PairClientStatusView {
+            stage: PairClientStage::Matching,
+            node_ready: true,
+            overlay_ip: Some("10.126.126.5".into()),
+            peers: vec![PairClientPeerView {
+                hostname: "Pixel 7".into(),
+                ipv4: "10.126.126.3".into(),
+                latency_ms: Some(12),
+                state: PairPeerState::Unreachable,
+            }],
+        };
+        let value = serde_json::to_value(&status).unwrap();
+        assert_eq!(value["stage"], "matching");
+        assert_eq!(value["nodeReady"], true);
+        assert_eq!(value["overlayIp"], "10.126.126.5");
+        assert_eq!(value["peers"][0]["state"], "unreachable");
+        assert_eq!(value["peers"][0]["latencyMs"], 12);
+        assert_eq!(
+            serde_json::to_value(PairClientStage::WaitingPeers).unwrap(),
+            "waitingPeers"
+        );
+        assert_eq!(
+            serde_json::to_value(PairClientStage::Failed).unwrap(),
+            "failed"
+        );
+        assert_eq!(
+            serde_json::to_value(PairClientStatusView::failed()).unwrap()["stage"],
+            "failed"
+        );
     }
 }

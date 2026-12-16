@@ -10,7 +10,8 @@ import { useLogicalNavigation } from "../logical-navigation";
 import { usePageBackHandler } from "../page-back";
 import { platformLabel } from "../platform-label";
 import { pairLoginAuthorize, pairLoginCancel, pairLoginConnect } from "./api";
-import type { PairPeerView } from "./types";
+import { PairClientStatusPanel } from "./ClientStatusPanel";
+import type { PairClientStatusView, PairPeerView } from "./types";
 
 type PageState =
   | { kind: "connecting" }
@@ -25,14 +26,22 @@ export function PairAuthorizePage() {
   const router = useRouter();
   const pending = usePending();
   const [state, setState] = useState<PageState>({ kind: "connecting" });
+  const [status, setStatus] = useState<PairClientStatusView | null>(null);
   const started = useRef(false);
 
   const connect = useCallback(async () => {
     setState({ kind: "connecting" });
+    setStatus(null);
     try {
-      const peer = await pairLoginConnect();
+      const peer = await pairLoginConnect((next) => setStatus(next));
       setState({ kind: "connected", peer });
     } catch (error) {
+      setStatus((current) => ({
+        stage: "failed",
+        nodeReady: false,
+        overlayIp: current?.overlayIp ?? null,
+        peers: current?.peers ?? [],
+      }));
       setState({
         kind: "failed",
         message: errorMessage(error, "无法连接新设备"),
@@ -99,6 +108,7 @@ export function PairAuthorizePage() {
         onAuthorize={(peer) => void authorize(peer)}
         onLeave={() => void leave()}
       />
+      {status && <PairClientStatusPanel status={status} className="mt-4" />}
     </PageSurface>
   );
 }

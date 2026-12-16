@@ -24,6 +24,24 @@ export type PairPeerView = {
   device: PairDevice;
 };
 
+export type PairClientStage = "starting" | "waitingPeers" | "matching" | "connected" | "failed";
+
+export type PairPeerState = "discovered" | "unreachable" | "mismatch" | "matched";
+
+export type PairClientPeerView = {
+  hostname: string;
+  ipv4: string;
+  latencyMs: number | null;
+  state: PairPeerState;
+};
+
+export type PairClientStatusView = {
+  stage: PairClientStage;
+  nodeReady: boolean;
+  overlayIp: string | null;
+  peers: PairClientPeerView[];
+};
+
 export type PairCredentials = {
   campusCardNumber: string;
   password: string;

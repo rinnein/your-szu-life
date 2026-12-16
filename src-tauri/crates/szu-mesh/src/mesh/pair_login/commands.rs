@@ -9,7 +9,9 @@ use tauri::{AppHandle, Manager, State};
 
 use super::client::{self, ClientSession};
 use super::host::HostSession;
-use super::{PairCredentialsView, PairHostView, PairLoginStore, PairPeerView};
+use super::{
+    PairClientStatusView, PairCredentialsView, PairHostView, PairLoginStore, PairPeerView,
+};
 
 fn mesh_store(app: &AppHandle) -> Result<Arc<super::super::MeshStore>, String> {
     app.try_state::<Arc<super::super::MeshStore>>()
@@ -87,6 +89,7 @@ pub fn pair_login_client_accept_url(
 pub async fn pair_login_client_connect(
     app: AppHandle,
     store: State<'_, Arc<PairLoginStore>>,
+    on_status: tauri::ipc::Channel<PairClientStatusView>,
 ) -> Result<PairPeerView, String> {
     let store = store.inner().clone();
     let invite = {
@@ -94,12 +97,17 @@ pub async fn pair_login_client_connect(
             .invite
             .lock()
             .map_err(|_| "配对邀请状态不可用".to_string())?;
-        guard
-            .clone()
-            .ok_or_else(|| "配对邀请已失效，请重新扫码".to_string())?
+        match guard.clone() {
+            Some(invite) => invite,
+            None => {
+                let _ = on_status.send(PairClientStatusView::failed());
+                return Err("配对邀请已失效，请重新扫码".into());
+            }
+        }
     };
     if invite.is_expired() {
         clear_invite(&store);
+        let _ = on_status.send(PairClientStatusView::failed());
         return Err("配对邀请已过期，请重新扫码".into());
     }
 
@@ -107,6 +115,7 @@ pub async fn pair_login_client_connect(
     if let Some(existing) = existing {
         if existing.is_usable() && existing.network_name() == invite.network_name() {
             let view = existing.view().clone();
+            let _ = on_status.send(existing.status().clone());
             *store.client.lock().await = Some(existing);
             return Ok(view);
         }
@@ -114,8 +123,12 @@ pub async fn pair_login_client_connect(
     }
 
     let device_name = client::device_name(&app);
-    let session = ClientSession::join(&device_name, invite).await?;
+    let send = |status: PairClientStatusView| {
+        let _ = on_status.send(status);
+    };
+    let session = ClientSession::join(&device_name, invite, &send).await?;
     let view = session.view().clone();
+    let _ = on_status.send(session.status().clone());
     *store.client.lock().await = Some(session);
     Ok(view)
 }

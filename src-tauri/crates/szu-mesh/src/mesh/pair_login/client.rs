@@ -10,10 +10,11 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
 use super::super::bridge::{self, Bridge};
-use super::super::node::Node;
+use super::super::node::{Node, OverlayPeer, OverlaySelf};
 use super::{
-    now_ms, PairCredentials, PairInfoResponse, PairPeerView, PairSecret, PairSealedPayload,
-    CONNECT_TIMEOUT, PAIR_PORT, PAIR_PROTOCOL, PAIR_TTL, TOKEN_HEADER,
+    now_ms, PairClientPeerView, PairClientStage, PairClientStatusView, PairCredentials,
+    PairInfoResponse, PairPeerState, PairPeerView, PairSealedPayload, PairSecret, CONNECT_TIMEOUT,
+    PAIR_PORT, PAIR_PROTOCOL, PAIR_TTL, TOKEN_HEADER,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -70,6 +71,7 @@ pub struct ClientSession {
     bridges: HashMap<Ipv4Addr, Bridge>,
     peer: Ipv4Addr,
     view: PairPeerView,
+    status: PairClientStatusView,
     client: reqwest::Client,
     expires_at_ms: i64,
     expired: Arc<AtomicBool>,
@@ -79,13 +81,29 @@ pub struct ClientSession {
 
 impl ClientSession {
     /// 加入配对网络并等待 host 出现在 EasyTier 路由表里。
-    pub async fn join(device_name: &str, invite: StoredInvite) -> Result<Self, String> {
+    pub async fn join(
+        device_name: &str,
+        invite: StoredInvite,
+        on_status: &(impl Fn(PairClientStatusView) + Send + Sync),
+    ) -> Result<Self, String> {
         let expires_at_ms = invite.expires_at_ms();
         let pair = invite.pair().clone();
-        let node = Arc::new(
-            Node::start_named(&pair.identity(), device_name, super::CLIENT_INSTANCE).await?,
-        );
-        match Self::join_inner(node.clone(), pair, expires_at_ms).await {
+        on_status(client_status(
+            PairClientStage::Starting,
+            false,
+            None,
+            &[],
+            &HashMap::new(),
+        ));
+        let node =
+            match Node::start_named(&pair.identity(), device_name, super::CLIENT_INSTANCE).await {
+                Ok(node) => Arc::new(node),
+                Err(error) => {
+                    on_status(PairClientStatusView::failed());
+                    return Err(error);
+                }
+            };
+        match Self::join_inner(node.clone(), pair, expires_at_ms, on_status).await {
             Ok(session) => Ok(session),
             Err(error) => {
                 node.stop().await;
@@ -98,15 +116,39 @@ impl ClientSession {
         node: Arc<Node>,
         pair: PairSecret,
         expires_at_ms: i64,
+        on_status: &(impl Fn(PairClientStatusView) + Send + Sync),
     ) -> Result<Self, String> {
+        let self_info = node.self_info().await;
+        on_status(client_status(
+            PairClientStage::WaitingPeers,
+            true,
+            self_info.as_ref(),
+            &[],
+            &HashMap::new(),
+        ));
         let client = szu_core::netproxy::overlay_client_builder()
             .timeout(INFO_TIMEOUT)
             .build()
-            .map_err(|error| format!("配对 HTTP 客户端创建失败: {error}"))?;
-        let self_ip = node.self_info().await.and_then(|info| info.ipv4);
+            .map_err(|error| {
+                on_status(client_status(
+                    PairClientStage::Failed,
+                    false,
+                    self_info.as_ref(),
+                    &[],
+                    &HashMap::new(),
+                ));
+                format!("配对 HTTP 客户端创建失败: {error}")
+            })?;
         let mut bridges: HashMap<Ipv4Addr, Bridge> = HashMap::new();
-        let (peer, view) =
-            Self::find_host(node.clone(), &pair, &client, &mut bridges, self_ip).await?;
+        let (peer, view, status) = Self::find_host(
+            node.clone(),
+            &pair,
+            &client,
+            &mut bridges,
+            self_info.as_ref(),
+            on_status,
+        )
+        .await?;
         let expired = Arc::new(AtomicBool::new(false));
         let expiry = spawn_expiry(node.clone(), expired.clone(), expires_at_ms);
         Ok(Self {
@@ -115,6 +157,7 @@ impl ClientSession {
             bridges,
             peer,
             view,
+            status,
             client,
             expires_at_ms,
             expired,
@@ -128,51 +171,128 @@ impl ClientSession {
         pair: &PairSecret,
         client: &reqwest::Client,
         bridges: &mut HashMap<Ipv4Addr, Bridge>,
-        self_ip: Option<Ipv4Addr>,
-    ) -> Result<(Ipv4Addr, PairPeerView), String> {
+        self_info: Option<&OverlaySelf>,
+        on_status: &(impl Fn(PairClientStatusView) + Send + Sync),
+    ) -> Result<(Ipv4Addr, PairPeerView, PairClientStatusView), String> {
         let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+        let self_ip = self_info.and_then(|info| info.ipv4);
+        let self_peer_id = self_info.map(|info| info.peer_id);
+        let mut states: HashMap<Ipv4Addr, PairPeerState> = HashMap::new();
+        let mut last = client_status(PairClientStage::WaitingPeers, true, self_info, &[], &states);
         loop {
+            let mut candidates: Vec<(Ipv4Addr, OverlayPeer)> = Vec::new();
             for peer in node.peers().await {
+                if Some(peer.peer_id) == self_peer_id {
+                    continue;
+                }
                 let Some(ip) = peer.ipv4 else {
                     continue;
                 };
                 if Some(ip) == self_ip {
                     continue;
                 }
-                if !bridges.contains_key(&ip) {
-                    match bridge::outbound(node.clone(), ip, PAIR_PORT) {
+                candidates.push((ip, peer));
+            }
+            let current: std::collections::HashSet<Ipv4Addr> =
+                candidates.iter().map(|(ip, _)| *ip).collect();
+            states.retain(|ip, _| current.contains(ip));
+            for (ip, _) in &candidates {
+                states.entry(*ip).or_insert(PairPeerState::Discovered);
+            }
+            let stage = if candidates.is_empty() {
+                PairClientStage::WaitingPeers
+            } else {
+                PairClientStage::Matching
+            };
+            let snapshot = client_status(stage, true, self_info, &candidates, &states);
+            if snapshot != last {
+                last = snapshot;
+                on_status(last.clone());
+            }
+
+            for (ip, _) in &candidates {
+                if !bridges.contains_key(ip) {
+                    match bridge::outbound(node.clone(), *ip, PAIR_PORT) {
                         Ok(bridge) => {
-                            bridges.insert(ip, bridge);
+                            bridges.insert(*ip, bridge);
                         }
                         Err(error) => {
                             log::warn!("配对出站桥建立失败（{ip}）: {error}");
+                            if states.get(ip).copied() != Some(PairPeerState::Unreachable) {
+                                states.insert(*ip, PairPeerState::Unreachable);
+                                last = client_status(
+                                    PairClientStage::Matching,
+                                    true,
+                                    self_info,
+                                    &candidates,
+                                    &states,
+                                );
+                                on_status(last.clone());
+                            }
                             continue;
                         }
                     }
                 }
-                let Some(bridge) = bridges.get(&ip) else {
+                let Some(bridge) = bridges.get(ip) else {
                     continue;
                 };
                 let url = format!("http://{}/v1/pair/info", bridge.local_addr);
-                let info = match fetch_info(client, &url, pair.token()).await {
-                    Some(info) => info,
-                    None => continue,
-                };
-                if info.protocol != PAIR_PROTOCOL
-                    || !info.code.eq_ignore_ascii_case(pair.display_code())
-                {
-                    // 同一网络里不是我们要找的 host（或协议版本不兼容），继续等。
-                    continue;
+                match fetch_info(client, &url, pair.token()).await {
+                    Some(info) => {
+                        if info.protocol != PAIR_PROTOCOL
+                            || !info.code.eq_ignore_ascii_case(pair.display_code())
+                        {
+                            // 同一网络里不是我们要找的 host（或协议版本不兼容），继续等。
+                            if states.get(ip).copied() != Some(PairPeerState::Mismatch) {
+                                states.insert(*ip, PairPeerState::Mismatch);
+                                last = client_status(
+                                    PairClientStage::Matching,
+                                    true,
+                                    self_info,
+                                    &candidates,
+                                    &states,
+                                );
+                                on_status(last.clone());
+                            }
+                            continue;
+                        }
+                        states.insert(*ip, PairPeerState::Matched);
+                        last = client_status(
+                            PairClientStage::Connected,
+                            true,
+                            self_info,
+                            &candidates,
+                            &states,
+                        );
+                        on_status(last.clone());
+                        return Ok((
+                            *ip,
+                            PairPeerView {
+                                code: info.code,
+                                device: info.device,
+                            },
+                            last,
+                        ));
+                    }
+                    None => {
+                        if states.get(ip).copied() != Some(PairPeerState::Unreachable) {
+                            states.insert(*ip, PairPeerState::Unreachable);
+                            last = client_status(
+                                PairClientStage::Matching,
+                                true,
+                                self_info,
+                                &candidates,
+                                &states,
+                            );
+                            on_status(last.clone());
+                        }
+                    }
                 }
-                return Ok((
-                    ip,
-                    PairPeerView {
-                        code: info.code,
-                        device: info.device,
-                    },
-                ));
             }
             if tokio::time::Instant::now() >= deadline {
+                last.stage = PairClientStage::Failed;
+                last.node_ready = false;
+                on_status(last);
                 return Err("无法连接到新设备，请确认两台设备都能访问互联网后重试".to_string());
             }
             tokio::time::sleep(POLL_INTERVAL).await;
@@ -181,6 +301,10 @@ impl ClientSession {
 
     pub fn view(&self) -> &PairPeerView {
         &self.view
+    }
+
+    pub fn status(&self) -> &PairClientStatusView {
+        &self.status
     }
 
     pub fn network_name(&self) -> &str {
@@ -263,6 +387,35 @@ fn spawn_expiry(
     })
 }
 
+fn client_status(
+    stage: PairClientStage,
+    node_ready: bool,
+    self_info: Option<&OverlaySelf>,
+    candidates: &[(Ipv4Addr, OverlayPeer)],
+    states: &HashMap<Ipv4Addr, PairPeerState>,
+) -> PairClientStatusView {
+    PairClientStatusView {
+        stage,
+        node_ready,
+        overlay_ip: self_info
+            .and_then(|info| info.ipv4)
+            .map(|ip| ip.to_string()),
+        peers: candidates
+            .iter()
+            .map(|(ip, peer)| PairClientPeerView {
+                hostname: if peer.hostname.is_empty() {
+                    ip.to_string()
+                } else {
+                    peer.hostname.clone()
+                },
+                ipv4: ip.to_string(),
+                latency_ms: peer.latency_ms,
+                state: states.get(ip).copied().unwrap_or(PairPeerState::Discovered),
+            })
+            .collect(),
+    }
+}
+
 async fn fetch_info(
     client: &reqwest::Client,
     url: &str,
@@ -318,5 +471,39 @@ mod tests {
         let invite = StoredInvite::new(pair);
         assert!(!invite.is_expired());
         assert!(invite.network_name().starts_with("your-szu-life:login/pair:"));
+    }
+
+    #[test]
+    fn client_status_maps_peer_snapshot() {
+        let ip = Ipv4Addr::new(10, 126, 126, 3);
+        let self_info = OverlaySelf {
+            peer_id: 1,
+            ipv4: Some(Ipv4Addr::new(10, 126, 126, 5)),
+            hostname: "本机".into(),
+        };
+        let peer = OverlayPeer {
+            peer_id: 2,
+            ipv4: Some(ip),
+            hostname: "Pixel 7".into(),
+            cost: 1,
+            latency_ms: Some(15),
+        };
+        let mut states = HashMap::new();
+        states.insert(ip, PairPeerState::Mismatch);
+        let view = client_status(
+            PairClientStage::Matching,
+            true,
+            Some(&self_info),
+            &[(ip, peer)],
+            &states,
+        );
+        assert_eq!(view.stage, PairClientStage::Matching);
+        assert!(view.node_ready);
+        assert_eq!(view.overlay_ip.as_deref(), Some("10.126.126.5"));
+        assert_eq!(view.peers.len(), 1);
+        assert_eq!(view.peers[0].hostname, "Pixel 7");
+        assert_eq!(view.peers[0].ipv4, "10.126.126.3");
+        assert_eq!(view.peers[0].latency_ms, Some(15));
+        assert_eq!(view.peers[0].state, PairPeerState::Mismatch);
     }
 }
