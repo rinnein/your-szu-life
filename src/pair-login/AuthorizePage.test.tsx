@@ -156,7 +156,8 @@ describe("PairAuthorizePage", () => {
     expect(screen.getByText("正在匹配 2 个节点")).toBeInTheDocument();
     expect(screen.getByText("Pixel 7")).toBeInTheDocument();
     expect(screen.getByText("10.126.126.3 · 12 ms")).toBeInTheDocument();
-    expect(screen.getByText("不可达")).toBeInTheDocument();
+    expect(screen.getByText("配对信息探测失败")).toBeInTheDocument();
+    expect(screen.queryByText("不可达")).not.toBeInTheDocument();
     expect(screen.getByText("书桌")).toBeInTheDocument();
     expect(screen.getByText("等待匹配")).toBeInTheDocument();
 

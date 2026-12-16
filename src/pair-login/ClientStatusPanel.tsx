@@ -4,7 +4,7 @@ import type { PairClientStatusView, PairPeerState } from "./types";
 
 const PEER_STATE_LABEL: Record<PairPeerState, string> = {
   discovered: "等待匹配",
-  unreachable: "不可达",
+  unreachable: "配对信息探测失败",
   mismatch: "不匹配",
   matched: "已匹配",
 };
