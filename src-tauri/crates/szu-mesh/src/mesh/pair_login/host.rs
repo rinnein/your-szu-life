@@ -20,7 +20,7 @@ use super::super::node::Node;
 use super::super::public_node;
 use super::{
     now_ms, PairDevice, PairHostStatus, PairHostView, PairInfoResponse, PairSecret, PairSealedPayload,
-    PAIR_HOST_EVENT, PAIR_PORT, PAIR_PROTOCOL, PAIR_TTL,
+    PAIR_HOST_EVENT, PAIR_PORT, PAIR_PROTOCOL, PAIR_TTL, TOKEN_HEADER,
 };
 use szu_core::ports;
 
@@ -330,8 +330,12 @@ fn spawn_expiry(state: Arc<HostState>, node: Arc<Node>) -> tokio::task::JoinHand
     })
 }
 
+fn authorized(headers: &HeaderMap, token: &str) -> bool {
+    api::authorized_with_header(headers, TOKEN_HEADER, token)
+}
+
 async fn info(State(state): State<Arc<HostState>>, headers: HeaderMap) -> Response {
-    if !api::authorized(&headers, &state.token) {
+    if !authorized(&headers, &state.token) {
         return (StatusCode::UNAUTHORIZED, "invalid pair token").into_response();
     }
     if state.status() == InnerStatus::Expired {
@@ -352,7 +356,7 @@ async fn authorize(
     headers: HeaderMap,
     Json(sealed): Json<PairSealedPayload>,
 ) -> Response {
-    if !api::authorized(&headers, &state.token) {
+    if !authorized(&headers, &state.token) {
         return (StatusCode::UNAUTHORIZED, "invalid pair token").into_response();
     }
     let credentials = match state.pair.open(&sealed) {
@@ -412,13 +416,25 @@ mod tests {
         // overlay 端口不能与 sync / campus proxy / 签到房间撞号。
         assert_ne!(PAIR_PORT, crate::mesh::SYNC_API_PORT);
         assert_ne!(PAIR_PORT, crate::mesh::CAMPUS_PROXY_PORT);
-            assert_ne!(PAIR_PORT, crate::mesh::share_room::SHARE_ROOM_PORT);
+        assert_ne!(PAIR_PORT, crate::mesh::share_room::SHARE_ROOM_PORT);
         assert_ne!(PAIR_PORT, crate::mesh::pair_login::PAIR_PREFLIGHT_PORT);
         assert_ne!(
             crate::mesh::pair_login::PAIR_PREFLIGHT_PORT,
             crate::mesh::share_room::SHARE_ROOM_PORT
         );
         assert_eq!(TOKEN_HEADER, "x-pair-token");
+    }
+
+    #[test]
+    fn pair_routes_authorize_with_pair_header_not_mesh_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert(TOKEN_HEADER, "pair-token".parse().unwrap());
+        assert!(authorized(&headers, "pair-token"));
+        assert!(!authorized(&headers, "other"));
+
+        let mut mesh_headers = HeaderMap::new();
+        mesh_headers.insert(api::TOKEN_HEADER, "pair-token".parse().unwrap());
+        assert!(!authorized(&mesh_headers, "pair-token"));
     }
 
     #[test]

@@ -223,7 +223,16 @@ fn campus_status(app: &tauri::AppHandle) -> (bool, String, String, Option<String
 
 /// 常量时间比较，避免用长度/前缀差异推断 token。
 pub(crate) fn authorized(headers: &HeaderMap, expected: &str) -> bool {
-    let Some(actual) = headers.get(TOKEN_HEADER).and_then(|value| value.to_str().ok()) else {
+    authorized_with_header(headers, TOKEN_HEADER, expected)
+}
+
+/// 按指定请求头校验常量时间 token；不同 overlay 协议可复用同一比较逻辑。
+pub(crate) fn authorized_with_header(
+    headers: &HeaderMap,
+    header_name: &str,
+    expected: &str,
+) -> bool {
+    let Some(actual) = headers.get(header_name).and_then(|value| value.to_str().ok()) else {
         return false;
     };
     let expected = expected.as_bytes();
@@ -272,5 +281,14 @@ mod tests {
         assert!(!authorized(&headers, "other"));
         headers.insert(TOKEN_HEADER, HeaderValue::from_static("token-longer"));
         assert!(!authorized(&headers, "token"));
+    }
+
+    #[test]
+    fn authorization_with_header_uses_given_header_name() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-pair-token", HeaderValue::from_static("pair-token"));
+        assert!(authorized_with_header(&headers, "x-pair-token", "pair-token"));
+        assert!(!authorized_with_header(&headers, "x-mesh-token", "pair-token"));
+        assert!(!authorized(&headers, "pair-token"));
     }
 }
