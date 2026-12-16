@@ -39,9 +39,6 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: .ci
 
-      - name: Set up vp
-        uses: voidzero-dev/setup-vp@v1.22.1
-
       - name: Ask the owner and wait for prod-sign
         id: decide
         env:
@@ -49,7 +46,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_OWNER: ${{ github.repository_owner }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: vpx .ci/pr-signing-decision.mjs
+        run: node .ci/pr-signing-decision.mjs
 
   packages:
     needs: decide-signing

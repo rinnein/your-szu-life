@@ -71,7 +71,12 @@ fun releaseSigningProperty(name: String): String =
     releaseSigningProperties.getProperty(name)
         ?: error("Missing $name in ${releaseSigningPropertiesFile.path}")
 
+// CI 注入预装的 NDK 版本，本地未设置时沿用 AGP 默认版本。
+val androidNdkVersion =
+    System.getenv("SZULIFE_ANDROID_NDK_VERSION") ?: "27.0.12077973"
+
 android {
+    ndkVersion = androidNdkVersion
     compileSdk = 36
     namespace = "in.rinne.your_szu_life"
     signingConfigs {

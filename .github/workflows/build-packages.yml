@@ -4,7 +4,7 @@ name: Build packages
 # 这里只负责造包并上传 artifact，不碰 release、tag、AUR。
 #
 # inputs.signing 由调用方决定：repo = 用仓库正式签名；ephemeral = 一次性签名。
-# 条目名与资产名里的版本号来自 package.json，并通过 outputs.version 交给发布 job。
+# 条目名与资产名里的版本号直接在各构建 job 里从 package.json 读取。
 on:
   workflow_call:
     inputs:
@@ -24,47 +24,10 @@ on:
         required: false
       APTABASE_APP_KEY:
         required: false
-    outputs:
-      version:
-        description: 从 package.json 读取的版本号
-        value: ${{ jobs.meta.outputs.version }}
 
 jobs:
-  meta:
-    name: Resolve version
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Set up vp
-        uses: voidzero-dev/setup-vp@v1.22.1
-
-      - name: Read version from package.json
-        id: version
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(vp node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version)")"
-          if [ -z "$version" ]; then
-            echo "::error::package.json 缺少 version"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          # tag 与 package.json 不一致不阻断发布，但要在日志里显式说明，
-          # 避免「tag 写 0.14.1、产物却是 0.14.0」被静默接受。
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            tag_version="${GITHUB_REF_NAME#v}"
-            if [ "$tag_version" != "$version" ]; then
-              echo "::notice::tag $GITHUB_REF_NAME 与 package.json 版本 $version 不一致；发布名与资产名以 package.json 为准"
-            fi
-          fi
-
   desktop:
     name: ${{ matrix.name }}
-    needs: meta
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -85,6 +48,17 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Read version from package.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version)")"
+          if [ -z "$version" ]; then
+            echo "::error::package.json 缺少 version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
       - name: Set up Vite+
         uses: voidzero-dev/setup-vp@v1.22.1
         with:
@@ -92,15 +66,11 @@ jobs:
           run-install: false
 
       - name: Cache Rust build artifacts
-        uses: actions/cache@v6
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-${{ matrix.name }}-cargo-${{ hashFiles('src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/crates/*/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.name }}-cargo-
+          workspaces: src-tauri -> target
+          key: ${{ runner.os }}-${{ matrix.name }}
+          cache-on-failure: true
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -136,7 +106,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version='${{ needs.meta.outputs.version }}'
+          version="$VERSION"
           test -n "$version"
           output_dir="release-packages"
           mkdir -p "$output_dir"
@@ -164,14 +134,30 @@ jobs:
           path: release-packages/*
           if-no-files-found: error
           retention-days: 14
+          # 安装包本身已是压缩格式，二次压缩只消耗 CPU。
+          compression-level: 0
+
+      - name: Remove desktop bundle staging
+        shell: bash
+        run: rm -rf src-tauri/target/release/bundle
 
   android:
     name: android
-    needs: meta
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+
+      - name: Read version from package.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version)")"
+          if [ -z "$version" ]; then
+            echo "::error::package.json 缺少 version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Set up Vite+
         uses: voidzero-dev/setup-vp@v1.22.1
@@ -179,16 +165,17 @@ jobs:
           cache: true
           run-install: false
 
-      - name: Cache Rust build artifacts
-        uses: actions/cache@v6
+      - name: Set up Rust targets
+        uses: dtolnay/rust-toolchain@stable
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-android-cargo-${{ hashFiles('src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/crates/*/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-android-cargo-
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: android
+          cache-on-failure: true
 
       - name: Set up Java
         uses: actions/setup-java@v6
@@ -196,28 +183,42 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: gradle
+          cache-dependency-path: |
+            src-tauri/gen/android/**/*.gradle*
+            src-tauri/gen/android/gradle.properties
+            src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
+            src-tauri/Cargo.lock
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
       - name: Install Android SDK packages
+        shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;35.0.0" \
-            "ndk;27.0.12077973"
+          set -euo pipefail
+          # ubuntu-latest 预装 platforms;android-36、build-tools;35.0.0 与 NDK 27.3；
+          # 缺失时才调用 sdkmanager，避免每次 job 都下载数百 MB 的 NDK。
+          ndk_version="27.3.13750724"
+          missing=()
+          test -d "$ANDROID_HOME/platforms/android-36" || missing+=("platforms;android-36")
+          test -d "$ANDROID_HOME/build-tools/35.0.0" || missing+=("build-tools;35.0.0")
+          test -d "$ANDROID_HOME/ndk/$ndk_version" || missing+=("ndk;$ndk_version")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            yes | sdkmanager --licenses >/dev/null || true
+            sdkmanager "${missing[@]}"
+          fi
 
-      # build.rs 用 NDK 自带的 ld.lld 把 aria2c 侧车二进制打包成 APK 内的
-      # lib/<abi>/libaria2c.so（Tauri CLI 不为 Android 处理 externalBin）。
-      # 这里显式导出 NDK 路径，让构建脚本稳定找到工具链。
+      # Rust Android 交叉编译由 Tauri/Gradle 使用 NDK 工具链；显式导出与
+      # app/build.gradle.kts 的 ndkVersion（SZULIFE_ANDROID_NDK_VERSION）一致的路径。
       - name: Export Android NDK path
         shell: bash
         run: |
-          ndk_dir="$ANDROID_HOME/ndk/27.0.12077973"
+          set -euo pipefail
+          ndk_version="27.3.13750724"
+          ndk_dir="$ANDROID_HOME/ndk/$ndk_version"
           test -d "$ndk_dir"
           {
+            echo "SZULIFE_ANDROID_NDK_VERSION=$ndk_version"
             echo "ANDROID_NDK_HOME=$ndk_dir"
             echo "ANDROID_NDK_ROOT=$ndk_dir"
             echo "NDK_HOME=$ndk_dir"
@@ -229,11 +230,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y protobuf-compiler libprotobuf-dev
-
-      - name: Set up Rust targets
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
 
       - name: Install frontend dependencies
         run: vp install --frozen-lockfile
@@ -307,7 +303,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version='${{ needs.meta.outputs.version }}'
+          version="$VERSION"
           test -n "$version"
           mkdir -p release-packages
           mapfile -d '' apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -print0)
@@ -323,6 +319,7 @@ jobs:
           path: release-packages/*
           if-no-files-found: error
           retention-days: 14
+          compression-level: 0
 
       - name: Remove signing material
         if: always()

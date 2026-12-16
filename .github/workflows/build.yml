@@ -41,15 +41,12 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Set up vp
-        uses: voidzero-dev/setup-vp@v1.22.1
-
       - name: Read version from package.json
         id: version
         shell: bash
         run: |
           set -euo pipefail
-          version="$(vp node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version)")"
+          version="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version)")"
           if [ -z "$version" ]; then
             echo "::error::package.json 缺少 version"
             exit 1
@@ -211,7 +208,7 @@ jobs:
           TARGET_COMMITISH: ${{ github.sha }}
           BODY_FILE: release-notes.md
           ASSET_DIR: packages
-        run: vpx .ci/publish-github-release.mjs
+        run: node .ci/publish-github-release.mjs
 
       - name: Generate canary release notes
         # canary 正文：changelogen 按「上一个版本 tag → 本次构建提交」生成 commit
@@ -256,7 +253,7 @@ jobs:
           TARGET_COMMITISH: ${{ github.sha }}
           BODY_FILE: release-notes.md
           ASSET_DIR: packages
-        run: vpx .ci/publish-github-release.mjs
+        run: node .ci/publish-github-release.mjs
 
   # 发布完成后拉起 rinnein/auto-aur，只重建由 canary release 供养的子包
   # your-szu-life-bin。AUR 代表 canary 频道的更新频率，不为正式版另外分包。
