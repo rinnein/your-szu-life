@@ -53,6 +53,7 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
         throw new Error("初始化设置状态格式无效");
       }
       setOnboarding(next);
+      if (next.needsSetup) setDismissed(false);
       setError(undefined);
     } catch (cause) {
       setOnboarding(undefined);
@@ -74,6 +75,21 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (authKey.startsWith("authenticated:")) void refresh();
   }, [authKey, refresh]);
+
+  // 从托盘或后台重新打开时补一次检测：条件跳过的步骤（如宿舍信息）可能在
+  // 校园网重新可达后恢复为待完成，需要再次弹出向导。
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof window === "undefined") return;
+    const onActive = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    document.addEventListener("visibilitychange", onActive);
+    window.addEventListener("focus", onActive);
+    return () => {
+      document.removeEventListener("visibilitychange", onActive);
+      window.removeEventListener("focus", onActive);
+    };
+  }, [refresh]);
 
   // 调试页可以要求重新开始向导；后端把新状态随事件一起发回。
   useEffect(() => {

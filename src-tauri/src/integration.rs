@@ -437,5 +437,9 @@ mod tests {
         assert_eq!(OnboardingStatus::Pending.as_str(), "pending");
         assert_eq!(OnboardingStatus::Configured.as_str(), "configured");
         assert_eq!(OnboardingStatus::Skipped.as_str(), "skipped");
+        assert_eq!(
+            OnboardingStatus::ConditionalSkip.as_str(),
+            "conditionalSkip"
+        );
     }
 }

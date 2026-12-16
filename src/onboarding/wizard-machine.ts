@@ -64,9 +64,17 @@ export function wizardReducer(state: WizardState, event: WizardEvent): WizardSta
         next.steps.filter((step) => step.status !== "pending").map((step) => step.id),
       );
       // 已经走过的位置原样保留（含重认证步骤），后面已完成的步骤从计划里摘掉。
-      const plan = state.plan.filter(
+      let plan = state.plan.filter(
         (step, position) => position <= state.index || step.reauth || !satisfied.has(step.id),
       );
+      // 条件跳过的步骤（如宿舍信息）条件恢复后重新变为 pending，需要补进计划。
+      const known = new Set(plan.map((step) => step.id));
+      for (const step of next.steps) {
+        if (step.status === "pending" && !known.has(step.id)) {
+          plan = [...plan, { id: step.id }];
+          known.add(step.id);
+        }
+      }
       return advance({ ...state, steps: next.steps, plan });
     }
 

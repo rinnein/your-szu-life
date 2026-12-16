@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type OnboardingStepStatus = "pending" | "configured" | "skipped";
+export type OnboardingStepStatus =
+  | "pending"
+  | "configured"
+  | "skipped"
+  /** 前置条件暂不满足（如校园网不可达）时自动跳过，条件恢复后的下一次状态检测会重新变为 pending。 */
+  | "conditionalSkip";
 
 export type OnboardingStep = {
   id: string;

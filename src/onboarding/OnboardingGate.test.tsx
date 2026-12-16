@@ -139,6 +139,49 @@ describe("OnboardingGate", () => {
     await waitFor(() => expect(screen.getByText("app-content")).toBeInTheDocument());
   });
 
+  it("reopens the wizard when the dormitory condition becomes satisfied", async () => {
+    api.getOnboardingState.mockResolvedValue({
+      ...completeState,
+      needsSetup: true,
+      currentStep: "dormitory",
+      steps: completeState.steps.map((item) =>
+        item.id === "dormitory" ? { ...item, status: "pending" } : item,
+      ),
+    });
+    render(
+      <OnboardingGate>
+        <div>app-content</div>
+      </OnboardingGate>,
+    );
+    expect(await screen.findByText("dormitory-step")).toBeInTheDocument();
+    expect(screen.queryByText("app-content")).not.toBeInTheDocument();
+  });
+
+  it("rechecks onboarding state when the window regains focus", async () => {
+    api.getOnboardingState.mockResolvedValue(completeState);
+    render(
+      <OnboardingGate>
+        <div>app-content</div>
+      </OnboardingGate>,
+    );
+    expect(await screen.findByText("app-content")).toBeInTheDocument();
+
+    api.getOnboardingState.mockResolvedValue({
+      ...completeState,
+      needsSetup: true,
+      currentStep: "dormitory",
+      steps: completeState.steps.map((item) =>
+        item.id === "dormitory" ? { ...item, status: "pending" } : item,
+      ),
+    });
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(await screen.findByText("dormitory-step")).toBeInTheDocument();
+    expect(screen.queryByText("app-content")).not.toBeInTheDocument();
+  });
+
   it("reopens the wizard when the backend reports a restart", async () => {
     api.getOnboardingState.mockResolvedValue(completeState);
     render(

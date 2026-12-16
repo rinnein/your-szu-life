@@ -36,6 +36,14 @@ describe("buildPlan", () => {
     const plan = buildPlan(state(step("auth"), step("storage")), false);
     expect(ids(plan)).toEqual(["auth", "storage"]);
   });
+
+  it("treats conditionally skipped steps as not pending", () => {
+    const plan = buildPlan(
+      state(step("auth", "configured"), step("dormitory", "conditionalSkip"), step("storage")),
+      true,
+    );
+    expect(ids(plan)).toEqual(["storage"]);
+  });
 });
 
 describe("wizardReducer", () => {
@@ -86,6 +94,25 @@ describe("wizardReducer", () => {
       wizardReducer(done, { type: "serverState", state: state(step("storage", "configured")) })
         .finished,
     ).toBe(true);
+  });
+
+  it("adds steps that become pending after the plan was built", () => {
+    const initial = createWizardState(
+      state(step("auth", "configured"), step("sync", "configured"), step("storage")),
+      true,
+    );
+    const next = wizardReducer(initial, {
+      type: "serverState",
+      state: state(
+        step("auth", "configured"),
+        step("sync", "configured"),
+        step("storage", "configured"),
+        step("dormitory"),
+      ),
+    });
+    expect(ids(next.plan)).toEqual(["storage", "dormitory"]);
+    expect(ids(next.plan)[next.index]).toBe("dormitory");
+    expect(next.finished).toBe(false);
   });
 
   it("inserts a reauth step at the front when the session is lost mid-wizard", () => {

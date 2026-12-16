@@ -19,6 +19,8 @@ use super::model;
 const PROBE_TTL: Duration = Duration::from_secs(60);
 /// 单个探测目标的连接超时。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// 等待一次完整探测的上限，避免系统解析器卡住时拖住启动检测。
+const PROBE_WAIT_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy)]
 struct Probe {
@@ -28,11 +30,20 @@ struct Probe {
 
 static PROBE: Mutex<Option<Probe>> = Mutex::new(None);
 static INFLIGHT: AtomicBool = AtomicBool::new(false);
+#[cfg(not(any(test, feature = "test-support")))]
+static ASYNC_PROBE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// 测试注入的可达性；生产构建里不存在。它优先于区域判定与探测缓存，
 /// 这样依赖 crate 的测试不会被并行的校园网用例改写的全局区域标志带偏。
 #[cfg(any(test, feature = "test-support"))]
 static TEST_OVERRIDE: Mutex<Option<bool>> = Mutex::new(None);
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_override() -> Option<bool> {
+    *TEST_OVERRIDE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
 
 /// 本机此刻能否直接到达校园网。
 ///
@@ -41,10 +52,7 @@ static TEST_OVERRIDE: Mutex<Option<bool>> = Mutex::new(None);
 /// 公网出口是安全默认，探测结果几秒内就会补上。
 pub fn campus_reachable() -> bool {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(value) = *TEST_OVERRIDE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-    {
+    if let Some(value) = test_override() {
         return value;
     }
     // 区域判定为校内时不必再探测，省掉一次无意义的连接。
@@ -52,6 +60,46 @@ pub fn campus_reachable() -> bool {
         return true;
     }
     cached_probe().unwrap_or(false)
+}
+
+/// 等一次有效探测后再返回校园网可达性。
+///
+/// 与 [`campus_reachable`] 不同，它不会把「尚未探测」当成不可达，供启动时的
+/// 初始化检测这类需要确定答案的调用点使用。
+pub async fn campus_reachable_async() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(value) = test_override() {
+        return value;
+    }
+    if super::dns::is_in_campus_network() {
+        return true;
+    }
+    if let Some(reachable) = fresh_probe() {
+        return reachable;
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        false
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        let _guard = ASYNC_PROBE_GATE.lock().await;
+        if let Some(reachable) = fresh_probe() {
+            return reachable;
+        }
+        let Ok(reachable) =
+            tokio::time::timeout(PROBE_WAIT_TIMEOUT, probe_campus_portals()).await
+        else {
+            return false;
+        };
+        if let Ok(mut guard) = PROBE.lock() {
+            *guard = Some(Probe {
+                reachable,
+                at: Instant::now(),
+            });
+        }
+        reachable
+    }
 }
 
 /// 读探测缓存；过期时异步补一次，并沿用上一次结果。
@@ -71,7 +119,7 @@ fn cached_probe() -> Option<bool> {
 
 /// 缓存过期时异步补一次探测。启动与校园网状态发布时调用，让缓存保持新鲜。
 pub fn refresh() {
-    if fresh() || INFLIGHT.swap(true, Ordering::AcqRel) {
+    if fresh_probe().is_some() || INFLIGHT.swap(true, Ordering::AcqRel) {
         return;
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -96,12 +144,12 @@ pub fn refresh() {
     }
 }
 
-fn fresh() -> bool {
-    PROBE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
+fn fresh_probe() -> Option<bool> {
+    let guard = PROBE.lock().unwrap_or_else(|error| error.into_inner());
+    guard
         .as_ref()
-        .is_some_and(|probe| probe.at.elapsed() < PROBE_TTL)
+        .filter(|probe| probe.at.elapsed() < PROBE_TTL)
+        .map(|probe| probe.reachable)
 }
 
 /// 依次尝试 `alwaysDirect` 里的校园网门户；任一能建立 TCP 连接即可达。
@@ -163,6 +211,20 @@ mod tests {
         assert!(campus_reachable());
         set_reachable(None);
         assert!(!campus_reachable());
+    }
+
+    #[tokio::test]
+    async fn async_reachability_uses_the_same_override_and_region_rules() {
+        let _guard = super::super::dns::TEST_ENV_LOCK.lock().unwrap();
+        crate::netproxy::set_in_campus_network(false);
+        set_reachable(Some(false));
+        assert!(!campus_reachable_async().await);
+        set_reachable(Some(true));
+        assert!(campus_reachable_async().await);
+        set_reachable(None);
+        crate::netproxy::set_in_campus_network(true);
+        assert!(campus_reachable_async().await);
+        crate::netproxy::set_in_campus_network(false);
     }
 
     #[test]

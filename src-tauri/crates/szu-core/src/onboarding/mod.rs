@@ -27,6 +27,9 @@ pub enum OnboardingStatus {
     Pending,
     Configured,
     Skipped,
+    /// 步骤前置条件暂不满足时自动跳过：不写入数据库，每次计算状态都重新检查条件；
+    /// 条件满足后该步骤会重新变为 `Pending`，从而再次触发初始化向导。
+    ConditionalSkip,
 }
 
 impl OnboardingStatus {
@@ -35,6 +38,7 @@ impl OnboardingStatus {
             Self::Pending => "pending",
             Self::Configured => "configured",
             Self::Skipped => "skipped",
+            Self::ConditionalSkip => "conditionalSkip",
         }
     }
 
@@ -154,15 +158,17 @@ pub fn compute_state(
     rows: &BTreeMap<String, (String, u32)>,
     has_profile: bool,
     demo_active: bool,
+    campus_available: bool,
 ) -> OnboardingStateView {
     let satisfied: Vec<bool> = definitions
         .iter()
         .map(|definition| {
             rows.get(definition.id).is_some_and(|(status, revision)| {
                 *revision >= definition.revision
-                    && OnboardingStatus::parse(status).is_some_and(|status| {
-                        status != OnboardingStatus::Pending
-                    })
+                    && matches!(
+                        OnboardingStatus::parse(status),
+                        Some(OnboardingStatus::Configured | OnboardingStatus::Skipped)
+                    )
             })
         })
         .collect();
@@ -185,6 +191,10 @@ pub fn compute_state(
             } else if definition.id == PERMISSIONS && !cfg!(target_os = "android") {
                 // 桌面端没有需要用户授予的运行时权限：步骤直接视为完成，且不写库。
                 OnboardingStatus::Configured
+            } else if definition.id == DORMITORY && !campus_available {
+                // 宿舍信息需要校园网（电费接口只在校内网或同账户校园网出口可达）；
+                // 离校期间自动跳过且不落库，重新接入校园网后的下一次检测会再次弹出。
+                OnboardingStatus::ConditionalSkip
             } else if definition.id == WELCOME && has_progress {
                 OnboardingStatus::Configured
             } else {
@@ -219,10 +229,21 @@ pub fn compute_state(
     }
 }
 
-pub fn state_view() -> Result<OnboardingStateView, String> {
+/// 宿舍信息步骤的校园网前置条件：本机此刻能直接访问校园网。
+fn campus_available() -> bool {
+    crate::netproxy::campus_reachable()
+}
+
+fn state_view_with(campus_available: bool) -> Result<OnboardingStateView, String> {
     let has_profile = has_complete_profile();
     let rows = crate::preferences::load_onboarding_rows()?;
-    let state = compute_state(&ONBOARDING_DEFINITION, &rows, has_profile, crate::demo::is_enabled());
+    let state = compute_state(
+        &ONBOARDING_DEFINITION,
+        &rows,
+        has_profile,
+        crate::demo::is_enabled(),
+        campus_available,
+    );
     // 资料已完整时把 auth 的派生结果补写回 DB，避免桌面端登录后重载又把它当未完成。
     if has_profile {
         if let Some(definition) = definition(AUTH) {
@@ -239,6 +260,17 @@ pub fn state_view() -> Result<OnboardingStateView, String> {
         }
     }
     Ok(state)
+}
+
+pub fn state_view() -> Result<OnboardingStateView, String> {
+    state_view_with(campus_available())
+}
+
+/// 启动时的初始化检测入口：等一次确定的校园网可达性结果再计算状态，
+/// 避免冷缓存把「尚未探测」当成不可达而漏掉条件跳过的步骤。
+pub async fn state_view_fresh() -> Result<OnboardingStateView, String> {
+    let campus_available = crate::netproxy::reachability::campus_reachable_async().await;
+    state_view_with(campus_available)
 }
 
 /// 一次同步应用成功后，把已经被同步覆盖的步骤直接记为已完成。
@@ -361,7 +393,7 @@ mod tests {
                 )
             })
             .collect();
-        let state = compute_state(&ONBOARDING_DEFINITION, &rows, true, false);
+        let state = compute_state(&ONBOARDING_DEFINITION, &rows, true, false, true);
         let permissions = state
             .steps
             .iter()
@@ -389,6 +421,7 @@ mod tests {
             ]),
             false,
             false,
+            true,
         );
         assert!(!state.needs_setup);
         assert_eq!(state.current_step, None);
@@ -416,6 +449,7 @@ mod tests {
             ]),
             false,
             false,
+            true,
         );
         let ai = state.steps.iter().find(|step| step.id == AI).unwrap();
         assert_eq!(ai.status, OnboardingStatus::Pending);
@@ -425,7 +459,7 @@ mod tests {
 
     #[test]
     fn complete_profile_derives_auth_as_configured_without_a_row() {
-        let state = compute_state(&ONBOARDING_DEFINITION, &rows(&[]), true, false);
+        let state = compute_state(&ONBOARDING_DEFINITION, &rows(&[]), true, false, true);
         let auth = state.steps.iter().find(|step| step.id == AUTH).unwrap();
         assert_eq!(auth.status, OnboardingStatus::Configured);
         // 新安装的同步步骤紧跟在认证之后，此时应为待完成。
@@ -439,6 +473,7 @@ mod tests {
             &rows(&[(AUTH, "pending", 1)]),
             false,
             false,
+            true,
         );
         let auth = state.steps.iter().find(|step| step.id == AUTH).unwrap();
         assert_eq!(auth.status, OnboardingStatus::Pending);
@@ -446,7 +481,7 @@ mod tests {
 
     #[test]
     fn fresh_install_starts_at_the_welcome_step() {
-        let state = compute_state(&ONBOARDING_DEFINITION, &rows(&[]), false, false);
+        let state = compute_state(&ONBOARDING_DEFINITION, &rows(&[]), false, false, true);
         assert!(state.needs_setup);
         assert_eq!(state.current_step.as_deref(), Some(WELCOME));
         let welcome = state.steps.iter().find(|step| step.id == WELCOME).unwrap();
@@ -460,6 +495,7 @@ mod tests {
             &rows(&[(STORAGE, "configured", 1)]),
             false,
             false,
+            true,
         );
         let welcome = state.steps.iter().find(|step| step.id == WELCOME).unwrap();
         assert_eq!(welcome.status, OnboardingStatus::Configured);
@@ -469,12 +505,82 @@ mod tests {
     #[test]
     fn demo_mode_defers_the_wizard_without_touching_rows() {
         let rows = rows(&[(STORAGE, "configured", 1)]);
-        let state = compute_state(&ONBOARDING_DEFINITION, &rows, false, true);
+        let state = compute_state(&ONBOARDING_DEFINITION, &rows, false, true, true);
         assert!(!state.needs_setup);
         assert_eq!(state.current_step, None);
         // 步骤行保持原样，退出演示后恢复真实进度。
-        let resumed = compute_state(&ONBOARDING_DEFINITION, &rows, false, false);
+        let resumed = compute_state(&ONBOARDING_DEFINITION, &rows, false, false, true);
         assert!(resumed.needs_setup);
         assert_eq!(resumed.current_step.as_deref(), Some(AUTH));
+    }
+
+    fn rows_without_dormitory() -> BTreeMap<String, (String, u32)> {
+        rows(&[
+            (AUTH, "configured", 1),
+            (SYNC, "skipped", 1),
+            (STORAGE, "configured", 1),
+            (APPEARANCE, "configured", 1),
+            (LOCAL_MODEL, "skipped", 1),
+            (AI, "skipped", 1),
+            (MCP, "configured", 1),
+        ])
+    }
+
+    #[test]
+    fn dormitory_is_conditionally_skipped_when_campus_is_unavailable() {
+        let rows = rows_without_dormitory();
+        let offline = compute_state(&ONBOARDING_DEFINITION, &rows, false, false, false);
+        let dormitory = offline
+            .steps
+            .iter()
+            .find(|step| step.id == DORMITORY)
+            .unwrap();
+        assert_eq!(dormitory.status, OnboardingStatus::ConditionalSkip);
+        assert!(!offline.needs_setup);
+        assert_eq!(offline.current_step, None);
+
+        // 条件恢复后重新变为待完成，启动时的状态检测据此再次弹出向导。
+        let online = compute_state(&ONBOARDING_DEFINITION, &rows, false, false, true);
+        let dormitory = online
+            .steps
+            .iter()
+            .find(|step| step.id == DORMITORY)
+            .unwrap();
+        assert_eq!(dormitory.status, OnboardingStatus::Pending);
+        assert!(online.needs_setup);
+        assert_eq!(online.current_step.as_deref(), Some(DORMITORY));
+    }
+
+    #[test]
+    fn manual_dormitory_skip_stays_skipped_when_campus_is_available() {
+        let mut rows = rows_without_dormitory();
+        rows.insert(DORMITORY.to_string(), ("skipped".to_string(), 1));
+        let state = compute_state(&ONBOARDING_DEFINITION, &rows, false, false, true);
+        let dormitory = state
+            .steps
+            .iter()
+            .find(|step| step.id == DORMITORY)
+            .unwrap();
+        assert_eq!(dormitory.status, OnboardingStatus::Skipped);
+        assert!(!state.needs_setup);
+        assert_eq!(state.current_step, None);
+    }
+
+    #[test]
+    fn persisted_rows_never_satisfy_the_conditional_skip_status() {
+        let mut rows = rows_without_dormitory();
+        rows.insert(
+            DORMITORY.to_string(),
+            (OnboardingStatus::ConditionalSkip.as_str().to_string(), 1),
+        );
+        let offline = compute_state(&ONBOARDING_DEFINITION, &rows, false, false, false);
+        let dormitory = offline
+            .steps
+            .iter()
+            .find(|step| step.id == DORMITORY)
+            .unwrap();
+        assert_eq!(dormitory.status, OnboardingStatus::ConditionalSkip);
+        let online = compute_state(&ONBOARDING_DEFINITION, &rows, false, false, true);
+        assert_eq!(online.current_step.as_deref(), Some(DORMITORY));
     }
 }
