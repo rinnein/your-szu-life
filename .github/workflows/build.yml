@@ -17,10 +17,31 @@ name: Build and publish packages
 # PR 的构建在 pr-build.yml 里，那个 workflow 没有任何发布 job。
 # push 只放宽到 main 与 v* tag：CNB 同步过来的 cnb/* 分支也是 push 事件，
 # 不限制的话推一次分支就会跑整套构建并覆盖 canary release。
+#
+# paths 只约束分支 push：GitHub 不对 tag push 评估路径过滤器，所以 v* 版本
+# tag 无论改了什么都会照常构建发布。allowlist 只列入真正进入产物的输入
+# （源码、前端/Rust 构建配置、vite 构建期脚本、include_str! 嵌入的 JSON）；
+# 改文档、演示图、专家包、CNB 配置或发布脚本时不再重造整套跨平台包。
 on:
   push:
     branches: [ main ]
     tags: [ "v*" ]
+    paths:
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'tsconfig.json'
+      - 'index.html'
+      - 'vite.config.ts'
+      - 'scripts/**'
+      - 'campus-network.json'
+      - 'easytier-peers.json'
+      - 'github-accelerator.json'
+      - 'huggingface-accelerator.json'
+      - 'periods.json'
+      - 'signin-buildings.json'
   workflow_dispatch:
 
 permissions:

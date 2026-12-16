@@ -97,6 +97,11 @@ release. Add a tool name to select part of the graph. For example, run
 - 命令注册：`#[tauri::command]` 跟随模块留在各自 crate，`src/build.rs` 的
   `AppManifest` 命令表、`permissions/default.toml` 与各 `commands.rs` 仍由
   `src/tests.rs` 的命令名守卫测试交叉校验。
+- `build.yml` 的 `on.push.paths` 是 canary 构建触发的 allowlist，只列真正进入产物的
+  输入。根目录新增通过 `include_str!` / `emit_embedded_env()` 编进二进制的静态资产
+  （如 `campus-network.json`、`easytier-peers.json`、`periods.json`）时，必须同步把该
+  文件加进这份列表，否则改了资产却不会触发重新打包。tag push 不评估路径过滤器，
+  正式版不受影响。
 
 ---
 
