@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use chrono::{Local, TimeZone, Timelike};
 
 use super::aggregate::{
-    electricity_trusted, from_electricity, from_evaluation, from_lms, from_oj, from_uooc,
-    lms_trusted, parse_uooc_datetime, uooc_trusted_kinds,
+    electricity_trusted, from_electricity, from_evaluation, from_exams, from_lms, from_oj,
+    from_uooc, lms_trusted, parse_uooc_datetime, uooc_trusted_kinds,
 };
 use super::model::{item_key, ReminderState, TodoItem, TodoKind};
 use super::reminder::{establish_discovery_baseline, plan_reminders, prune_closed, ReminderEvent};
@@ -12,6 +12,7 @@ use szu_core::campus_payments::ElectricityStatusView;
 use szu_lms::lms::model::{SessionState, Snapshot as LmsSnapshot, Todo as LmsTodo};
 use szu_core::notification::settings::NotificationSettings;
 use szu_enrollment::enrollment::evaluation::PendingSummary;
+use szu_enrollment::enrollment::model::{ExamItem, ExamReport};
 use szu_oj::oj::OjDeadline;
 use szu_uooc::uooc::model::{Course, ExamTask, SessionStatus, Snapshot as UoocSnapshot};
 use szu_uooc::uooc::Assessments;
@@ -932,4 +933,60 @@ fn evaluation_todo_is_a_single_due_today_item() {
         .timestamp_millis()
         - 1;
     assert_eq!(item.due_at_ms, expected);
+}
+
+
+#[test]
+fn exam_schedule_creates_upcoming_todos_with_location_and_seat() {
+    let exam = |id: &str, start: i64, end: i64| ExamItem {
+        id: id.into(),
+        term_id: "2026-2027-1".into(),
+        course_code: "CS101".into(),
+        course_name: "数据结构".into(),
+        exam_name: "期末考试".into(),
+        date: "2027-01-04".into(),
+        start_time: "14:00".into(),
+        end_time: "15:30".into(),
+        display_time: "2027年01月04日(星期一)14:00-15:30".into(),
+        start_at: Some(start),
+        end_at: Some(end),
+        location: "致理楼L1-603".into(),
+        room_code: "03106030".into(),
+        seat_no: "38".into(),
+        exam_no: "10".into(),
+        teacher: "教师".into(),
+        college: "计算机与软件学院".into(),
+        credits: Some(4.0),
+        arrange_mode: "统一安排时间地点".into(),
+    };
+    let report = ExamReport {
+        term_id: "2026-2027-1".into(),
+        term_name: "2026-2027学年第一学期".into(),
+        terms: Vec::new(),
+        items: vec![
+            exam("future", now() + HOUR, now() + HOUR + 90 * MINUTE),
+            exam("past", now() - 2 * HOUR, now() - HOUR),
+            ExamItem {
+                start_at: None,
+                end_at: None,
+                ..exam("untimed", 0, 0)
+            },
+        ],
+        unscheduled: Vec::new(),
+        updated_at: 0,
+    };
+    let items = from_exams(&report, now());
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    assert_eq!(item.id, "exam:future");
+    assert_eq!(item.kind, TodoKind::ExamSchedule);
+    assert_eq!(item.title, "数据结构 · 期末考试");
+    assert_eq!(
+        item.subtitle.as_deref(),
+        Some("教务考试 · 致理楼L1-603 · 座位 38")
+    );
+    assert_eq!(item.start_at_ms, Some(now() + HOUR));
+    assert_eq!(item.due_at_ms, now() + HOUR + 90 * MINUTE);
+    assert_eq!(item.route, "/study/exams");
+    assert!(item.urgent);
 }

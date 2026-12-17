@@ -1,5 +1,6 @@
 mod academic;
 mod cache;
+mod calendar;
 mod captcha;
 mod captcha_flow;
 mod client;
@@ -13,6 +14,7 @@ mod grades;
 mod linux_cookies;
 mod maintenance;
 pub mod model;
+mod exams;
 mod official;
 mod platform;
 pub mod portal;
@@ -48,6 +50,9 @@ pub struct Service {
     captcha_flows: Mutex<HashMap<String, captcha_flow::Flow>>,
     next_tick: AtomicI64,
     resume_after_auth: AtomicBool,
+    exams_failed: AtomicBool,
+    exams_operation: Mutex<()>,
+    current_exams: Mutex<Option<model::ExamReport>>,
     generation: AtomicU64,
     login_attempt: Mutex<Option<String>>,
     shared_sessions: Mutex<HashMap<Mode, session::SharedSchool>>,
@@ -83,6 +88,9 @@ pub fn initialize(
         captcha_flows: Mutex::new(HashMap::new()),
         next_tick: AtomicI64::new(0),
         resume_after_auth: AtomicBool::new(false),
+        exams_failed: AtomicBool::new(false),
+        exams_operation: Mutex::new(()),
+        current_exams: Mutex::new(None),
         generation: AtomicU64::new(1),
         login_attempt: Mutex::new(None),
         shared_sessions: Mutex::new(HashMap::new()),
@@ -374,8 +382,13 @@ impl Service {
                 };
             }
             *self.secrets.lock().unwrap() = secrets;
+            let current_exams = state.exams.clone().filter(|report| {
+                state.context.term.is_empty() || report.term_id == state.context.term
+            });
             *self.state.lock().unwrap() = state;
+            *self.current_exams.lock().unwrap() = current_exams;
             *self.challenge.lock().unwrap() = None;
+            self.exams_failed.store(false, Ordering::Release);
             let _ = platform::running(0, self.generation.load(Ordering::SeqCst));
         }
         Ok(profile)
@@ -554,6 +567,107 @@ impl Service {
     /// 已缓存的成绩与 GPA；尚未查询过时为空，读取不会访问学校接口。
     pub fn grades(&self) -> Option<model::GradeReport> {
         self.snapshot().grades
+    }
+
+    /// 已缓存的考试安排（优先当前学期）；尚未查询过时为空，读取不会访问学校接口。
+    pub fn exams(&self) -> Option<model::ExamReport> {
+        self.current_exams().or_else(|| self.snapshot().exams)
+    }
+
+    fn current_exams(&self) -> Option<model::ExamReport> {
+        if let Some(report) = self.current_exams.lock().unwrap().clone() {
+            return Some(report);
+        }
+        let snapshot = self.snapshot();
+        snapshot.exams.filter(|report| {
+            snapshot.context.term.is_empty() || report.term_id == snapshot.context.term
+        })
+    }
+
+    /// 最近一次当前学期考试安排拉取是否成功；失败时保留旧缓存但不可信。
+    pub fn exams_trusted(&self) -> bool {
+        self.current_exams().is_some() && !self.exams_failed.load(Ordering::Acquire)
+    }
+
+    /// 拉取或复用缓存的考试安排（30 分钟 TTL），供首页待办与页面共用。
+    pub fn refresh_exams(
+        &self,
+        term: Option<&str>,
+        force: bool,
+    ) -> std::result::Result<model::ExamReport, String> {
+        let result = self.load_exams(term, force);
+        if result.is_ok() {
+            let _ = self.persist();
+            self.publish();
+        }
+        result.map_err(|error| error.message)
+    }
+
+    fn load_exams(&self, term: Option<&str>, force: bool) -> Result<model::ExamReport> {
+        const EXAMS_CACHE_TTL_MS: i64 = 30 * 60 * 1000;
+        let requested = term
+            .map(str::trim)
+            .filter(|term| !term.is_empty())
+            .map(str::to_string);
+        let _guard = self.exams_operation.lock().unwrap();
+        let profile = self.identity()?;
+        let context_term = self.snapshot().context.term;
+        let age = |report: &model::ExamReport| {
+            chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_sub(report.updated_at)
+        };
+
+        if let Some(term) = requested.as_deref() {
+            if !force {
+                let cached = self.snapshot().exams.filter(|report| report.term_id == term);
+                if let Some(report) = cached.filter(|report| age(report) < EXAMS_CACHE_TTL_MS) {
+                    return Ok(report);
+                }
+            }
+            let report = exams::Exams::from_app(&self.app)?
+                .load(&profile.student_id, Some(term))?;
+            let is_current = context_term.is_empty() || context_term == report.term_id;
+            self.state.lock().unwrap().exams = Some(report.clone());
+            if is_current {
+                *self.current_exams.lock().unwrap() = Some(report.clone());
+                self.exams_failed.store(false, Ordering::Release);
+            }
+            return Ok(report);
+        }
+
+        if !force {
+            if let Some(report) = self.current_exams() {
+                let matches_context =
+                    context_term.is_empty() || context_term == report.term_id;
+                if matches_context && age(&report) < EXAMS_CACHE_TTL_MS {
+                    return Ok(report);
+                }
+            }
+        }
+        let preferred = (!context_term.is_empty()).then_some(context_term.as_str());
+        let report = match exams::Exams::from_app(&self.app)?
+            .load(&profile.student_id, preferred)
+        {
+            Ok(report) => {
+                self.exams_failed.store(false, Ordering::Release);
+                report
+            }
+            Err(error) => {
+                self.exams_failed.store(true, Ordering::Release);
+                return Err(error);
+            }
+        };
+        *self.current_exams.lock().unwrap() = Some(report.clone());
+        let should_sync = self
+            .snapshot()
+            .exams
+            .as_ref()
+            .is_none_or(|current| current.term_id == report.term_id);
+        if should_sync {
+            self.state.lock().unwrap().exams = Some(report.clone());
+        }
+        Ok(report)
     }
 
     /// 拉取上课期间的学期固定课表（eHall `wdkb/xskcb`）。
@@ -1218,6 +1332,7 @@ impl Service {
                 next.running = false;
                 next.academic = old.academic;
                 next.grades = old.grades;
+                next.exams = old.exams;
                 *self.state.lock().unwrap() = next;
             }
             Action::Labs { course } => {
@@ -1620,6 +1735,21 @@ impl Service {
             Action::Grades => {
                 let report = grades::Grades::from_app(&self.app)?.load()?;
                 self.state.lock().unwrap().grades = Some(report);
+            }
+            Action::Exams { term, refresh } => {
+                self.load_exams(term.as_deref(), refresh)?;
+            }
+            Action::OpenCalendar { ids } => {
+                let report = self.snapshot().exams.ok_or_else(|| {
+                    Error::new(Failure::Business, "请先加载考试安排后再添加到日历")
+                })?;
+                let (count, path) =
+                    calendar::export_and_open(&self.app, &report, ids.as_deref())?;
+                return Ok(json!({
+                    "count": count,
+                    "term": report.term_id,
+                    "path": path.to_string_lossy(),
+                }));
             }
             Action::AcademicProgress => {
                 let value = self

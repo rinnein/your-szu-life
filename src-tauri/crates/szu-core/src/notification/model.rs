@@ -21,6 +21,7 @@ pub enum TodoKind {
     LmsHomework,
     ElectricityOutage,
     EvaluationPending,
+    ExamSchedule,
 }
 
 impl TodoKind {
@@ -34,6 +35,7 @@ impl TodoKind {
             Self::LmsHomework => "lms-homework",
             Self::ElectricityOutage => "electricity-outage",
             Self::EvaluationPending => "evaluation-pending",
+            Self::ExamSchedule => "exam-schedule",
         }
     }
 

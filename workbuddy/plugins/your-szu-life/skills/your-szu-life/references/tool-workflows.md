@@ -11,6 +11,7 @@
 ## 成绩与教务
 
 - 成绩：`enrollment_get_grades`
+- 考试安排：`enrollment_get_exams`（考试时间/考场/座位号与未安排考试课程，缓存 30 分钟）
 - 学业完成情况：`enrollment_get_academic_progress`
 - 成绩明细/已选课程：`enrollment_get_academic_record`、`enrollment_get_selected_courses`
 - 选课快照：`enrollment_get_snapshot`；搜课：`enrollment_search_courses`
@@ -92,7 +93,7 @@ UOOC 未登录时，`ensure --need uooc` 会打开 `/study/uooc`，让用户点�
 - `your-szu-life://data/onboarding/status`
 - `your-szu-life://data/auth/profile`
 - `your-szu-life://data/uooc/courses`（完整 UOOC 快照，含 session/user）
-- `your-szu-life://data/todos`、`your-szu-life://data/enrollment/timetable`、`your-szu-life://data/enrollment/grades`
+- `your-szu-life://data/todos`、`your-szu-life://data/enrollment/timetable`、`your-szu-life://data/enrollment/grades`、`your-szu-life://data/enrollment/exams`
 - `your-szu-life://data/evaluation/pending`（学生评教待评清单）
 - `your-szu-life://data/network/status`、`your-szu-life://data/electricity/status`
 - `your-szu-life://data/mesh/status`、`your-szu-life://data/sync/status`

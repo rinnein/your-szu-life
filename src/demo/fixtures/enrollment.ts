@@ -1,4 +1,4 @@
-import type { Course, GradeReport, Snapshot, Task } from "../../enrollment/model";
+import type { Course, ExamReport, GradeReport, Snapshot, Task } from "../../enrollment/model";
 
 const course = (
   id: string,
@@ -181,6 +181,69 @@ export const mockEnrollmentGrades: GradeReport = {
   updatedAt: Date.now() - 120_000,
 };
 
+export const mockEnrollmentExams: ExamReport = {
+  termId: "2026-2027-1",
+  termName: "2026-2027学年第一学期",
+  terms: [
+    { id: "2026-2027-1", name: "2026-2027学年第一学期" },
+    { id: "2025-2026-2", name: "2025-2026学年第二学期" },
+  ],
+  items: [
+    {
+      id: "2026-2027-1:demo:01:01:CS301",
+      termId: "2026-2027-1",
+      courseCode: "CS301",
+      courseName: "编译原理",
+      examName: "期末考试",
+      date: "2027-01-04",
+      startTime: "14:00",
+      endTime: "15:30",
+      displayTime: "2027年01月04日(星期一)14:00-15:30",
+      startAt: new Date(2027, 0, 4, 14, 0).getTime(),
+      endAt: new Date(2027, 0, 4, 15, 30).getTime(),
+      location: "致理楼L1-503",
+      roomCode: "03105030",
+      seatNo: "18",
+      examNo: "05",
+      teacher: "演示教师甲",
+      college: "计算机与软件学院",
+      credits: 3,
+      arrangeMode: "统一安排时间地点",
+    },
+    {
+      id: "2026-2027-1:demo:02:01:MA210",
+      termId: "2026-2027-1",
+      courseCode: "MA210",
+      courseName: "概率论与数理统计",
+      examName: "期末考试",
+      date: "2027-01-06",
+      startTime: "19:00",
+      endTime: "21:00",
+      displayTime: "2027年01月06日(星期三)19:00-21:00",
+      startAt: new Date(2027, 0, 6, 19, 0).getTime(),
+      endAt: new Date(2027, 0, 6, 21, 0).getTime(),
+      location: "汇文楼H2-503",
+      roomCode: "01005030",
+      seatNo: "22",
+      examNo: "13",
+      teacher: "演示教师丙",
+      college: "数学科学学院",
+      credits: 3,
+      arrangeMode: "统一安排时间地点",
+    },
+  ],
+  unscheduled: [
+    {
+      courseCode: "CS302",
+      courseName: "计算机网络",
+      teacher: "演示教师乙",
+      section: "01",
+      credits: 3,
+    },
+  ],
+  updatedAt: Date.now() - 60_000,
+};
+
 export const mockEnrollmentSnapshot: Snapshot = {
   mode: "campus",
   context: { student: "20250001", term: "2026-2027-1", batch: "2026级", campus: "粤海" },
@@ -197,5 +260,6 @@ export const mockEnrollmentSnapshot: Snapshot = {
   running: false,
   academic: null,
   grades: mockEnrollmentGrades,
+  exams: mockEnrollmentExams,
   query: { category: "", keyword: "", page: 1 },
 };

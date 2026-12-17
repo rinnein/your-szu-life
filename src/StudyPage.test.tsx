@@ -37,6 +37,14 @@ describe("StudyPage", () => {
     expect(nav.push).toHaveBeenCalledWith("/study/grades");
   });
 
+  it("点击考试安排导航到 /study/exams", () => {
+    render(<StudyPage />);
+    const examsButton = screen.getByRole("button", { name: /考试安排.*考试时间、考场与座位/ });
+    expect(examsButton).toBeInTheDocument();
+    fireEvent.click(examsButton);
+    expect(nav.push).toHaveBeenCalledWith("/study/exams");
+  });
+
   it("点击教学评价导航到 /study/evaluation", () => {
     render(<StudyPage />);
     const evaluationButton = screen.getByRole("button", { name: /教学评价.*学生评教/ });
@@ -61,12 +69,12 @@ describe("StudyPage", () => {
     expect(dailyButtons[0]).toHaveTextContent("课表");
     expect(dailyButtons[5]).toHaveTextContent("监察巡课");
 
-    for (const label of ["选课", "学业完成查询", "成绩查询", "教学评价"]) {
+    for (const label of ["选课", "学业完成查询", "成绩查询", "考试安排", "教学评价"]) {
       expect(
         within(periodic).getByRole("button", { name: new RegExp(`^${label}`) }),
       ).toBeInTheDocument();
     }
-    expect(within(periodic).getAllByRole("button")).toHaveLength(4);
+    expect(within(periodic).getAllByRole("button")).toHaveLength(5);
   });
 
   it("两组之间只有一条分隔线，且落在日常组与周期组之间", () => {

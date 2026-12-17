@@ -9734,6 +9734,7 @@ dependencies = [
  "szu-core",
  "szu-runtime",
  "tauri",
+ "tauri-plugin-opener",
  "tempfile",
  "time",
  "toasty",

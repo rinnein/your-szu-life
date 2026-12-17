@@ -32,6 +32,7 @@ const DEFAULT_TEST_SETTINGS: NotificationConfig = {
     lmsHomework: true,
     electricityOutage: true,
     evaluationPending: true,
+    examSchedule: true,
     leadMinutes: [10080, 4320, 1440, 120],
   },
   timetable: {

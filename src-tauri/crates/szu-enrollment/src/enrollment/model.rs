@@ -138,6 +138,61 @@ pub struct GradeReport {
     pub updated_at: i64,
 }
 
+/// 一条已安排的考试（eHall `wdksapMobile/ksap`）。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExamItem {
+    pub id: String,
+    pub term_id: String,
+    pub course_code: String,
+    pub course_name: String,
+    pub exam_name: String,
+    pub date: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub display_time: String,
+    pub start_at: Option<i64>,
+    pub end_at: Option<i64>,
+    pub location: String,
+    pub room_code: String,
+    pub seat_no: String,
+    pub exam_no: String,
+    pub teacher: String,
+    pub college: String,
+    pub credits: Option<f64>,
+    pub arrange_mode: String,
+}
+
+/// 尚未安排时间地点的考试课程。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnscheduledExam {
+    pub course_code: String,
+    pub course_name: String,
+    pub teacher: String,
+    pub section: String,
+    pub credits: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExamTerm {
+    pub id: String,
+    pub name: String,
+}
+
+/// 一个学期的考试安排。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExamReport {
+    pub term_id: String,
+    pub term_name: String,
+    pub terms: Vec<ExamTerm>,
+    pub items: Vec<ExamItem>,
+    pub unscheduled: Vec<UnscheduledExam>,
+    pub updated_at: i64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Context {
@@ -302,6 +357,8 @@ pub struct Snapshot {
     pub academic: Option<serde_json::Value>,
     #[serde(default)]
     pub grades: Option<GradeReport>,
+    #[serde(default)]
+    pub exams: Option<ExamReport>,
     #[serde(default)]
     pub academic_recalculation: Option<i64>,
 }

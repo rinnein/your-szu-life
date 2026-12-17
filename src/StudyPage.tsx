@@ -6,6 +6,7 @@ import { TopAppBar } from "./shell/TopAppBar";
 import { AuthGate } from "./shell/AuthGate";
 import {
   FaBookOpen,
+  FaCalendarCheck,
   FaCalendarDays,
   FaChartLine,
   FaCirclePlay,
@@ -87,6 +88,12 @@ const STUDY_GROUPS: readonly { label: string; features: readonly Feature[] }[] =
         icon: FaChartLine,
         description: "各学期课程成绩、学分与 GPA",
         to: "/study/grades",
+      },
+      {
+        label: "考试安排",
+        icon: FaCalendarCheck,
+        description: "考试时间、考场与座位，可添加到系统日历",
+        to: "/study/exams",
       },
       {
         label: "教学评价",

@@ -95,6 +95,15 @@ pub enum Action {
     },
     AcademicProgress,
     Grades,
+    Exams {
+        #[serde(default)]
+        term: Option<String>,
+        #[serde(default)]
+        refresh: bool,
+    },
+    OpenCalendar {
+        ids: Option<Vec<String>>,
+    },
 }
 fn trusted_source(label: &str) -> bool {
     label == "main" || label.starts_with("feature-")

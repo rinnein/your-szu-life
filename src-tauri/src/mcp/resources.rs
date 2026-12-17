@@ -35,6 +35,13 @@ pub fn list_available_resources() -> Vec<Resource> {
         .with_description("返回已缓存的逐学期课程成绩、学分与平均学分绩点；读取不访问学校接口")
         .with_mime_type("application/json"),
         Resource::new(
+            "your-szu-life://data/enrollment/exams",
+            "enrollment_exams",
+        )
+        .with_title("本科考试安排")
+        .with_description("返回已缓存的考试时间、考场、座位号与未安排考试的课程；读取不访问学校接口")
+        .with_mime_type("application/json"),
+        Resource::new(
             "your-szu-life://data/evaluation/pending",
             "evaluation_pending",
         )
@@ -98,7 +105,7 @@ pub fn list_available_resources() -> Vec<Resource> {
         Resource::new("your-szu-life://data/todos", "todos")
             .with_title("首页待办聚合")
             .with_description(
-                "返回首页日历聚合后的全部待办：OJ 测验、UOOC 考试/作业/结课、畅课作业、宿舍电费预警",
+                "返回首页日历聚合后的全部待办：OJ 测验、UOOC 考试/作业/结课、畅课作业、宿舍电费预警、学生评教未完成、教务考试安排",
             )
             .with_mime_type("application/json"),
         Resource::new(
@@ -106,7 +113,7 @@ pub fn list_available_resources() -> Vec<Resource> {
             "todos_notification_settings",
         )
         .with_title("待办提醒配置")
-        .with_description("返回待办提醒八个注册项开关与提前量列表（分钟）")
+        .with_description("返回待办提醒九个注册项开关与提前量列表（分钟）")
         .with_mime_type("application/json"),
         Resource::new(
             "your-szu-life://data/notification/settings",
@@ -241,6 +248,14 @@ pub async fn read_resource_by_uri(
             if let Some(store) = app.try_state::<szu_enrollment::enrollment::Store>() {
                 let grades = store.0.grades();
                 serde_json::to_string_pretty(&grades).unwrap_or_else(|_| "{}".to_string())
+            } else {
+                "{}".to_string()
+            }
+        }
+        "your-szu-life://data/enrollment/exams" => {
+            if let Some(store) = app.try_state::<szu_enrollment::enrollment::Store>() {
+                let exams = store.0.exams();
+                serde_json::to_string_pretty(&exams).unwrap_or_else(|_| "{}".to_string())
             } else {
                 "{}".to_string()
             }

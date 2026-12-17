@@ -144,6 +144,16 @@ pub async fn refresh_sources(app: &AppHandle, source: RefreshSource) {
             let _ = service.refresh_assessments().await;
         }
     }
+    if let Some(store) = app.try_state::<szu_enrollment::enrollment::Store>() {
+        let service = store.0.clone();
+        let force_exams = force;
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            if let Err(error) = service.refresh_exams(None, force_exams) {
+                log::debug!("考试安排刷新失败: {error}");
+            }
+        })
+        .await;
+    }
     // 评教摘要自带 30 分钟 TTL：待办引擎刷新得再勤也不会反复打 jxpj；
     // 用户点「刷新」时也不强制绕过（页面自己的刷新按钮会显式 force）。
     szu_enrollment::enrollment::evaluation::refresh(app, false).await;

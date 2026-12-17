@@ -36,8 +36,8 @@ function formatDeadlineText(date: Date, now: Date = new Date()): string {
 }
 
 // 全部待办类别统一使用种子色生成的分类色板（accent-01…12），
-// 当前共八类：七类按声明顺序取 accent-1…7，保证彼此可区分且随主题变化；
-// 第八类 UOOC 验证码是阻断性提醒，单独用 danger 语义色而非色板，方便一眼识别。
+// 其余类按声明顺序取 accent 色板，保证彼此可区分且随主题变化；
+// UOOC 验证码是阻断性提醒，单独用 danger 语义色而非色板，方便一眼识别。
 function getCategoryDotClass(category: ScheduleCategory): string {
   switch (category) {
     case "oj-quiz":
@@ -56,6 +56,8 @@ function getCategoryDotClass(category: ScheduleCategory): string {
       return "bg-accent-6";
     case "evaluation-pending":
       return "bg-accent-7";
+    case "exam-schedule":
+      return "bg-accent-8";
   }
 }
 
@@ -109,6 +111,12 @@ function renderCategoryChip(category: ScheduleCategory) {
           评教
         </Chip>
       );
+    case "exam-schedule":
+      return (
+        <Chip size="sm" color="accent-8" variant="soft">
+          考试
+        </Chip>
+      );
   }
 }
 
@@ -130,6 +138,8 @@ function getCategoryAriaLabel(category: ScheduleCategory): string {
       return "畅课作业";
     case "evaluation-pending":
       return "评教";
+    case "exam-schedule":
+      return "教务考试";
   }
 }
 
@@ -146,6 +156,7 @@ const CATEGORY_LEGEND: Record<ScheduleCategory, string> = {
   "uooc-captcha": "UOOC 验证码",
   "lms-homework": "畅课作业",
   "evaluation-pending": "评教",
+  "exam-schedule": "教务考试",
 };
 
 /** 首页「日历与待办」卡片的展示数据，由 `HomePage` 统一订阅后传入。 */

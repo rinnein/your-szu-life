@@ -23,6 +23,7 @@ export interface TodoNotificationConfig {
   lmsHomework: boolean;
   electricityOutage: boolean;
   evaluationPending: boolean;
+  examSchedule: boolean;
   leadMinutes: number[];
 }
 
@@ -54,6 +55,7 @@ const DEFAULT_TODO_CONFIG: TodoNotificationConfig = {
   lmsHomework: true,
   electricityOutage: true,
   evaluationPending: true,
+  examSchedule: true,
   leadMinutes: Array.from(DEFAULT_TODO_LEAD_MINUTES),
 };
 

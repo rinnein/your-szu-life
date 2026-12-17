@@ -22,7 +22,7 @@ pub enum NotificationCategory {
 
 /// 待办类通知的统一配置。
 ///
-/// 八个注册项与首页日历的八类待办一一对应；`discovery` 控制「初次探测到」事件，
+/// 九个注册项与首页日历的九类待办一一对应；`discovery` 控制「初次探测到」事件，
 /// 「任务开始」事件始终开启，`lead_minutes` 是模块级统一阈值，同一待办在每档各提醒一次。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -47,6 +47,8 @@ pub struct TodoNotificationSettings {
     pub electricity_outage: bool,
     /// 学生评教未完成
     pub evaluation_pending: bool,
+    /// 教务考试安排
+    pub exam_schedule: bool,
     /// 已启用的提前量（分钟）
     pub lead_minutes: Vec<i64>,
 }
@@ -64,6 +66,7 @@ impl Default for TodoNotificationSettings {
             lms_homework: true,
             electricity_outage: true,
             evaluation_pending: true,
+            exam_schedule: true,
             lead_minutes: DEFAULT_TODO_LEAD_MINUTES.to_vec(),
         }
     }
@@ -89,6 +92,7 @@ impl TodoNotificationSettings {
             TodoKind::LmsHomework => self.lms_homework,
             TodoKind::ElectricityOutage => self.electricity_outage,
             TodoKind::EvaluationPending => self.evaluation_pending,
+            TodoKind::ExamSchedule => self.exam_schedule,
         }
     }
 }
@@ -236,6 +240,7 @@ mod tests {
             TodoKind::LmsHomework,
             TodoKind::ElectricityOutage,
             TodoKind::EvaluationPending,
+            TodoKind::ExamSchedule,
         ] {
             assert!(todo.is_kind_enabled(kind), "{kind:?} should be enabled");
         }
@@ -366,6 +371,7 @@ mod tests {
                 lms_homework: true,
                 electricity_outage: false,
                 evaluation_pending: true,
+                exam_schedule: false,
                 lead_minutes: vec![60, 5],
             },
             timetable: TimetableNotificationSettings {

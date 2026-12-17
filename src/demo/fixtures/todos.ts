@@ -62,6 +62,16 @@ export const mockTodoItems: MockTodoItem[] = [
     urgent: false,
   },
   {
+    id: `exam-schedule-demo-1-${mockProfile.studentId}`,
+    kind: "exam-schedule",
+    title: "编译原理 · 期末考试",
+    subtitle: "教务考试 · 致理楼L1-503 · 座位 18",
+    dueAtMs: new Date(2027, 0, 4, 15, 30).getTime(),
+    route: "/study/exams",
+    externalUrl: null,
+    urgent: false,
+  },
+  {
     id: `evaluation-pending-${mockProfile.studentId}`,
     kind: "evaluation-pending",
     title: "评教未完成",

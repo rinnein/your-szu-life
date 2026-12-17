@@ -32,6 +32,14 @@ pub struct GradeParams {
     pub refresh: Option<bool>,
 }
 
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
+pub struct ExamParams {
+    /// 指定学期（如 `2026-2027-1`）；省略时使用当前学期
+    pub term: Option<String>,
+    /// 是否强制从教务系统重新拉取；默认 false，优先返回应用内 30 分钟缓存
+    pub refresh: Option<bool>,
+}
+
 #[tool_router(router = enrollment_tools, vis = "pub(crate)")]
 impl UnifiedSzuMcpService {
     #[tool(
@@ -145,6 +153,24 @@ impl UnifiedSzuMcpService {
         if let Some(term) = params.term.filter(|term| !term.trim().is_empty()) {
             report.items.retain(|item| item.term_id == term);
         }
+        serde_json::to_string_pretty(&report).map_err(|e| format!("序列化失败: {e}"))
+    }
+
+    #[tool(
+        name = "enrollment_get_exams",
+        description = "查询本科教务系统考试安排：已安排考试的时间、考场、座位号、监考教师，以及尚未安排考试的课程列表。默认返回 30 分钟内缓存，refresh=true 时重新访问教务系统；term 可指定学期（如 2026-2027-1）。"
+    )]
+    pub async fn enrollment_get_exams(
+        &self,
+        Parameters(params): Parameters<ExamParams>,
+    ) -> Result<String, String> {
+        let store = self.app.try_state::<Store>().ok_or("教务服务存储不可用")?;
+        let service = store.0.clone();
+        let report = tokio::task::spawn_blocking(move || {
+            service.refresh_exams(params.term.as_deref(), params.refresh.unwrap_or(false))
+        })
+        .await
+        .map_err(|_| "任务执行失败".to_string())??;
         serde_json::to_string_pretty(&report).map_err(|e| format!("序列化失败: {e}"))
     }
 

@@ -21,6 +21,7 @@ import { Route as StudyIndexRouteImport } from './routes/study/index'
 import { Route as StudyAcademicRouteImport } from './routes/study/academic'
 import { Route as StudyEnrollmentRouteImport } from './routes/study/enrollment'
 import { Route as StudyEvaluationRouteImport } from './routes/study/evaluation'
+import { Route as StudyExamsRouteImport } from './routes/study/exams'
 import { Route as StudyGradesRouteImport } from './routes/study/grades'
 import { Route as StudyLmsRouteImport } from './routes/study/lms'
 import { Route as StudyOjRouteImport } from './routes/study/oj'
@@ -101,6 +102,11 @@ const StudyEnrollmentRoute = StudyEnrollmentRouteImport.update({
 const StudyEvaluationRoute = StudyEvaluationRouteImport.update({
   id: '/evaluation',
   path: '/evaluation',
+  getParentRoute: () => StudyRouteRoute,
+} as any)
+const StudyExamsRoute = StudyExamsRouteImport.update({
+  id: '/exams',
+  path: '/exams',
   getParentRoute: () => StudyRouteRoute,
 } as any)
 const StudyGradesRoute = StudyGradesRouteImport.update({
@@ -224,6 +230,7 @@ export interface FileRoutesByFullPath {
   '/study/academic': typeof StudyAcademicRoute
   '/study/enrollment': typeof StudyEnrollmentRouteWithChildren
   '/study/evaluation': typeof StudyEvaluationRoute
+  '/study/exams': typeof StudyExamsRoute
   '/study/grades': typeof StudyGradesRoute
   '/study/lms': typeof StudyLmsRoute
   '/study/oj': typeof StudyOjRoute
@@ -255,6 +262,7 @@ export interface FileRoutesByTo {
   '/life/campus-network': typeof LifeCampusNetworkRoute
   '/study/academic': typeof StudyAcademicRoute
   '/study/evaluation': typeof StudyEvaluationRoute
+  '/study/exams': typeof StudyExamsRoute
   '/study/grades': typeof StudyGradesRoute
   '/study/lms': typeof StudyLmsRoute
   '/study/oj': typeof StudyOjRoute
@@ -291,6 +299,7 @@ export interface FileRoutesById {
   '/study/academic': typeof StudyAcademicRoute
   '/study/enrollment': typeof StudyEnrollmentRouteWithChildren
   '/study/evaluation': typeof StudyEvaluationRoute
+  '/study/exams': typeof StudyExamsRoute
   '/study/grades': typeof StudyGradesRoute
   '/study/lms': typeof StudyLmsRoute
   '/study/oj': typeof StudyOjRoute
@@ -328,6 +337,7 @@ export interface FileRouteTypes {
     | '/study/academic'
     | '/study/enrollment'
     | '/study/evaluation'
+    | '/study/exams'
     | '/study/grades'
     | '/study/lms'
     | '/study/oj'
@@ -359,6 +369,7 @@ export interface FileRouteTypes {
     | '/life/campus-network'
     | '/study/academic'
     | '/study/evaluation'
+    | '/study/exams'
     | '/study/grades'
     | '/study/lms'
     | '/study/oj'
@@ -394,6 +405,7 @@ export interface FileRouteTypes {
     | '/study/academic'
     | '/study/enrollment'
     | '/study/evaluation'
+    | '/study/exams'
     | '/study/grades'
     | '/study/lms'
     | '/study/oj'
@@ -511,6 +523,13 @@ declare module '@tanstack/react-router' {
       path: '/evaluation'
       fullPath: '/study/evaluation'
       preLoaderRoute: typeof StudyEvaluationRouteImport
+      parentRoute: typeof StudyRouteRoute
+    }
+    '/study/exams': {
+      id: '/study/exams'
+      path: '/exams'
+      fullPath: '/study/exams'
+      preLoaderRoute: typeof StudyExamsRouteImport
       parentRoute: typeof StudyRouteRoute
     }
     '/study/grades': {
@@ -727,6 +746,7 @@ interface StudyRouteRouteChildren {
   StudyAcademicRoute: typeof StudyAcademicRoute
   StudyEnrollmentRoute: typeof StudyEnrollmentRouteWithChildren
   StudyEvaluationRoute: typeof StudyEvaluationRoute
+  StudyExamsRoute: typeof StudyExamsRoute
   StudyGradesRoute: typeof StudyGradesRoute
   StudyLmsRoute: typeof StudyLmsRoute
   StudyOjRoute: typeof StudyOjRoute
@@ -744,6 +764,7 @@ const StudyRouteRouteChildren: StudyRouteRouteChildren = {
   StudyAcademicRoute: StudyAcademicRoute,
   StudyEnrollmentRoute: StudyEnrollmentRouteWithChildren,
   StudyEvaluationRoute: StudyEvaluationRoute,
+  StudyExamsRoute: StudyExamsRoute,
   StudyGradesRoute: StudyGradesRoute,
   StudyLmsRoute: StudyLmsRoute,
   StudyOjRoute: StudyOjRoute,

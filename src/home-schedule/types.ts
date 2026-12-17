@@ -6,7 +6,8 @@ export type ScheduleCategory =
   | "uooc-course-end"
   | "uooc-captcha"
   | "lms-homework"
-  | "evaluation-pending";
+  | "evaluation-pending"
+  | "exam-schedule";
 
 export interface ScheduleItem {
   id: string;

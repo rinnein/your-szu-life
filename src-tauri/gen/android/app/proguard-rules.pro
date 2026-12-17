@@ -35,6 +35,7 @@
 -keep class in.rinne.your_szu_life.StorageDirectoryBridge { public *; }
 -keep class in.rinne.your_szu_life.PermissionBridge { public *; }
 -keep class in.rinne.your_szu_life.LogFileBridge { public *; }
+-keep class in.rinne.your_szu_life.CalendarBridge { public *; }
 -keep class in.rinne.your_szu_life.MainActivity {
     public <init>(...);
     public *;

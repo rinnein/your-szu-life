@@ -6,6 +6,7 @@ use tauri::Manager;
 use super::model::{TodoItem, TodoKind};
 use szu_core::campus_payments::ElectricityStatusView;
 use szu_enrollment::enrollment::evaluation::{self as teaching_evaluation, PendingSummary};
+use szu_enrollment::enrollment::model::ExamReport;
 use szu_lms::lms::model::Snapshot as LmsSnapshot;
 use szu_oj::oj::OjDeadline;
 use szu_uooc::uooc::model::{SessionStatus, Snapshot as UoocSnapshot};
@@ -58,6 +59,14 @@ pub fn aggregate(app: &tauri::AppHandle) -> Aggregate {
             trusted.insert(TodoKind::ElectricityOutage);
         }
         items.extend(from_electricity(&status, now));
+    }
+    if let Some(store) = app.try_state::<szu_enrollment::enrollment::Store>() {
+        if let Some(report) = store.0.exams() {
+            if store.0.exams_trusted() {
+                trusted.insert(TodoKind::ExamSchedule);
+            }
+            items.extend(from_exams(&report, now));
+        }
     }
     if app
         .try_state::<teaching_evaluation::EvaluationStore>()
@@ -367,6 +376,50 @@ pub fn from_electricity(status: &ElectricityStatusView, now: i64) -> Vec<TodoIte
         external_url: None,
         urgent,
     }]
+}
+
+/// 教务考试安排：按考试结束时间作为截止，开始时间触发「任务开始」提醒。
+pub fn from_exams(report: &ExamReport, now: i64) -> Vec<TodoItem> {
+    report
+        .items
+        .iter()
+        .filter_map(|exam| {
+            let start = exam.start_at?;
+            let end = exam.end_at.unwrap_or(start);
+            if end <= now {
+                return None;
+            }
+            let title = match (exam.course_name.is_empty(), exam.exam_name.is_empty()) {
+                (false, false) => format!("{} · {}", exam.course_name, exam.exam_name),
+                (false, true) => format!("{} 考试", exam.course_name),
+                (true, false) => exam.exam_name.clone(),
+                (true, true) => return None,
+            };
+            let location = if exam.location.is_empty() {
+                exam.room_code.clone()
+            } else {
+                exam.location.clone()
+            };
+            let mut parts = vec!["教务考试".to_string()];
+            if !location.is_empty() {
+                parts.push(location);
+            }
+            if !exam.seat_no.is_empty() {
+                parts.push(format!("座位 {}", exam.seat_no));
+            }
+            Some(TodoItem {
+                id: format!("exam:{}", exam.id),
+                kind: TodoKind::ExamSchedule,
+                title,
+                subtitle: Some(parts.join(" · ")),
+                start_at_ms: (start < end).then_some(start),
+                due_at_ms: end,
+                route: "/study/exams".into(),
+                external_url: None,
+                urgent: end - now < DAY_MS,
+            })
+        })
+        .collect()
 }
 
 /// 评教未完成：始终是一条「当天截止」的提醒，点进评教页一键完成。

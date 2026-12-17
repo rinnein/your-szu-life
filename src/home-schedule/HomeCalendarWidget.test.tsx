@@ -274,4 +274,30 @@ describe("HomeCalendarWidget", () => {
     fireEvent.click(screen.getByRole("button", { name: /评教：评教未完成/ }));
     expect(pushMock).toHaveBeenCalledWith("/study/evaluation");
   });
+
+  it("colors the exam schedule todo with the eighth palette slot and opens exams", () => {
+    const testDate = new Date(2026, 9, 28, 12, 0, 0);
+    const item: ScheduleItem = {
+      id: "exam:2026-2027-1:demo",
+      category: "exam-schedule",
+      title: "编译原理 · 期末考试",
+      subtitle: "教务考试 · 致理楼L1-503 · 座位 18",
+      targetDate: new Date(2026, 9, 28, 15, 30, 0),
+      dateKey: "2026-10-28",
+      actionUrl: "/study/exams",
+      urgent: false,
+    };
+    renderWidget([item], new Map([["2026-10-28", ["exam-schedule"]]]), testDate);
+
+    expect(screen.getByText("考试")).toBeInTheDocument();
+    const legend = screen.getByText("教务考试", {
+      selector: ".flex.items-center > span:last-child",
+    });
+    expect(legend.previousElementSibling).toHaveClass("bg-accent-8");
+    const day28 = screen.getByRole("button", { name: "2026年10月28日" });
+    expect(day28.querySelector(".bg-accent-8")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /教务考试：编译原理 · 期末考试/ }));
+    expect(pushMock).toHaveBeenCalledWith("/study/exams");
+  });
 });

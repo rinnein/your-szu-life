@@ -14,7 +14,8 @@ type TodoKind =
   | "uooc-course-end"
   | "uooc-captcha-required"
   | "lms-homework"
-  | "evaluation-pending";
+  | "evaluation-pending"
+  | "exam-schedule";
 
 /** 后端 `TodoKind::key()` → 首页日历分类；穷尽映射，新增 kind 会被类型检查拦下。 */
 const CATEGORY_BY_KIND: Record<TodoKind, ScheduleCategory> = {
@@ -26,6 +27,7 @@ const CATEGORY_BY_KIND: Record<TodoKind, ScheduleCategory> = {
   "uooc-captcha-required": "uooc-captcha",
   "lms-homework": "lms-homework",
   "evaluation-pending": "evaluation-pending",
+  "exam-schedule": "exam-schedule",
 };
 
 interface TodoItem {

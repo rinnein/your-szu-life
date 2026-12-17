@@ -73,6 +73,46 @@ export type GradeReport = {
   itemCount: number;
   updatedAt: number;
 };
+/** 一条已安排的考试（eHall 考试安排）。 */
+export type ExamItem = {
+  id: string;
+  termId: string;
+  courseCode: string;
+  courseName: string;
+  examName: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  displayTime: string;
+  startAt: number | null;
+  endAt: number | null;
+  location: string;
+  roomCode: string;
+  seatNo: string;
+  examNo: string;
+  teacher: string;
+  college: string;
+  credits: number | null;
+  arrangeMode: string;
+};
+/** 尚未安排考试的课程。 */
+export type UnscheduledExam = {
+  courseCode: string;
+  courseName: string;
+  teacher: string;
+  section: string;
+  credits: number | null;
+};
+export type ExamTerm = { id: string; name: string };
+/** 一个学期的考试安排。 */
+export type ExamReport = {
+  termId: string;
+  termName: string;
+  terms: ExamTerm[];
+  items: ExamItem[];
+  unscheduled: UnscheduledExam[];
+  updatedAt: number;
+};
 export type Snapshot = {
   mode: Mode;
   context: { student: string; term: string; batch: string; campus: string };
@@ -90,6 +130,7 @@ export type Snapshot = {
   running: boolean;
   academic: Academic | null;
   grades?: GradeReport | null;
+  exams?: ExamReport | null;
   query: { category: string; keyword: string; page: number };
 };
 export type Probe = { mode: Mode; latency: number | null; needs2fa: boolean; message: string };

@@ -1,6 +1,7 @@
 import type { IconType } from "react-icons";
 import {
   LuBookOpen,
+  LuCalendarCheck,
   LuClipboardCheck,
   LuClipboardList,
   LuCode,
@@ -71,7 +72,8 @@ export type TodoConfigKey =
   | "uoocCaptchaRequired"
   | "lmsHomework"
   | "electricityOutage"
-  | "evaluationPending";
+  | "evaluationPending"
+  | "examSchedule";
 
 export interface TodoNotificationItemMeta {
   key: TodoConfigKey;
@@ -128,6 +130,12 @@ export const TODO_NOTIFICATION_ITEMS: readonly TodoNotificationItemMeta[] = [
     title: "评教未完成",
     description: "教学质量综合评价有未完成记录时提醒，按当天截止",
     icon: LuClipboardCheck,
+  },
+  {
+    key: "examSchedule",
+    title: "考试安排",
+    description: "教务考试开始时与结束前提醒，包含考场与座位",
+    icon: LuCalendarCheck,
   },
 ];
 

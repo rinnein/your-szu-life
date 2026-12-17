@@ -361,7 +361,15 @@ const mockHandlers: Record<string, MockHandler> = {
       // 学校信息条（班次 / 学期徽标）在页面挂载后立刻请求，缺了会弹「操作失败」。
       if (type === "batchInfo") return { dataList: mockEnrollmentBatches };
       if (type === "selected") return mockEnrollmentSnapshot.selected;
-      if (type === "grades") return mockEnrollmentSnapshot;
+      if (type === "grades" || type === "exams") return mockEnrollmentSnapshot;
+      if (type === "openCalendar") {
+        const ids = (action as { ids?: string[] }).ids;
+        return {
+          count: ids?.length ?? 2,
+          term: "2026-2027-1",
+          path: "/demo/exam-schedule-2026-2027-1.ics",
+        };
+      }
     }
     if (action === "probe") {
       return [{ mode: "campus", latency: 12, needs2fa: false, message: "" }];

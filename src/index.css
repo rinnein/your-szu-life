@@ -2462,6 +2462,15 @@ m-top-app-bar::part(trailing) {
   color: var(--mtrl-sys-color-accent-07);
 }
 
+.md-chip[data-color="accent-8"] {
+  background: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-08) 20%,
+    var(--mtrl-sys-color-surface)
+  );
+  color: var(--mtrl-sys-color-accent-08);
+}
+
 /* variant="primary" 语义着色（AC/WA/TLE/Judging 等以实心显色，不被设置页主题主色覆盖） */
 .md-chip[data-variant="primary"][data-color="success"] {
   background: var(--mtrl-sys-color-success);

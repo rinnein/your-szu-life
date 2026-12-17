@@ -104,6 +104,33 @@ describe("useHomeDeadlines", () => {
     expect(result.current.categoryMap.get(ojItem.dateKey)).toContain("oj-quiz");
   });
 
+  it("maps the exam schedule todo to its calendar category and route", async () => {
+    const now = new Date("2026-10-28T10:00:00Z").getTime();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const { result } = renderHook(() => useHomeDeadlines());
+    await waitForChannel();
+    await emitChannel("subscribe_todos", {
+      type: "initial",
+      data: [
+        todoItem({
+          id: "exam:2026-2027-1:demo",
+          kind: "exam-schedule",
+          title: "编译原理 · 期末考试",
+          subtitle: "教务考试 · 致理楼L1-503 · 座位 18",
+          dueAtMs: now + 3_600_000,
+          route: "/study/exams",
+          urgent: false,
+        }),
+      ],
+    });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.items[0].category).toBe("exam-schedule");
+    expect(result.current.items[0].actionUrl).toBe("/study/exams");
+    expect(result.current.categoryMap.get(result.current.items[0].dateKey)).toContain(
+      "exam-schedule",
+    );
+  });
+
   it("maps the UOOC captcha aggregate todo to its calendar category", async () => {
     const { result } = renderHook(() => useHomeDeadlines());
     await waitForChannel();

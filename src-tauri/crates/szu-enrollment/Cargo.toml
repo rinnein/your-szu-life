@@ -13,6 +13,7 @@ path = "src/lib.rs"
 szu-core = { path = "../szu-core" }
 szu-runtime = { path = "../szu-runtime" }
 tauri = { workspace = true }
+tauri-plugin-opener = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }

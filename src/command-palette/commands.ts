@@ -1,4 +1,5 @@
 import {
+  FaCalendarCheck,
   FaCalendarDays,
   FaChartLine,
   FaClipboardCheck,
@@ -160,6 +161,16 @@ export const COMMAND_LIST: CommandItem[] = [
     target: "/study/grades",
     icon: FaChartLine,
     keywords: ["chengji", "gpa", "score", "grade"],
+  },
+  {
+    id: "exams",
+    name: "考试安排",
+    shortcuts: ["ks", "exams"],
+    description: "考试时间、考场与座位，可添加到系统日历",
+    category: "学习",
+    target: "/study/exams",
+    icon: FaCalendarCheck,
+    keywords: ["kaoshi", "exam", "schedule", "考试"],
   },
   {
     id: "evaluation",
