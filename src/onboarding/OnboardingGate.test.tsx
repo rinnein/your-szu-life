@@ -157,7 +157,7 @@ describe("OnboardingGate", () => {
     expect(screen.queryByText("app-content")).not.toBeInTheDocument();
   });
 
-  it("rechecks onboarding state when the window regains focus", async () => {
+  it("does not recheck onboarding state when the window regains focus", async () => {
     api.getOnboardingState.mockResolvedValue(completeState);
     render(
       <OnboardingGate>
@@ -165,6 +165,7 @@ describe("OnboardingGate", () => {
       </OnboardingGate>,
     );
     expect(await screen.findByText("app-content")).toBeInTheDocument();
+    const calls = api.getOnboardingState.mock.calls.length;
 
     api.getOnboardingState.mockResolvedValue({
       ...completeState,
@@ -176,10 +177,12 @@ describe("OnboardingGate", () => {
     });
     act(() => {
       window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
     });
+    await Promise.resolve();
 
-    expect(await screen.findByText("dormitory-step")).toBeInTheDocument();
-    expect(screen.queryByText("app-content")).not.toBeInTheDocument();
+    expect(api.getOnboardingState).toHaveBeenCalledTimes(calls);
+    expect(screen.getByText("app-content")).toBeInTheDocument();
   });
 
   it("reopens the wizard when the backend reports a restart", async () => {

@@ -1,9 +1,9 @@
-use super::{complete_step, restart, skip_step, state_view_fresh, OnboardingStateView};
+use super::{complete_step, restart, skip_step, state_view, OnboardingStateView};
 use tauri::Emitter;
 
 #[tauri::command]
-pub async fn get_onboarding_state() -> Result<OnboardingStateView, String> {
-    state_view_fresh().await
+pub fn get_onboarding_state() -> Result<OnboardingStateView, String> {
+    state_view()
 }
 
 #[tauri::command]

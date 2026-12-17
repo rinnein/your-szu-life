@@ -262,15 +262,10 @@ fn state_view_with(campus_available: bool) -> Result<OnboardingStateView, String
     Ok(state)
 }
 
+/// 读取初始化状态。校园网可达性只读缓存，不在这里等待网络探测：
+/// 这个命令在页面启动路径上，冷缓存按不可达处理。
 pub fn state_view() -> Result<OnboardingStateView, String> {
     state_view_with(campus_available())
-}
-
-/// 启动时的初始化检测入口：等一次确定的校园网可达性结果再计算状态，
-/// 避免冷缓存把「尚未探测」当成不可达而漏掉条件跳过的步骤。
-pub async fn state_view_fresh() -> Result<OnboardingStateView, String> {
-    let campus_available = crate::netproxy::reachability::campus_reachable_async().await;
-    state_view_with(campus_available)
 }
 
 /// 一次同步应用成功后，把已经被同步覆盖的步骤直接记为已完成。

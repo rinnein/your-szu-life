@@ -19,8 +19,6 @@ use super::model;
 const PROBE_TTL: Duration = Duration::from_secs(60);
 /// 单个探测目标的连接超时。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
-/// 等待一次完整探测的上限，避免系统解析器卡住时拖住启动检测。
-const PROBE_WAIT_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy)]
 struct Probe {
@@ -30,8 +28,6 @@ struct Probe {
 
 static PROBE: Mutex<Option<Probe>> = Mutex::new(None);
 static INFLIGHT: AtomicBool = AtomicBool::new(false);
-#[cfg(not(any(test, feature = "test-support")))]
-static ASYNC_PROBE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// 测试注入的可达性；生产构建里不存在。它优先于区域判定与探测缓存，
 /// 这样依赖 crate 的测试不会被并行的校园网用例改写的全局区域标志带偏。
@@ -60,46 +56,6 @@ pub fn campus_reachable() -> bool {
         return true;
     }
     cached_probe().unwrap_or(false)
-}
-
-/// 等一次有效探测后再返回校园网可达性。
-///
-/// 与 [`campus_reachable`] 不同，它不会把「尚未探测」当成不可达，供启动时的
-/// 初始化检测这类需要确定答案的调用点使用。
-pub async fn campus_reachable_async() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(value) = test_override() {
-        return value;
-    }
-    if super::dns::is_in_campus_network() {
-        return true;
-    }
-    if let Some(reachable) = fresh_probe() {
-        return reachable;
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        false
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        let _guard = ASYNC_PROBE_GATE.lock().await;
-        if let Some(reachable) = fresh_probe() {
-            return reachable;
-        }
-        let Ok(reachable) =
-            tokio::time::timeout(PROBE_WAIT_TIMEOUT, probe_campus_portals()).await
-        else {
-            return false;
-        };
-        if let Ok(mut guard) = PROBE.lock() {
-            *guard = Some(Probe {
-                reachable,
-                at: Instant::now(),
-            });
-        }
-        reachable
-    }
 }
 
 /// 读探测缓存；过期时异步补一次，并沿用上一次结果。
@@ -211,20 +167,6 @@ mod tests {
         assert!(campus_reachable());
         set_reachable(None);
         assert!(!campus_reachable());
-    }
-
-    #[tokio::test]
-    async fn async_reachability_uses_the_same_override_and_region_rules() {
-        let _guard = super::super::dns::TEST_ENV_LOCK.lock().unwrap();
-        crate::netproxy::set_in_campus_network(false);
-        set_reachable(Some(false));
-        assert!(!campus_reachable_async().await);
-        set_reachable(Some(true));
-        assert!(campus_reachable_async().await);
-        set_reachable(None);
-        crate::netproxy::set_in_campus_network(true);
-        assert!(campus_reachable_async().await);
-        crate::netproxy::set_in_campus_network(false);
     }
 
     #[test]
