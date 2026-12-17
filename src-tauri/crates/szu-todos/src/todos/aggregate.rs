@@ -378,7 +378,7 @@ pub fn from_electricity(status: &ElectricityStatusView, now: i64) -> Vec<TodoIte
     }]
 }
 
-/// 教务考试安排：按考试结束时间作为截止，开始时间触发「任务开始」提醒。
+/// 考试安排：按考试结束时间作为截止，开始时间触发「任务开始」提醒。
 pub fn from_exams(report: &ExamReport, now: i64) -> Vec<TodoItem> {
     report
         .items
@@ -400,7 +400,7 @@ pub fn from_exams(report: &ExamReport, now: i64) -> Vec<TodoItem> {
             } else {
                 exam.location.clone()
             };
-            let mut parts = vec!["教务考试".to_string()];
+            let mut parts = vec!["考试安排".to_string()];
             if !location.is_empty() {
                 parts.push(location);
             }

@@ -22,7 +22,25 @@ impl Exams {
 
     pub fn load(&self, student: &str, preferred_term: Option<&str>) -> Result<ExamReport> {
         self.ehall.bootstrap_entry(WDKSAP_ENTRY)?;
+        self.initialize_app()?;
         self.load_bootstrapped(student, preferred_term)
+    }
+
+    /// 移动端微应用在进入模块 API 前必须先调用 getAppConfig 建立角色会话。
+    fn initialize_app(&self) -> Result<()> {
+        let value = self.ehall.post(
+            "/jwapp/sys/mobilepub/getAppConfig/wdksapMobile.do",
+            &[],
+            WDKSAP_ENTRY,
+        )?;
+        let code = protocol::text(&value["code"]);
+        if code != "0" && code != "200" && !code.is_empty() {
+            return Err(Error::new(
+                Failure::Session,
+                "考试安排应用初始化失败，请重新登录应用后再试",
+            ));
+        }
+        Ok(())
     }
 
     fn load_bootstrapped(&self, student: &str, preferred_term: Option<&str>) -> Result<ExamReport> {
@@ -267,7 +285,7 @@ fn normalize_scheduled(rows: &[Value], term: &str) -> Vec<ExamItem> {
     items
 }
 
-/// 教务考试时间按北京时间（UTC+8）录入，避免设备时区不同导致时间偏移。
+/// 考试时间按北京时间（UTC+8）录入，避免设备时区不同导致时间偏移。
 fn parse_exam_datetime(date: &str, time: &str) -> Option<i64> {
     let date = date.trim();
     let time = time.trim().replace('：', ":");

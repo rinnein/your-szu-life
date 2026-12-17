@@ -90,7 +90,7 @@ export default function ExamsPage() {
     <PageShell>
       <ModuleHeader
         title="考试安排"
-        description="教务考试时间、考场与座位，支持一键添加到系统日历"
+        description="考试时间、考场与座位，支持一键添加到系统日历"
         actions={
           <>
             <Button

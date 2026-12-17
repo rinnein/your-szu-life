@@ -134,7 +134,7 @@ export const TODO_NOTIFICATION_ITEMS: readonly TodoNotificationItemMeta[] = [
   {
     key: "examSchedule",
     title: "考试安排",
-    description: "教务考试开始时与结束前提醒，包含考场与座位",
+    description: "考试开始时与结束前提醒，包含考场与座位",
     icon: LuCalendarCheck,
   },
 ];

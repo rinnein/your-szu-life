@@ -116,7 +116,7 @@ describe("useHomeDeadlines", () => {
           id: "exam:2026-2027-1:demo",
           kind: "exam-schedule",
           title: "编译原理 · 期末考试",
-          subtitle: "教务考试 · 致理楼L1-503 · 座位 18",
+          subtitle: "考试安排 · 致理楼L1-503 · 座位 18",
           dueAtMs: now + 3_600_000,
           route: "/study/exams",
           urgent: false,

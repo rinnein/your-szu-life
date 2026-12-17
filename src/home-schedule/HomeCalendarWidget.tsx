@@ -139,7 +139,7 @@ function getCategoryAriaLabel(category: ScheduleCategory): string {
     case "evaluation-pending":
       return "评教";
     case "exam-schedule":
-      return "教务考试";
+      return "考试";
   }
 }
 
@@ -156,7 +156,7 @@ const CATEGORY_LEGEND: Record<ScheduleCategory, string> = {
   "uooc-captcha": "UOOC 验证码",
   "lms-homework": "畅课作业",
   "evaluation-pending": "评教",
-  "exam-schedule": "教务考试",
+  "exam-schedule": "考试安排",
 };
 
 /** 首页「日历与待办」卡片的展示数据，由 `HomePage` 统一订阅后传入。 */

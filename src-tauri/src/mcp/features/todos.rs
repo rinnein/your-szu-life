@@ -36,7 +36,7 @@ pub struct TodoSettingsUpdate {
     pub electricity_outage: Option<bool>,
     /// 学生评教未完成提醒
     pub evaluation_pending: Option<bool>,
-    /// 教务考试安排提醒
+    /// 考试安排提醒
     pub exam_schedule: Option<bool>,
     /// 提前量（分钟）。传空数组表示只发送「初次探测到时」与「任务开始时」的提醒；
     /// 「任务开始时」始终开启，无法关闭。
@@ -91,7 +91,7 @@ impl TodoSettingsUpdate {
 impl UnifiedSzuMcpService {
     #[tool(
         name = "todos_list",
-        description = "获取首页日历聚合后的全部待办事项（OJ 测验、UOOC 考试/作业/结课、UOOC 测验验证码待手动提交、畅课作业、宿舍电费预警、学生评教未完成、教务考试安排）。对应资源 your-szu-life://data/todos"
+        description = "获取首页日历聚合后的全部待办事项（OJ 测验、UOOC 考试/作业/结课、UOOC 测验验证码待手动提交、畅课作业、宿舍电费预警、学生评教未完成、考试安排）。对应资源 your-szu-life://data/todos"
     )]
     pub async fn todos_list(
         &self,

@@ -47,7 +47,7 @@ pub struct TodoNotificationSettings {
     pub electricity_outage: bool,
     /// 学生评教未完成
     pub evaluation_pending: bool,
-    /// 教务考试安排
+    /// 考试安排
     pub exam_schedule: bool,
     /// 已启用的提前量（分钟）
     pub lead_minutes: Vec<i64>,

@@ -983,7 +983,7 @@ fn exam_schedule_creates_upcoming_todos_with_location_and_seat() {
     assert_eq!(item.title, "数据结构 · 期末考试");
     assert_eq!(
         item.subtitle.as_deref(),
-        Some("教务考试 · 致理楼L1-603 · 座位 38")
+        Some("考试安排 · 致理楼L1-603 · 座位 38")
     );
     assert_eq!(item.start_at_ms, Some(now() + HOUR));
     assert_eq!(item.due_at_ms, now() + HOUR + 90 * MINUTE);
