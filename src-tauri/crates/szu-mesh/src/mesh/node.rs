@@ -487,7 +487,7 @@ async fn resolved_relay_peers() -> Vec<String> {
 /// 为每个实例分配一组互异的监听端口（tcp+udp 共用、ws+quic 共用）。公共中继与
 /// 功能实例都开同一套协议监听，功能实例才能被对端直连/打洞升级为 P2P。
 fn allocate_listener_ports() -> Result<ListenerPorts, String> {
-    let mut allocated = ports::reserve_loopback_n(ports::PortService::Mesh, 2)
+    let mut allocated = ports::reserve_wildcard_n(ports::PortService::Mesh, 2)
         .map_err(|error| error.to_string())?
         .into_iter()
         .map(|allocation| allocation.port);

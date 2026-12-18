@@ -1,9 +1,13 @@
-use std::net::TcpListener;
+use std::net::{TcpListener, UdpSocket};
 
 use super::*;
 
 fn bind_ephemeral() -> TcpListener {
     TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port")
+}
+
+fn bind_wildcard_ephemeral() -> TcpListener {
+    TcpListener::bind(("0.0.0.0", 0)).expect("bind wildcard ephemeral port")
 }
 
 fn port_of(listener: &TcpListener) -> u16 {
@@ -81,7 +85,7 @@ fn preferred_outside_range_is_ignored() {
 
 #[test]
 fn distinct_allocation_returns_the_requested_amount() {
-    let free = bind_ephemeral();
+    let free = bind_wildcard_ephemeral();
     let start = port_of(&free);
     drop(free);
     let end = start.saturating_add(50);
@@ -98,25 +102,30 @@ fn distinct_allocation_returns_the_requested_amount() {
 }
 
 #[test]
-fn distinct_allocation_skips_occupied_ports() {
-    let occupied = bind_ephemeral();
-    let occupied_port = port_of(&occupied);
-    let end = occupied_port.saturating_add(50);
+fn distinct_allocation_skips_tcp_or_udp_occupied_wildcard_ports() {
+    let occupied_tcp = bind_wildcard_ephemeral();
+    let occupied_tcp_port = port_of(&occupied_tcp);
+    let occupied_udp = UdpSocket::bind(("0.0.0.0", 0)).expect("bind wildcard udp");
+    let occupied_udp_port = occupied_udp.local_addr().unwrap().port();
+    let end = occupied_tcp_port.saturating_add(50).max(occupied_udp_port.saturating_add(50));
 
-    let allocations = allocate_distinct_in_range(PortService::Mesh, occupied_port, end, 2)
+    let allocations = allocate_distinct_in_range(PortService::Mesh, occupied_tcp_port, end, 2)
         .expect("占用端口之外应能分配 2 个端口");
 
     assert!(allocations
         .iter()
-        .all(|allocation| allocation.port != occupied_port));
+        .all(|allocation| allocation.port != occupied_tcp_port));
     assert!(allocations
         .iter()
-        .all(|allocation| (occupied_port..=end).contains(&allocation.port)));
+        .all(|allocation| allocation.port != occupied_udp_port));
+    assert!(allocations
+        .iter()
+        .all(|allocation| (occupied_tcp_port..=end).contains(&allocation.port)));
 }
 
 #[test]
 fn distinct_allocation_reports_exhaustion_when_range_is_too_small() {
-    let occupied = bind_ephemeral();
+    let occupied = bind_wildcard_ephemeral();
     let port = port_of(&occupied);
 
     let error =

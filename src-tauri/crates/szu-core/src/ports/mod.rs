@@ -7,7 +7,7 @@
 //! MCP 需要稳定端口：调用方把上次保存的端口作为 `preferred` 传入，本模块优先
 //! 尝试它；被占用时再在段内寻找其它端口，由调用方负责持久化新端口并提示用户。
 
-use std::net::TcpListener;
+use std::net::{TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -148,9 +148,10 @@ pub fn reserve_loopback(
     }
 }
 
-/// 在服务端口段内探测 `count` 个互不相同的端口后立即释放，交给外部进程自己绑定
-/// （EasyTier 的 RPC portal 与各协议监听端口组共用这一入口，避免连续单次分配拿到同号）。
-pub fn reserve_loopback_n(
+/// 在服务端口段内探测 `count` 个互不相同的端口后立即释放，交给外部进程自己绑定。
+/// 探测按 TCP+UDP 绑定 `0.0.0.0` 进行：EasyTier 协议监听绑定通配地址，
+/// 回环探测在 Windows 上无法发现通配地址已被占用（会误判为可用）。
+pub fn reserve_wildcard_n(
     service: PortService,
     count: usize,
 ) -> Result<Vec<PortAllocation>, PortError> {
@@ -232,7 +233,7 @@ fn try_bind(port: u16) -> Option<TcpListener> {
     Some(listener)
 }
 
-/// 在指定区间内探测 `count` 个互不相同的端口后立即释放。
+/// 在指定区间内探测 `count` 个互不相同的通配地址端口后立即释放。
 fn allocate_distinct_in_range(
     service: PortService,
     start: u16,
@@ -243,17 +244,18 @@ fn allocate_distinct_in_range(
     if count == 0 || count > capacity {
         return Err(PortError::Exhausted { service, start, end });
     }
-    let mut taken: Vec<(TcpListener, u16)> = Vec::with_capacity(count);
+    let mut taken: Vec<(TcpListener, UdpSocket, u16)> = Vec::with_capacity(count);
     for port in start..=end {
-        let Some(listener) = try_bind(port) else {
+        let Some((tcp, udp)) = try_bind_wildcard(port) else {
             continue;
         };
-        taken.push((listener, port));
+        taken.push((tcp, udp, port));
         if taken.len() == count {
             return Ok(taken
                 .into_iter()
-                .map(|(listener, port)| {
-                    drop(listener);
+                .map(|(tcp, udp, port)| {
+                    drop(tcp);
+                    drop(udp);
                     PortAllocation {
                         port,
                         switched_from: None,
@@ -263,6 +265,14 @@ fn allocate_distinct_in_range(
         }
     }
     Err(PortError::Exhausted { service, start, end })
+}
+
+/// EasyTier 同一端口同时监听 TCP 与 UDP，且绑定 `0.0.0.0`；两项都必须可用。
+fn try_bind_wildcard(port: u16) -> Option<(TcpListener, UdpSocket)> {
+    let tcp = TcpListener::bind(("0.0.0.0", port)).ok()?;
+    tcp.set_nonblocking(true).ok()?;
+    let udp = UdpSocket::bind(("0.0.0.0", port)).ok()?;
+    Some((tcp, udp))
 }
 
 fn report_exhausted(service: PortService, start: u16, end: u16) {
