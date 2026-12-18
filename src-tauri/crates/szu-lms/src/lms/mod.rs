@@ -139,8 +139,8 @@ impl Service {
             todos: r.cache.todos.clone(),
             notifications: r.cache.notifications.clone(),
             unread_count: r.cache.unread_count,
-            raw_notifications: r.cache.raw_notifications.clone(),
-            raw_todos: r.cache.raw_todos.clone(),
+            failed_todos: r.cache.failed_todos.clone(),
+            failed_notifications: r.cache.failed_notifications.clone(),
             fetched_at: (r.cache.fetched_at > 0).then_some(r.cache.fetched_at),
         }
     }
@@ -304,8 +304,8 @@ impl Service {
             todos: todos.todo_list,
             notifications: notifications.notifications,
             unread_count: notifications.unread_count,
-            raw_notifications: notifications.raw_notifications,
-            raw_todos: todos.raw_todos,
+            failed_todos: todos.failed_todos,
+            failed_notifications: notifications.failed_notifications,
             fetched_at: chrono::Utc::now().timestamp_millis(),
         };
         if let Err(error) = self.persist(&cache, client) {

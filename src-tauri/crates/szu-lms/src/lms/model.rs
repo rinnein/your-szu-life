@@ -209,9 +209,9 @@ pub struct NotificationsResponse {
     /// 未读通知数
     #[serde(default)]
     pub unread_count: i64,
-    /// 接口返回的原始通知条目（保持接口顺序，供调试模式展示）
+    /// 解析失败的通知原始条目（保持接口顺序）
     #[serde(default)]
-    pub raw_notifications: Vec<Value>,
+    pub failed_notifications: Vec<Value>,
 }
 
 impl NotificationsResponse {
@@ -223,15 +223,19 @@ impl NotificationsResponse {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let notifications = entries
-            .iter()
-            .filter_map(Notification::from_wire)
-            .collect();
+        let mut notifications = Vec::new();
+        let mut failed_notifications = Vec::new();
+        for entry in entries {
+            match Notification::from_wire(&entry) {
+                Some(notification) => notifications.push(notification),
+                None => failed_notifications.push(entry),
+            }
+        }
         let unread_count = field_i64(value.get("unread_count")).unwrap_or_default();
         Self {
             notifications,
             unread_count,
-            raw_notifications: entries,
+            failed_notifications,
         }
     }
 }
@@ -281,24 +285,31 @@ pub struct TodosResponse {
     /// 待办列表
     #[serde(default)]
     pub todo_list: Vec<Todo>,
-    /// 接口返回的原始待办条目（保持接口顺序，供调试模式展示）
+    /// 解析失败的待办原始条目（保持接口顺序）
     #[serde(default)]
-    pub raw_todos: Vec<Value>,
+    pub failed_todos: Vec<Value>,
 }
 
 impl TodosResponse {
     /// 逐条宽松解析待办响应：`end_time` 等字段为 null 或类型漂移时仍保留该条，
-    /// 连 id 都缺失的坏条目跳过，原始条目始终随 `raw_todos` 保留。
+    /// 连 id 都缺失的坏条目跳过，原始条目随 `failed_todos` 保留。
     pub fn from_wire(value: &Value) -> Self {
         let entries = value
             .get("todo_list")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let todo_list = entries.iter().filter_map(Todo::from_wire).collect();
+        let mut todo_list = Vec::new();
+        let mut failed_todos = Vec::new();
+        for entry in entries {
+            match Todo::from_wire(&entry) {
+                Some(todo) => todo_list.push(todo),
+                None => failed_todos.push(entry),
+            }
+        }
         Self {
             todo_list,
-            raw_todos: entries,
+            failed_todos,
         }
     }
 }
@@ -319,12 +330,12 @@ pub struct Cache {
     /// 未读通知数
     #[serde(default)]
     pub unread_count: i64,
-    /// 通知接口原始条目（调试模式展示）
+    /// 解析失败的待办原始条目（调试模式展示）
     #[serde(default)]
-    pub raw_notifications: Vec<Value>,
-    /// 待办接口原始条目（调试模式展示）
+    pub failed_todos: Vec<Value>,
+    /// 解析失败的通知原始条目（调试模式展示）
     #[serde(default)]
-    pub raw_todos: Vec<Value>,
+    pub failed_notifications: Vec<Value>,
     /// 拉取时间（Unix 毫秒）
     #[serde(default)]
     pub fetched_at: i64,
@@ -358,10 +369,10 @@ pub struct Snapshot {
     pub notifications: Vec<Notification>,
     /// 未读通知数
     pub unread_count: i64,
-    /// 通知接口原始条目（调试模式展示）
-    pub raw_notifications: Vec<Value>,
-    /// 待办接口原始条目（调试模式展示）
-    pub raw_todos: Vec<Value>,
+    /// 解析失败的待办原始条目（调试模式展示）
+    pub failed_todos: Vec<Value>,
+    /// 解析失败的通知原始条目（调试模式展示）
+    pub failed_notifications: Vec<Value>,
     /// 数据拉取时间（Unix 毫秒；未拉取过为空）
     pub fetched_at: Option<i64>,
 }

@@ -107,8 +107,15 @@ export default function LmsPage() {
     (a, b) => new Date(a.end_time).getTime() - new Date(b.end_time).getTime(),
   );
   const notifications = snapshot?.notifications ?? [];
-  const rawTodos = snapshot?.rawTodos ?? [];
-  const rawNotifications = snapshot?.rawNotifications ?? [];
+  const failedTodos = snapshot?.failedTodos ?? [];
+  const failedNotifications = snapshot?.failedNotifications ?? [];
+  const failedCount = failedTodos.length + failedNotifications.length;
+  const failedDetail = [
+    failedTodos.length > 0 ? `待办 ${failedTodos.length} 项` : null,
+    failedNotifications.length > 0 ? `通知 ${failedNotifications.length} 项` : null,
+  ]
+    .filter(Boolean)
+    .join("、");
   const needsAuth = snapshot?.session === "needs_auth";
   const unavailable = snapshot?.session === "unavailable";
 
@@ -134,6 +141,14 @@ export default function LmsPage() {
             <Banner.Title>畅课数据暂时不可用</Banner.Title>
             <Banner.Description>
               {snapshot?.message || "网络异常，稍后可点击刷新重试。"}
+            </Banner.Description>
+          </Banner>
+        )}
+        {!debugEnabled && failedCount > 0 && (
+          <Banner status="warning">
+            <Banner.Title>畅课有 {failedCount} 项数据解析失败</Banner.Title>
+            <Banner.Description>
+              {failedDetail}解析失败，已跳过显示；开启调试模式可查看原始 JSON。
             </Banner.Description>
           </Banner>
         )}
@@ -163,21 +178,7 @@ export default function LmsPage() {
             <div className="py-8 text-center text-sm text-muted flex items-center justify-center gap-2">
               <LoadingIndicator size={16} /> 正在加载…
             </div>
-          ) : debugEnabled ? (
-            rawTodos.length > 0 ? (
-              <div className="flex flex-col gap-2.5">
-                {rawTodos.map((item, index) => (
-                  <DebugCard key={index} title={`课程待办 #${index + 1}`}>
-                    <pre className="overflow-auto rounded-inner bg-surface p-3 font-mono text-xs whitespace-pre-wrap break-all">
-                      {formatRawJson(item)}
-                    </pre>
-                  </DebugCard>
-                ))}
-              </div>
-            ) : (
-              <div className="py-8 text-center text-sm text-muted">暂无待办原始 JSON</div>
-            )
-          ) : todos.length === 0 ? (
+          ) : todos.length === 0 && (!debugEnabled || failedTodos.length === 0) ? (
             <div className="py-8 text-center text-sm text-muted">
               {needsAuth || unavailable ? "会话恢复后即可查看待办" : "当前没有未完成的课程待办"}
             </div>
@@ -218,6 +219,13 @@ export default function LmsPage() {
                   </button>
                 </Card>
               ))}
+              {failedTodos.map((item, index) => (
+                <DebugCard key={`failed-todo-${index}`} title={`待办解析失败 #${index + 1}`}>
+                  <pre className="overflow-auto rounded-inner bg-surface p-3 font-mono text-xs whitespace-pre-wrap break-all">
+                    {formatRawJson(item)}
+                  </pre>
+                </DebugCard>
+              ))}
             </div>
           )}
         </section>
@@ -238,21 +246,8 @@ export default function LmsPage() {
             </h2>
           </div>
 
-          {loading ? null : debugEnabled ? (
-            rawNotifications.length > 0 ? (
-              <div className="flex flex-col gap-2.5">
-                {rawNotifications.map((item, index) => (
-                  <DebugCard key={index} title={`最近通知 #${index + 1}`}>
-                    <pre className="overflow-auto rounded-inner bg-surface p-3 font-mono text-xs whitespace-pre-wrap break-all">
-                      {formatRawJson(item)}
-                    </pre>
-                  </DebugCard>
-                ))}
-              </div>
-            ) : (
-              <div className="py-8 text-center text-sm text-muted">暂无通知原始 JSON</div>
-            )
-          ) : notifications.length === 0 ? (
+          {loading ? null : notifications.length === 0 &&
+            (!debugEnabled || failedNotifications.length === 0) ? (
             <div className="py-8 text-center text-sm text-muted">
               {needsAuth || unavailable ? "会话恢复后即可查看通知" : "暂无站内通知"}
             </div>
@@ -281,6 +276,16 @@ export default function LmsPage() {
                     {formatTimestamp(notification.timestamp)}
                   </div>
                 </Card>
+              ))}
+              {failedNotifications.map((item, index) => (
+                <DebugCard
+                  key={`failed-notification-${index}`}
+                  title={`通知解析失败 #${index + 1}`}
+                >
+                  <pre className="overflow-auto rounded-inner bg-surface p-3 font-mono text-xs whitespace-pre-wrap break-all">
+                    {formatRawJson(item)}
+                  </pre>
+                </DebugCard>
               ))}
             </div>
           )}

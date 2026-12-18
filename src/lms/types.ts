@@ -54,7 +54,7 @@ export interface LmsSnapshot {
   todos: LmsTodo[];
   notifications: LmsNotification[];
   unreadCount: number;
-  rawTodos?: unknown[];
-  rawNotifications?: unknown[];
+  failedTodos?: unknown[];
+  failedNotifications?: unknown[];
   fetchedAt: number | null;
 }

@@ -677,7 +677,7 @@ fn notifications_parse_tolerates_field_drift_and_skips_bad_items() {
     let parsed = NotificationsResponse::from_wire(&value);
     assert_eq!(parsed.unread_count, 3);
     assert_eq!(parsed.notifications.len(), 1);
-    assert_eq!(parsed.raw_notifications.len(), 3);
+    assert_eq!(parsed.failed_notifications.len(), 2);
     let item = &parsed.notifications[0];
     assert_eq!(item.id, "9001");
     assert_eq!(item.kind, "homework_expiring");
@@ -728,7 +728,7 @@ fn todos_parse_tolerates_null_fields_and_preserves_raw_order() {
         ]
     });
     let response = TodosResponse::from_wire(&value);
-    assert_eq!(response.raw_todos.len(), 3);
+    assert_eq!(response.failed_todos.len(), 1);
     assert_eq!(response.todo_list.len(), 2);
     assert_eq!(response.todo_list[0].kind, "questionnaire");
     assert_eq!(response.todo_list[0].end_time, "");
