@@ -382,7 +382,7 @@ it("browses local question bank with annotated sync status and filters", async (
   );
 });
 
-it("allows clearing local question bank when debugEnabled is true", async () => {
+it("allows clearing local question bank when debug mode is enabled", async () => {
   const successSpy = vi.spyOn(toast, "success");
   const mockQuestions = [
     {
@@ -403,6 +403,7 @@ it("allows clearing local question bank when debugEnabled is true", async () => 
   ];
 
   vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "get_debug_mode") return { enabled: true, logCount: 0 };
     if (command === "get_uooc_embedding_status") return initialStatus;
     if (command === "get_uooc_qa_account_status") return anonAccount;
     if (command === "get_uooc_local_bank_questions") return mockQuestions;
@@ -410,7 +411,7 @@ it("allows clearing local question bank when debugEnabled is true", async () => 
     return undefined;
   });
 
-  render(<UoocQaSettings debugEnabled={true} />);
+  render(<UoocQaSettings />);
 
   const clearBtn = await screen.findByRole("button", { name: "清空题库缓存" });
   expect(clearBtn).toBeInTheDocument();

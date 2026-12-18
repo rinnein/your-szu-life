@@ -21,8 +21,11 @@ pub fn parse_global_data(html: &str) -> Option<Profile> {
     let json = quote_object_keys(object);
     let value: serde_json::Value = serde_json::from_str(&json).ok()?;
     let user = &value["user"];
+    let uid = user["id"]
+        .as_i64()
+        .or_else(|| user["id"].as_str()?.trim().parse().ok())?;
     Some(Profile {
-        uid: user["id"].as_i64()?,
+        uid,
         name: user["name"].as_str().unwrap_or_default().to_owned(),
         user_no: user["userNo"].as_str().unwrap_or_default().to_owned(),
     })

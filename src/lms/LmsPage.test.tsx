@@ -91,3 +91,45 @@ it("renders cached todos and updates silently on lms-state-changed", async () =>
   await waitFor(() => expect(screen.getByText("第二次作业")).toBeInTheDocument());
   expect(screen.queryByText("第一次作业")).not.toBeInTheDocument();
 });
+
+it("renders raw JSON debug cards in place of normal cards when debug mode is enabled", async () => {
+  vi.mocked(invoke).mockImplementation(async (command: string) => {
+    if (command === "get_auth_state") {
+      return { Authenticated: { studentId: "2025150041", name: "测试" } };
+    }
+    if (command === "get_debug_mode") return { enabled: true, logCount: 0 };
+    if (command === "get_lms_snapshot" || command === "refresh_lms") {
+      return {
+        ...snapshot("第一次作业"),
+        todos: [{ ...snapshot("第一次作业").todos[0], end_time: "", title: "调查问卷" }],
+        rawTodos: [
+          { course_id: 9, id: 1, title: "调查问卷", type: "questionnaire", end_time: null },
+        ],
+        notifications: [
+          {
+            id: "parsed-n",
+            type: "homework_expiring",
+            top: false,
+            timestamp: 1,
+            payload: { homework_title: "通知标题" },
+            unread: false,
+          },
+        ],
+        rawNotifications: [
+          { id: "raw-n", type: "homework_expiring", payload: { homework_title: "通知标题" } },
+        ],
+      };
+    }
+    if (command === "get_onboarding_state") {
+      return { steps: [], needsSetup: false, currentStep: null };
+    }
+    return null;
+  });
+
+  mount();
+  expect(await screen.findByText(/"end_time": null/)).toBeInTheDocument();
+  expect(screen.getByText(/"id": "raw-n"/)).toBeInTheDocument();
+  expect(screen.getAllByText("调试选项").length).toBeGreaterThanOrEqual(2);
+  expect(screen.queryByText("调查问卷", { selector: "div" })).not.toBeInTheDocument();
+  expect(screen.queryByText("通知标题")).not.toBeInTheDocument();
+});

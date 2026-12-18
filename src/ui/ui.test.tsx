@@ -3,10 +3,13 @@ import "../test-setup-element-internals";
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Switch } from "material/react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   Avatar,
   Banner,
+  DebugCard,
   Disclosure,
   Kbd,
   NumberField,
@@ -17,6 +20,9 @@ import {
   Table,
   toast,
 } from "./index";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 afterEach(() => cleanup());
 
@@ -249,5 +255,36 @@ describe("toast", () => {
     const info = lastSurface();
     expect(info.getAttribute("role")).toBeNull();
     expect(info.getAttribute("aria-live")).toBe("polite");
+  });
+});
+
+describe("DebugCard", () => {
+  it("renders warning-tinted debug container when debug mode is enabled", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({ enabled: true, logCount: 0 });
+    vi.mocked(listen).mockResolvedValueOnce(() => {});
+    const { container } = render(
+      <DebugCard title="原始响应">
+        <pre>{`{"saved": true}`}</pre>
+      </DebugCard>,
+    );
+    expect(await screen.findByText("原始响应")).toBeInTheDocument();
+    const card = container.querySelector("[data-debug-card]");
+    expect(card).toBeTruthy();
+    expect(card).toHaveClass("border-warning/40", "bg-warning-soft");
+    expect(screen.getByText("调试选项")).toBeInTheDocument();
+    expect(screen.getByText('{"saved": true}')).toBeInTheDocument();
+  });
+
+  it("hides content when debug mode is disabled", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({ enabled: false, logCount: 0 });
+    vi.mocked(listen).mockResolvedValueOnce(() => {});
+    render(
+      <DebugCard title="原始响应">
+        <pre>不显示</pre>
+      </DebugCard>,
+    );
+    await Promise.resolve();
+    expect(screen.queryByText("原始响应")).not.toBeInTheDocument();
+    expect(screen.queryByText("不显示")).not.toBeInTheDocument();
   });
 });

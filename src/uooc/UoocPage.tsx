@@ -109,7 +109,6 @@ export default function UoocPage() {
   const [connectError, setConnectError] = useState<string>();
   const [dialog, setDialog] = useState<PageDialog>({ kind: "none" });
   const [defaultMode, setDefaultMode] = useState<QuizMode>("supervised");
-  const [debugEnabled, setDebugEnabled] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const embeddingStatus = useEmbeddingModelStatus();
   const [embeddingModalOpen, setEmbeddingModalOpen] = useState(false);
@@ -187,26 +186,6 @@ export default function UoocPage() {
         if (v?.defaultMode) setDefaultMode(v.defaultMode);
       })
       .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    void invoke("get_debug_mode")
-      .then((value) => {
-        if (active) setDebugEnabled(Boolean((value as { enabled?: boolean })?.enabled));
-      })
-      .catch(() => undefined);
-    let unlisten: (() => void) | undefined;
-    void listen<{ enabled: boolean }>("debug-mode-changed", (event) => {
-      if (active) setDebugEnabled(event.payload.enabled);
-    }).then((stop) => {
-      if (active) unlisten = stop;
-      else stop();
-    });
-    return () => {
-      active = false;
-      unlisten?.();
-    };
   }, []);
 
   // 向量模型提醒：进入页面时弹出；任何方式关闭都推迟 1 天，就绪后清除推迟记录。
@@ -596,7 +575,6 @@ export default function UoocPage() {
             <BankTab
               snapshot={snapshot}
               ready={ready}
-              debugEnabled={debugEnabled}
               qaServerUrl={snapshot.settings.qaServerUrl ?? DEFAULT_QA_SERVER_URL}
               action={action}
             />

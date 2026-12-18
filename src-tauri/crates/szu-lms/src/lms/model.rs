@@ -35,7 +35,7 @@ pub struct Todo {
     #[serde(default)]
     pub title: String,
     /// 待办类型（如 homework）
-    #[serde(default)]
+    #[serde(rename = "type", default)]
     pub kind: String,
 }
 
@@ -85,6 +85,97 @@ pub struct NotificationPayload {
     pub extra: BTreeMap<String, Value>,
 }
 
+impl NotificationPayload {
+    fn from_wire(value: Option<&Value>) -> Self {
+        let Some(map) = value.and_then(Value::as_object) else {
+            return Self::default();
+        };
+        let mut payload = Self {
+            activity_id: field_i64(map.get("activity_id")),
+            activity_title: field_string(map.get("activity_title")),
+            activity_type: field_string(map.get("activity_type")),
+            course_id: field_i64(map.get("course_id")),
+            course_name: field_string(map.get("course_name")),
+            created_at: field_string(map.get("created_at")),
+            end_time: field_string(map.get("end_time")),
+            homework_id: field_i64(map.get("homework_id")),
+            homework_title: field_string(map.get("homework_title")),
+            submit_closed_time: field_string(map.get("submit_closed_time")),
+            start_time: field_string(map.get("start_time")),
+            uploads: map
+                .get("uploads")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            extra: BTreeMap::new(),
+        };
+        const KNOWN: [&str; 12] = [
+            "activity_id",
+            "activity_title",
+            "activity_type",
+            "course_id",
+            "course_name",
+            "created_at",
+            "end_time",
+            "homework_id",
+            "homework_title",
+            "submit_closed_time",
+            "start_time",
+            "uploads",
+        ];
+        for (key, value) in map {
+            if !KNOWN.contains(&key.as_str()) {
+                payload.extra.insert(key.clone(), value.clone());
+            }
+        }
+        payload
+    }
+}
+
+fn field_i64(value: Option<&Value>) -> Option<i64> {
+    match value? {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn field_string(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+fn truthy(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_i64().is_some_and(|n| n != 0),
+        Some(Value::String(text)) => matches!(text.as_str(), "true" | "1"),
+        _ => false,
+    }
+}
+
+impl Notification {
+    fn from_wire(value: &Value) -> Option<Self> {
+        let map = value.as_object()?;
+        let id = match map.get("id")? {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            _ => return None,
+        };
+        Some(Self {
+            id,
+            kind: field_string(map.get("type")).unwrap_or_default(),
+            top: truthy(map.get("top")),
+            timestamp: field_i64(map.get("timestamp")).unwrap_or_default(),
+            payload: NotificationPayload::from_wire(map.get("payload")),
+            unread: truthy(map.get("unread")),
+        })
+    }
+}
+
 /// 畅课站内通知，来自 `GET /ntf/users/{uid}/notifications`。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -118,6 +209,31 @@ pub struct NotificationsResponse {
     /// 未读通知数
     #[serde(default)]
     pub unread_count: i64,
+    /// 接口返回的原始通知条目（保持接口顺序，供调试模式展示）
+    #[serde(default)]
+    pub raw_notifications: Vec<Value>,
+}
+
+impl NotificationsResponse {
+    /// 逐条宽松解析通知响应：单条字段缺失/类型漂移跳过该条，不拖垮整包；
+    /// 未读数字允许数字或字符串。
+    pub fn from_wire(value: &Value) -> Self {
+        let entries = value
+            .get("notifications")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let notifications = entries
+            .iter()
+            .filter_map(Notification::from_wire)
+            .collect();
+        let unread_count = field_i64(value.get("unread_count")).unwrap_or_default();
+        Self {
+            notifications,
+            unread_count,
+            raw_notifications: entries,
+        }
+    }
 }
 
 /// 畅课用户资料，从页面内注入的 `globalData` 脚本解析得到。
@@ -134,6 +250,30 @@ pub struct Profile {
     pub user_no: String,
 }
 
+impl Todo {
+    fn from_wire(value: &Value) -> Option<Self> {
+        let map = value.as_object()?;
+        let id = field_i64(map.get("id"))?;
+        Some(Self {
+            course_code: field_string(map.get("course_code")).unwrap_or_default(),
+            course_id: field_i64(map.get("course_id")).unwrap_or_default(),
+            course_name: field_string(map.get("course_name")).unwrap_or_default(),
+            course_type: field_i64(map.get("course_type")).unwrap_or_default(),
+            end_time: field_string(map.get("end_time")).unwrap_or_default(),
+            id,
+            is_locked: truthy(map.get("is_locked")),
+            is_student: truthy(map.get("is_student")),
+            prerequisites: map
+                .get("prerequisites")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            title: field_string(map.get("title")).unwrap_or_default(),
+            kind: field_string(map.get("type")).unwrap_or_default(),
+        })
+    }
+}
+
 /// 待办接口的响应包装。
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -141,6 +281,26 @@ pub struct TodosResponse {
     /// 待办列表
     #[serde(default)]
     pub todo_list: Vec<Todo>,
+    /// 接口返回的原始待办条目（保持接口顺序，供调试模式展示）
+    #[serde(default)]
+    pub raw_todos: Vec<Value>,
+}
+
+impl TodosResponse {
+    /// 逐条宽松解析待办响应：`end_time` 等字段为 null 或类型漂移时仍保留该条，
+    /// 连 id 都缺失的坏条目跳过，原始条目始终随 `raw_todos` 保留。
+    pub fn from_wire(value: &Value) -> Self {
+        let entries = value
+            .get("todo_list")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let todo_list = entries.iter().filter_map(Todo::from_wire).collect();
+        Self {
+            todo_list,
+            raw_todos: entries,
+        }
+    }
 }
 
 /// 本地缓存的一份数据快照（持久化到 state.sqlite）。
@@ -159,6 +319,12 @@ pub struct Cache {
     /// 未读通知数
     #[serde(default)]
     pub unread_count: i64,
+    /// 通知接口原始条目（调试模式展示）
+    #[serde(default)]
+    pub raw_notifications: Vec<Value>,
+    /// 待办接口原始条目（调试模式展示）
+    #[serde(default)]
+    pub raw_todos: Vec<Value>,
     /// 拉取时间（Unix 毫秒）
     #[serde(default)]
     pub fetched_at: i64,
@@ -192,6 +358,10 @@ pub struct Snapshot {
     pub notifications: Vec<Notification>,
     /// 未读通知数
     pub unread_count: i64,
+    /// 通知接口原始条目（调试模式展示）
+    pub raw_notifications: Vec<Value>,
+    /// 待办接口原始条目（调试模式展示）
+    pub raw_todos: Vec<Value>,
     /// 数据拉取时间（Unix 毫秒；未拉取过为空）
     pub fetched_at: Option<i64>,
 }

@@ -139,6 +139,8 @@ impl Service {
             todos: r.cache.todos.clone(),
             notifications: r.cache.notifications.clone(),
             unread_count: r.cache.unread_count,
+            raw_notifications: r.cache.raw_notifications.clone(),
+            raw_todos: r.cache.raw_todos.clone(),
             fetched_at: (r.cache.fetched_at > 0).then_some(r.cache.fetched_at),
         }
     }
@@ -271,10 +273,12 @@ impl Service {
         let profile = match self.establish(client).await {
             Ok(profile) => profile,
             Err(BootstrapFailure::NeedsAuth(message)) => {
+                log::warn!("畅课会话需要重新认证: {message}");
                 self.update(SessionState::NeedsAuth, &message, None);
                 return;
             }
             Err(BootstrapFailure::Error(message)) => {
+                log::warn!("畅课会话建立失败: {message}");
                 self.update(SessionState::Unavailable, &message, None);
                 return;
             }
@@ -282,6 +286,7 @@ impl Service {
         let todos = match self.fetch_todos(client).await {
             Ok(todos) => todos,
             Err(message) => {
+                log::warn!("拉取畅课待办失败: {message}");
                 self.update(SessionState::Unavailable, &message, None);
                 return;
             }
@@ -289,18 +294,22 @@ impl Service {
         let notifications = match self.fetch_notifications(client, profile.uid).await {
             Ok(notifications) => notifications,
             Err(message) => {
+                log::warn!("拉取畅课通知失败: {message}");
                 self.update(SessionState::Unavailable, &message, None);
                 return;
             }
         };
         let cache = Cache {
             profile: Some(profile),
-            todos,
+            todos: todos.todo_list,
             notifications: notifications.notifications,
             unread_count: notifications.unread_count,
+            raw_notifications: notifications.raw_notifications,
+            raw_todos: todos.raw_todos,
             fetched_at: chrono::Utc::now().timestamp_millis(),
         };
         if let Err(error) = self.persist(&cache, client) {
+            log::warn!("保存畅课缓存失败: {error}");
             self.update(SessionState::Unavailable, &error, None);
             return;
         }
@@ -320,14 +329,12 @@ impl Service {
     }
 
     /// 拉取待办列表；会话失效时重新引导一次后重试。
-    async fn fetch_todos(&self, client: &Client) -> Result<Vec<Todo>, String> {
+    async fn fetch_todos(&self, client: &Client) -> Result<TodosResponse, String> {
         let mut retried = false;
         loop {
             match client.get_json("api/todos", &[]).await {
                 Ok(value) => {
-                    return serde_json::from_value::<TodosResponse>(value)
-                        .map(|response| response.todo_list)
-                        .map_err(|_| "畅课待办接口响应格式不兼容".to_string());
+                    return Ok(TodosResponse::from_wire(&value));
                 }
                 Err(error) if error.session_expired && !retried => {
                     retried = true;
@@ -358,8 +365,7 @@ impl Service {
             )
             .await
             .map_err(|error| error.message)?;
-        serde_json::from_value::<NotificationsResponse>(value)
-            .map_err(|_| "畅课通知接口响应格式不兼容".to_string())
+        Ok(NotificationsResponse::from_wire(&value))
     }
 
     fn persist(&self, cache: &Cache, client: &Client) -> Result<(), String> {

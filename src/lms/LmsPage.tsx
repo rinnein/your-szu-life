@@ -3,10 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Button, Card, LoadingIndicator } from "material/react";
 import { LuBell, LuCalendarClock, LuExternalLink, LuListTodo, LuRotateCw } from "react-icons/lu";
-import { Banner, Chip, toast } from "../ui";
+import { Banner, Chip, DebugCard, toast } from "../ui";
 import { PageSurface } from "../shell/PageSurface";
 import { TopAppBar } from "../shell/TopAppBar";
 import { AuthGate } from "../shell/AuthGate";
+import { useDebugMode } from "../shell/use-debug-mode";
 import type { LmsNotification, LmsSnapshot, LmsTodo } from "./types";
 import { LmsTodoLinkDialog, openLmsTodoLink, type LmsTodoLink } from "./link";
 
@@ -40,6 +41,14 @@ function formatTimestamp(ms: number): string {
   return new Date(ms).toLocaleString("zh-CN", { hour12: false });
 }
 
+function formatRawJson(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
 function formatDeadline(raw: string): string {
   const date = new Date(raw);
   if (isNaN(date.getTime())) return raw;
@@ -55,6 +64,7 @@ export default function LmsPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [link, setLink] = useState<LmsTodoLink | null>(null);
+  const { enabled: debugEnabled } = useDebugMode();
 
   const load = useCallback(async (force: boolean) => {
     if (force) setRefreshing(true);
@@ -97,6 +107,8 @@ export default function LmsPage() {
     (a, b) => new Date(a.end_time).getTime() - new Date(b.end_time).getTime(),
   );
   const notifications = snapshot?.notifications ?? [];
+  const rawTodos = snapshot?.rawTodos ?? [];
+  const rawNotifications = snapshot?.rawNotifications ?? [];
   const needsAuth = snapshot?.session === "needs_auth";
   const unavailable = snapshot?.session === "unavailable";
 
@@ -151,6 +163,20 @@ export default function LmsPage() {
             <div className="py-8 text-center text-sm text-muted flex items-center justify-center gap-2">
               <LoadingIndicator size={16} /> 正在加载…
             </div>
+          ) : debugEnabled ? (
+            rawTodos.length > 0 ? (
+              <div className="flex flex-col gap-2.5">
+                {rawTodos.map((item, index) => (
+                  <DebugCard key={index} title={`课程待办 #${index + 1}`}>
+                    <pre className="overflow-auto rounded-inner bg-surface p-3 font-mono text-xs whitespace-pre-wrap break-all">
+                      {formatRawJson(item)}
+                    </pre>
+                  </DebugCard>
+                ))}
+              </div>
+            ) : (
+              <div className="py-8 text-center text-sm text-muted">暂无待办原始 JSON</div>
+            )
           ) : todos.length === 0 ? (
             <div className="py-8 text-center text-sm text-muted">
               {needsAuth || unavailable ? "会话恢复后即可查看待办" : "当前没有未完成的课程待办"}
@@ -212,7 +238,21 @@ export default function LmsPage() {
             </h2>
           </div>
 
-          {loading ? null : notifications.length === 0 ? (
+          {loading ? null : debugEnabled ? (
+            rawNotifications.length > 0 ? (
+              <div className="flex flex-col gap-2.5">
+                {rawNotifications.map((item, index) => (
+                  <DebugCard key={index} title={`最近通知 #${index + 1}`}>
+                    <pre className="overflow-auto rounded-inner bg-surface p-3 font-mono text-xs whitespace-pre-wrap break-all">
+                      {formatRawJson(item)}
+                    </pre>
+                  </DebugCard>
+                ))}
+              </div>
+            ) : (
+              <div className="py-8 text-center text-sm text-muted">暂无通知原始 JSON</div>
+            )
+          ) : notifications.length === 0 ? (
             <div className="py-8 text-center text-sm text-muted">
               {needsAuth || unavailable ? "会话恢复后即可查看通知" : "暂无站内通知"}
             </div>

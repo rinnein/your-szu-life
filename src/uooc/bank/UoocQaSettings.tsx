@@ -14,7 +14,7 @@ import {
   TextField,
   Button,
 } from "material/react";
-import { Banner, Chip, Pagination, bindField, toast } from "../../ui";
+import { Banner, Chip, DebugCard, Pagination, bindField, toast } from "../../ui";
 import {
   LuCircleCheck,
   LuClock,
@@ -470,7 +470,6 @@ export function UoocQaSettings({
   quizzes,
   qaServerUrl = DEFAULT_QA_SERVER_URL,
   onQaServerUrlChange,
-  debugEnabled = false,
   disabled = false,
   onSaveSettings,
 }: {
@@ -478,7 +477,6 @@ export function UoocQaSettings({
   quizzes?: Record<string, QuizState>;
   qaServerUrl?: string;
   onQaServerUrlChange?: (url: string) => void;
-  debugEnabled?: boolean;
   disabled?: boolean;
   onSaveSettings?: () => void;
 } = {}) {
@@ -1052,14 +1050,7 @@ export function UoocQaSettings({
           )}
 
           {/* 题库共享后端地址配置框 */}
-          <div className="grid grid-cols-[minmax(0,1fr)] gap-3 rounded-xl border border-separator/60 p-4">
-            <div className="flex items-center gap-2">
-              {debugEnabled && (
-                <Chip color="warning" size="sm">
-                  调试选项
-                </Chip>
-              )}
-            </div>
+          <DebugCard title="手动填写 uooc-qa-share 服务端地址">
             {/*
               m-text-field 是 inline-flex 且带 contain-intrinsic-inline-size，
               `flex-1` 只能撑开外壳，输入框本身仍按固有宽度排版，于是按钮被推到
@@ -1087,7 +1078,7 @@ export function UoocQaSettings({
                 </Button>
               )}
             </div>
-          </div>
+          </DebugCard>
 
           {/* 账户与认证登录状态卡片 */}
           <div className="grid grid-cols-[minmax(0,1fr)] gap-3 rounded-xl border border-separator/60 p-4">
@@ -1308,7 +1299,14 @@ export function UoocQaSettings({
               <LuRefreshCw aria-hidden="true" />
               刷新列表
             </Button>
-            {debugEnabled && (
+          </div>
+        </div>
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 p-4">
+          <DebugCard title="题库缓存">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-muted">
+                调试用：清空本地题库缓存，不影响已同步到服务端的题库。
+              </p>
               <Button
                 variant="text"
                 size="xs"
@@ -1319,10 +1317,8 @@ export function UoocQaSettings({
                 {clearingBank ? <LoadingIndicator size={16} /> : <LuTrash2 aria-hidden="true" />}
                 清空题库缓存
               </Button>
-            )}
-          </div>
-        </div>
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 p-4">
+            </div>
+          </DebugCard>
           {/* 全部课程入口卡片 */}
           <div
             className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/40 bg-primary/5 p-4 transition-colors hover:border-primary cursor-pointer"

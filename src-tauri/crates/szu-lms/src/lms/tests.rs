@@ -649,3 +649,90 @@ async fn submit_qr_sends_only_data_and_device_id() {
     assert!(body.get("create_time").is_none());
     assert!(body.get("hash").is_none());
 }
+
+#[test]
+fn notifications_parse_tolerates_field_drift_and_skips_bad_items() {
+    use serde_json::json;
+    let value = json!({
+        "notifications": [
+            {
+                "id": 9001,
+                "type": "homework_expiring",
+                "top": null,
+                "timestamp": "1793329607457",
+                "unread": 1,
+                "payload": {
+                    "activity_id": "248039",
+                    "course_id": 32176,
+                    "course_name": "概率论与数理统计",
+                    "uploads": null,
+                    "unknown_field": {"a": 1}
+                }
+            },
+            { "type": "activity_opened", "payload": {} },
+            "not-an-object"
+        ],
+        "unread_count": "3"
+    });
+    let parsed = NotificationsResponse::from_wire(&value);
+    assert_eq!(parsed.unread_count, 3);
+    assert_eq!(parsed.notifications.len(), 1);
+    assert_eq!(parsed.raw_notifications.len(), 3);
+    let item = &parsed.notifications[0];
+    assert_eq!(item.id, "9001");
+    assert_eq!(item.kind, "homework_expiring");
+    assert_eq!(item.timestamp, 1793329607457);
+    assert!(item.unread);
+    assert!(!item.top);
+    assert_eq!(item.payload.activity_id, Some(248039));
+    assert_eq!(item.payload.course_id, Some(32176));
+    assert_eq!(item.payload.uploads.len(), 0);
+    assert_eq!(item.payload.extra["unknown_field"]["a"], 1);
+}
+
+#[test]
+fn todo_type_maps_to_kind() {
+    let value = json!({
+        "todo_list": [{
+            "course_id": 1,
+            "id": 2,
+            "type": "homework",
+            "title": "t"
+        }]
+    });
+    let response: TodosResponse = serde_json::from_value(value).unwrap();
+    assert_eq!(response.todo_list[0].kind, "homework");
+}
+
+#[test]
+fn todos_parse_tolerates_null_fields_and_preserves_raw_order() {
+    let value = json!({
+        "todo_list": [
+            {
+                "course_id": 10,
+                "id": 1,
+                "title": "调查问卷",
+                "type": "questionnaire",
+                "end_time": null,
+                "is_locked": null,
+                "prerequisites": null
+            },
+            {
+                "course_id": "11",
+                "id": "2",
+                "title": "作业",
+                "type": "homework",
+                "end_time": "2099-01-01T00:00:00Z"
+            },
+            { "title": "缺少 id 的坏条目" }
+        ]
+    });
+    let response = TodosResponse::from_wire(&value);
+    assert_eq!(response.raw_todos.len(), 3);
+    assert_eq!(response.todo_list.len(), 2);
+    assert_eq!(response.todo_list[0].kind, "questionnaire");
+    assert_eq!(response.todo_list[0].end_time, "");
+    assert!(!response.todo_list[0].is_locked);
+    assert_eq!(response.todo_list[1].course_id, 11);
+    assert_eq!(response.todo_list[1].id, 2);
+}

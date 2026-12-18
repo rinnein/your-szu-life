@@ -5,7 +5,6 @@ import { UoocQaSettings } from "./UoocQaSettings";
 interface BankTabProps {
   snapshot: UoocSnapshot;
   ready: boolean;
-  debugEnabled: boolean;
   qaServerUrl: string;
   action: (key: string, command: string, args?: Record<string, unknown>) => Promise<boolean>;
 }
@@ -14,7 +13,7 @@ interface BankTabProps {
  * 题库 tab：题库共享、题库浏览与向量检索。
  * 服务地址用本 tab 自己的草稿 + 显式保存，不再与运行设置共用。
  */
-export function BankTab({ snapshot, ready, debugEnabled, qaServerUrl, action }: BankTabProps) {
+export function BankTab({ snapshot, ready, qaServerUrl, action }: BankTabProps) {
   const [draftUrl, setDraftUrl] = useState(qaServerUrl);
   useEffect(() => setDraftUrl(qaServerUrl), [qaServerUrl]);
   return (
@@ -32,7 +31,6 @@ export function BankTab({ snapshot, ready, debugEnabled, qaServerUrl, action }: 
           toast.success("题库服务设置已保存");
         }
       }}
-      debugEnabled={debugEnabled}
       disabled={!ready}
     />
   );
