@@ -987,14 +987,14 @@ it("isCourseTaskCompleted recognizes completed status, 100% video progress, or a
   ).toBe(true);
 });
 
-it("handles course in review mode (status 33): shows review chip and no start button", async () => {
+it("handles course in review mode (status 32): shows review chip and no start button", async () => {
   snapshot.courses.push({
     id: "3333333333",
     title: "操作系统复习课",
     organization: "深圳大学",
     semester: "秋季",
     weeks: "16/16",
-    status: "33",
+    status: "32",
   });
   mount("/study/uooc?tab=courses");
 

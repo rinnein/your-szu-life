@@ -2092,7 +2092,7 @@ pub async fn build_local_bank(service: &Arc<Service>) -> Result<usize, String> {
     // 规范要求 2：AI 判题或内存中的未交卷草稿绝对不直接进入题库！
     // 题库构建严格只扫描官方 API 确定已完成/已判分试卷，通过 /exam/getTaskPaper 和 /exam/view 提取标准答案。
 
-    // 1. 开课中（31）与复习模式（33）课程：允许从服务端拉取题库并回传本地题目。
+    // 1. 开课中（31）与复习模式（32/33）课程：允许从服务端拉取题库并回传本地题目。
     let (client, active_courses, qa_url, qa_key) = {
         let r = service.runtime.lock().unwrap();
         (

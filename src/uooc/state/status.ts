@@ -1,5 +1,8 @@
 import type { CheckinState, QuizStage, QuizState, UoocTask, UoocTaskStatus } from "./types";
 
+/** 课程是否处于复习/考试阶段（32/33）：保留课程与考核入口，但不再刷课或参与讨论。 */
+export const isReviewCourseStatus = (status?: string) => status === "32" || status === "33";
+
 /** 任务是否处于运行/排队（会占用并发、可暂停）。 */
 export const taskActive = (task: UoocTask) => task.status === "running" || task.status === "queued";
 

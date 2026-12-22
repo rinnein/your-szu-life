@@ -14,6 +14,7 @@ import { buildCourseTaskItems, type CourseTaskItem, type QuizState } from "../st
 import {
   checkinOngoing,
   courseTaskStatus,
+  isReviewCourseStatus,
   quizStageBusy,
   quizStageStatus,
   taskActive,
@@ -43,7 +44,9 @@ export interface CoursesTabProps {
   action: CourseAction;
   openQuiz: (quiz: QuizState) => void;
   /** 打开页面级弹窗（删除单个任务 / 清理已完成）。 */
-  requestDialog: (dialog: { kind: "deleteTask"; task: UoocTask } | { kind: "deleteCompleted" }) => void;
+  requestDialog: (
+    dialog: { kind: "deleteTask"; task: UoocTask } | { kind: "deleteCompleted" },
+  ) => void;
 }
 
 /** 课程 tab：一门课一张卡片，运行状态与主操作都在卡片上。 */
@@ -156,7 +159,10 @@ function CoursesBatchMenu({
   const stoppable = tasks.filter((task) => task.status !== "stopped");
   const completable = tasks.filter((task) => task.status === "completed");
   const startable = snapshot.courses
-    .filter((course) => course.status !== "33" && !tasks.some((task) => task.course.id === course.id))
+    .filter(
+      (course) =>
+        !isReviewCourseStatus(course.status) && !tasks.some((task) => task.course.id === course.id),
+    )
     .map((course) => course.id);
   const bulk = async (key: string, command: string, args: Record<string, unknown>) => {
     setOpen(false);
@@ -222,9 +228,12 @@ function CoursesBatchMenu({
         onSelect={(value) => {
           if (value === "start")
             void bulk("bulk:start", "start_uooc_courses", { courseIds: startable });
-          if (value === "pause") void bulk("bulk:pause", "control_uooc_tasks", { courseIds: [], action: "pause" });
-          if (value === "resume") void bulk("bulk:resume", "control_uooc_tasks", { courseIds: [], action: "resume" });
-          if (value === "stop") void bulk("bulk:stop", "control_uooc_tasks", { courseIds: [], action: "stop" });
+          if (value === "pause")
+            void bulk("bulk:pause", "control_uooc_tasks", { courseIds: [], action: "pause" });
+          if (value === "resume")
+            void bulk("bulk:resume", "control_uooc_tasks", { courseIds: [], action: "resume" });
+          if (value === "stop")
+            void bulk("bulk:stop", "control_uooc_tasks", { courseIds: [], action: "stop" });
           if (value === "checkin")
             void bulk("checkin:bulk", "start_uooc_checkin", { courseIds: pendingCheckins });
           if (value === "clean") {
@@ -261,7 +270,7 @@ function CourseCard({
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [clock, setClock] = useState(() => Date.now());
-  const isReview = course.status === "33";
+  const isReview = isReviewCourseStatus(course.status);
   const progress = snapshot.progress?.[course.id]?.data;
   const videosCompleted = task?.videos.filter((v) => v.status === "completed").length ?? 0;
   const videosTotal = task?.videos.length ?? 0;
@@ -279,7 +288,11 @@ function CourseCard({
   const discussionText = discussionStatusText(snapshot, course.id, clock);
   const needsCheckin =
     progress?.attendance === "needed" && !checkinOngoing(snapshot.checkins?.[course.id]);
-  const quizNeedsAttention = quiz != null && !quizStageBusy(quiz.stage) && quiz.stage !== "passed" && quiz.stage !== "disabled";
+  const quizNeedsAttention =
+    quiz != null &&
+    !quizStageBusy(quiz.stage) &&
+    quiz.stage !== "passed" &&
+    quiz.stage !== "disabled";
 
   // 讨论状态含相对时间，仅在需要讨论时每秒刷新。
   useEffect(() => {
@@ -311,7 +324,12 @@ function CourseCard({
               taskId={course.id}
               taskTitle={course.title}
               canStop={task.status !== "stopped"}
-              onStop={() => void action(`task:${course.id}`, "control_uooc_tasks", { courseIds: [course.id], action: "stop" })}
+              onStop={() =>
+                void action(`task:${course.id}`, "control_uooc_tasks", {
+                  courseIds: [course.id],
+                  action: "stop",
+                })
+              }
               onDelete={() => requestDialog({ kind: "deleteTask", task })}
             />
           )}
@@ -348,7 +366,9 @@ function CourseCard({
                 variant="tonal"
                 disabled={!ready || pending.isPending(`checkin:${course.id}`)}
                 onClick={() =>
-                  void action(`checkin:${course.id}`, "start_uooc_checkin", { courseIds: [course.id] })
+                  void action(`checkin:${course.id}`, "start_uooc_checkin", {
+                    courseIds: [course.id],
+                  })
                 }
               >
                 {pending.isPending(`checkin:${course.id}`) && <LoadingIndicator size={16} />}
@@ -365,13 +385,11 @@ function CourseCard({
               <Button
                 size="xs"
                 variant="tonal"
-                disabled={
-                  !ready ||
-                  pending.isPending(`discussion:${course.id}`) ||
-                  isReview
-                }
+                disabled={!ready || pending.isPending(`discussion:${course.id}`) || isReview}
                 onClick={() =>
-                  void action(`discussion:${course.id}`, "start_uooc_discussion", { courseId: course.id })
+                  void action(`discussion:${course.id}`, "start_uooc_discussion", {
+                    courseId: course.id,
+                  })
                 }
               >
                 {pending.isPending(`discussion:${course.id}`) ? (
@@ -471,7 +489,10 @@ function CourseCard({
                         : undefined
                   }
                   onChange={(mode) =>
-                    void action(`task:${course.id}`, "save_uooc_quiz_mode", { cid: course.id, mode })
+                    void action(`task:${course.id}`, "save_uooc_quiz_mode", {
+                      cid: course.id,
+                      mode,
+                    })
                   }
                 />
               </div>
@@ -649,7 +670,13 @@ function itemCompleted(item: CourseTaskItem): boolean {
     : item.quiz.stage === "passed" || item.quiz.videoComplete;
 }
 
-function TaskItemRow({ item, onOpenQuiz }: { item: CourseTaskItem; onOpenQuiz: (quiz: QuizState) => void }) {
+function TaskItemRow({
+  item,
+  onOpenQuiz,
+}: {
+  item: CourseTaskItem;
+  onOpenQuiz: (quiz: QuizState) => void;
+}) {
   if (item.kind === "quiz") {
     const status = quizStageStatus[item.quiz.stage];
     return (
@@ -707,7 +734,11 @@ function TaskItemRow({ item, onOpenQuiz }: { item: CourseTaskItem; onOpenQuiz: (
       />
       <p className="text-xs text-muted tabular-nums">
         {seconds(video.position)} /{" "}
-        {video.duration ? seconds(video.duration) : video.status === "completed" ? "时长未记录" : "等待时长"}
+        {video.duration
+          ? seconds(video.duration)
+          : video.status === "completed"
+            ? "时长未记录"
+            : "等待时长"}
         {video.message && ` · ${video.message}`}
       </p>
     </div>

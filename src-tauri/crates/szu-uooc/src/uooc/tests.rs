@@ -33,7 +33,8 @@ fn list_uses_status_and_cycle_id_not_weeks_or_parent() {
     let rows = json!({"data": [
         {"id":1588976494_u64,"parent":1140106027,"status":"31","parent_name":"人工智能","name":"2026秋季","weeks":"5/7","end_time":"2026/10/14"},
         {"id":669673711,"parent":1327274410,"status":31,"parent_name":"艺术的星空","weeks":"99/17"},
-        {"id":2000000001_u64,"parent":1234567890,"status":"33","parent_name":"复习模式课程","name":"2026秋季","weeks":"16/16","end_time":"2026/12/31"},
+        {"id":2000000001_u64,"parent":1234567890,"status":"32","parent_name":"复习模式课程","name":"2026秋季","weeks":"16/16","end_time":"2026/12/31"},
+        {"id":2000000002_u64,"parent":1234567890,"status":"33","parent_name":"考试阶段课程","name":"2026秋季","weeks":"16/16","end_time":"2026/12/31"},
         {"id":1677434615,"status":"35","weeks":"10/10"},
         {"id":422912032,"status":"34","weeks":"15/15"},
         {"id":1065104563,"status":"31","parent_name":"创新领航讲座","weeks":"未知"},
@@ -43,21 +44,26 @@ fn list_uses_status_and_cycle_id_not_weeks_or_parent() {
     assert_eq!(pages, 2);
     assert_eq!(
         courses.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
-        ["1588976494", "669673711", "2000000001", "1065104563"]
+        ["1588976494", "669673711", "2000000001", "2000000002", "1065104563"]
     );
     assert_eq!(courses[0].title, "人工智能");
     assert_eq!(courses[0].semester, "2026秋季");
     assert_eq!(courses[0].end_date, "2026/10/14");
     assert_eq!(courses[0].status, "31");
     assert_eq!(courses[2].title, "复习模式课程");
-    assert_eq!(courses[2].status, "33");
+    assert_eq!(courses[2].status, "32");
+    assert_eq!(courses[3].status, "33");
+    assert!(model::is_active_status("32"));
+    assert!(model::is_review_status("32"));
+    assert!(model::is_review_status("33"));
+    assert!(!model::is_review_status("31"));
     assert_eq!(
         serde_json::to_value(&courses[0]).unwrap()["endDate"],
         "2026/10/14"
     );
     assert_eq!(
         serde_json::to_value(&courses[2]).unwrap()["status"],
-        "33"
+        "32"
     );
 }
 
@@ -1757,7 +1763,7 @@ async fn test_review_mode_course_lifecycle_and_exam_visibility() {
         Arc::new(Client::with_base(session::load(None).unwrap(), &server.base).unwrap());
 
     let mut review_course = course("333");
-    review_course.status = "33".into();
+    review_course.status = "32".into();
     review_course.title = "复习模式课程".into();
 
     service.change(|s| {
@@ -2098,7 +2104,8 @@ async fn submit_exam_stages_draft_when_captcha_is_required() {
 fn learned_courses_page_includes_ended_courses_for_shared_bank_checks() {
     let rows = json!({"data": [
         {"id":42,"status":"31","parent_name":"开课中"},
-        {"id":43,"status":"33","parent_name":"复习模式"},
+        {"id":43,"status":"32","parent_name":"复习模式"},
+        {"id":44,"status":"33","parent_name":"考试阶段"},
         {"id":77,"status":"35","parent_name":"已结课"},
         {"id":78,"status":34,"parent_name":"其他状态"},
         {"id":79,"status":0}
@@ -2107,13 +2114,13 @@ fn learned_courses_page_includes_ended_courses_for_shared_bank_checks() {
     let (active, _) = model::courses_page(&rows).unwrap();
     assert_eq!(
         active.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
-        ["42", "43"]
+        ["42", "43", "44"]
     );
 
     let (learned, _) = model::learned_courses_page(&rows).unwrap();
     assert_eq!(
         learned.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
-        ["42", "43", "77", "78", "79"]
+        ["42", "43", "44", "77", "78", "79"]
     );
 }
 

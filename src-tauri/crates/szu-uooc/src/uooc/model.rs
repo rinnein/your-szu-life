@@ -59,12 +59,21 @@ fn parse_courses_page(value: &Value) -> Result<(Vec<Course>, u64), String> {
     Ok((courses, pages))
 }
 
-/// 开课中（31）与复习模式（33）的课程，也是当前学习任务与页面展示的课程集合。
+/// 开课中（31）与复习/考试阶段（32、33）的课程，也是当前学习任务与页面展示的课程集合。
+pub fn is_active_status(status: &str) -> bool {
+    matches!(status, "31" | "32" | "33")
+}
+
+/// 复习/考试阶段：仍保留课程与考核入口，但不能再刷视频、做测验/作业或参与讨论。
+pub fn is_review_status(status: &str) -> bool {
+    matches!(status, "32" | "33")
+}
+
 pub fn courses_page(value: &Value) -> Result<(Vec<Course>, u64), String> {
     let (courses, pages) = parse_courses_page(value)?;
     let active = courses
         .into_iter()
-        .filter(|course| course.status == "31" || course.status == "33")
+        .filter(|course| is_active_status(&course.status))
         .collect();
     Ok((active, pages))
 }

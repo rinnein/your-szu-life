@@ -13,6 +13,7 @@ import { Banner, Chip, toast } from "../../ui";
 import { LuBookOpen, LuCalendar, LuCircleCheck, LuClock, LuRotateCw } from "react-icons/lu";
 import { ExamPaperModal } from "./ExamPaperModal";
 import type { ExamTask, UoocCourse } from "../state/types";
+import { isReviewCourseStatus } from "../state/status";
 
 interface ExamListPanelProps {
   courses: UoocCourse[];
@@ -134,7 +135,7 @@ export function ExamListPanel({ courses, ready }: ExamListPanelProps) {
             <SelectOption value="all">全部课程</SelectOption>
             {courses.map((c) => (
               <SelectOption key={c.id} value={c.id}>
-                {c.status === "33" ? `${c.title} (复习中)` : c.title}
+                {isReviewCourseStatus(c.status) ? `${c.title} (复习中)` : c.title}
               </SelectOption>
             ))}
           </Select>

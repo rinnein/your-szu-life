@@ -280,7 +280,7 @@ it("handles draft saving and submit confirmation dialog", async () => {
   });
 });
 
-it("supports courses in review mode (status 33) and fetches their exams", async () => {
+it("supports courses in review mode (status 32) and fetches their exams", async () => {
   const coursesWithReview: UoocCourse[] = [
     ...mockCourses,
     {
@@ -289,7 +289,7 @@ it("supports courses in review mode (status 33) and fetches their exams", async 
       semester: "2026秋",
       organization: "深圳大学",
       weeks: "1-16周",
-      status: "33",
+      status: "32",
     },
   ];
 

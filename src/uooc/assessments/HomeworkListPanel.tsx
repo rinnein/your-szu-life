@@ -6,6 +6,7 @@ import { LuBookOpen, LuCalendar, LuCircleCheck, LuRotateCw, LuUsers } from "reac
 import { ExamPaperModal } from "./ExamPaperModal";
 import { PeerEvalModal } from "./PeerEvalModal";
 import type { HomeworkTask, UoocCourse } from "../state/types";
+import { isReviewCourseStatus } from "../state/status";
 
 interface HomeworkListPanelProps {
   courses: UoocCourse[];
@@ -120,7 +121,7 @@ export function HomeworkListPanel({ courses, ready }: HomeworkListPanelProps) {
             <SelectOption value="all">全部课程</SelectOption>
             {courses.map((c) => (
               <SelectOption key={c.id} value={c.id}>
-                {c.status === "33" ? `${c.title} (复习中)` : c.title}
+                {isReviewCourseStatus(c.status) ? `${c.title} (复习中)` : c.title}
               </SelectOption>
             ))}
           </Select>
