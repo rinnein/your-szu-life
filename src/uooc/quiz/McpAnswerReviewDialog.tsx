@@ -20,6 +20,7 @@ export interface McpAnswerReviewDialogProps {
   currentAnswers: QuizAnswers;
   buffer: McpBufferState;
   onClose: () => void;
+  busy?: boolean;
   onApply: () => void;
   onDiscard: () => void;
 }
@@ -32,6 +33,7 @@ export function McpAnswerReviewDialog({
   onClose,
   onApply,
   onDiscard,
+  busy = false,
 }: McpAnswerReviewDialogProps) {
   if (!open || typeof document === "undefined") return null;
   const reviewByQid = new Map<string, McpAnswerReview>(
@@ -84,10 +86,10 @@ export function McpAnswerReviewDialog({
         })}
       </div>
       <div slot="actions" className="flex justify-end gap-2">
-        <Button variant="tonal" onClick={onDiscard}>
+        <Button variant="tonal" disabled={busy} onClick={onDiscard}>
           撤销
         </Button>
-        <Button variant="filled" onClick={onApply}>
+        <Button variant="filled" disabled={busy} onClick={onApply}>
           应用修改
         </Button>
       </div>

@@ -39,6 +39,8 @@ pub struct BufferEvent {
     pub cid: String,
     pub task_id: String,
     pub revision: u64,
+    pub replace_existing: bool,
+    pub cleared: bool,
     pub changes: Vec<BufferChangedItem>,
 }
 
@@ -102,7 +104,7 @@ pub fn propose(
     answers: BTreeMap<String, Vec<String>>,
     reviews: Vec<szu_uooc::uooc::quiz::model::Review>,
     replace_existing: bool,
-) -> (u64, Vec<BufferChangedItem>) {
+) -> (u64, Vec<BufferChangedItem>, usize) {
     let review_by_qid: BTreeMap<String, szu_uooc::uooc::quiz::model::Review> = reviews
         .into_iter()
         .map(|r| (r.question_id.clone(), r))
@@ -118,6 +120,7 @@ pub fn propose(
     }
     entry.0 = entry.0.wrapping_add(1);
     let mut changes = Vec::new();
+    let changed_count = answers.len();
     for (qid, answer) in answers {
         let review = review_by_qid.get(&qid).cloned();
         entry.1.insert(
@@ -133,7 +136,7 @@ pub fn propose(
             review,
         });
     }
-    (entry.0, changes)
+    (entry.0, changes, changed_count)
 }
 
 pub fn clear(cid: &str, task_id: &str) -> bool {

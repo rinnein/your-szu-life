@@ -795,3 +795,24 @@ pub async fn uooc_qa_http_request(
 
 
 
+
+/// 把已提交/已批改试卷中用户本人作答打包分享到 uooc-qa-share 隔离区，返回分享链接。
+#[tauri::command]
+pub async fn share_uooc_own_answers(
+    app: tauri::AppHandle,
+    cid: String,
+    task_id: String,
+) -> Result<String, String> {
+    let service = service(&app)?;
+    service.share_own_answers(&cid, &task_id).await
+}
+
+/// 以当前 UOOC 会话打开独立官方网页窗口（注入返回按钮，Android 可快速退出）。
+#[tauri::command]
+pub async fn open_uooc_official_site(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let service = service(&app)?;
+    service.open_official_site(window).await
+}

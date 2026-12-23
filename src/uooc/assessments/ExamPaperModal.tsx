@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { Dialog, LoadingIndicator, Button } from "material/react";
 import { createTaskChannel } from "../../tauri-channel";
 import { Banner, toast } from "../../ui";
+import { errorMessage } from "../../async-state";
+import { openPublicUrl } from "../../app-content/external";
 import { usePaperSubmissionWatcher } from "../state/use-paper-submission-watcher";
 import { usePortalAnswerSync } from "../state/use-portal-answer-sync";
 import {
@@ -57,6 +59,9 @@ export function ExamPaperModal({
   const [error, setError] = useState<string | null>(null);
   const [evalRequiredAlert, setEvalRequiredAlert] = useState<string | null>(null);
   const [captchaRequiredAlert, setCaptchaRequiredAlert] = useState<string | null>(null);
+  const [shareConfirmOpen, setShareConfirmOpen] = useState(false);
+  const [shareLink, setShareLink] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
   const [watchEnabled, setWatchEnabled] = useState(false);
   const [bankReviews, setBankReviews] = useState<QuizState["reviews"]>([]);
 
@@ -95,6 +100,9 @@ export function ExamPaperModal({
   };
 
   useEffect(() => {
+    setShareConfirmOpen(false);
+    setShareLink(null);
+    setSharing(false);
     if (!isOpen || !exam) {
       setPaper(null);
       setError(null);
@@ -218,6 +226,23 @@ export function ExamPaperModal({
 
   const enableWatch = useCallback(() => setWatchEnabled(true), []);
 
+  const submitOwnAnswers = async () => {
+    if (!exam?.cid || !exam?.taskId) return;
+    setSharing(true);
+    try {
+      const url = await invoke<string>("share_uooc_own_answers", {
+        cid: exam.cid,
+        taskId: exam.taskId,
+      });
+      setShareLink(url);
+      toast.success("已生成题单分享链接");
+    } catch (err: unknown) {
+      toast.danger("分享我的作答失败", { description: errorMessage(err) });
+    } finally {
+      setSharing(false);
+    }
+  };
+
   const prepareQa = async (
     questions: QuizQuestion[],
     onProgress: (p: QaPrepareProgress) => void,
@@ -254,6 +279,23 @@ export function ExamPaperModal({
                 <Button variant="tonal" size="xs" onClick={() => void loadPaper()}>
                   重试
                 </Button>
+              </div>
+            )}
+            {!loading && !error && quizState && exam && (
+              <div className="flex flex-wrap items-center justify-end gap-2 px-4 pt-2">
+                {(paper?.isSubmitted || quizState.stage === "passed") && (
+                  <Button
+                    size="xs"
+                    variant="tonal"
+                    disabled={sharing}
+                    onClick={() => {
+                      setShareLink(null);
+                      setShareConfirmOpen(true);
+                    }}
+                  >
+                    分享我的作答
+                  </Button>
+                )}
               </div>
             )}
             {!loading && !error && quizState && exam && (
@@ -399,6 +441,43 @@ export function ExamPaperModal({
                 前往官网完成验证并提交
               </Button>
             </div>
+          </Dialog>,
+          document.body,
+        )}
+      {shareConfirmOpen &&
+        createPortal(
+          <Dialog
+            open={shareConfirmOpen}
+            headline="分享我的作答"
+            className="max-w-md"
+            onClose={() => setShareConfirmOpen(false)}
+          >
+            <div className="space-y-3 p-4 text-sm">
+              <Banner status="info">
+                <Banner.Description>
+                  仅打包并分享你本人作答的题目与选项，不包含官网标准答案、分数或批改结果；内容发布到题库分享隔离区，不会污染公共题库。
+                </Banner.Description>
+              </Banner>
+              {shareLink && (
+                <div className="rounded-inner border border-separator/50 p-3 break-all">
+                  <div className="text-xs text-muted mb-1">分享链接</div>
+                  <button
+                    type="button"
+                    className="underline text-left"
+                    onClick={() => void openPublicUrl(shareLink)}
+                  >
+                    {shareLink}
+                  </button>
+                </div>
+              )}
+            </div>
+            {!shareLink && (
+              <div slot="actions" className="flex justify-end gap-2">
+                <Button variant="filled" disabled={sharing} onClick={() => void submitOwnAnswers()}>
+                  {sharing ? "正在分享..." : "确认分享"}
+                </Button>
+              </div>
+            )}
           </Dialog>,
           document.body,
         )}

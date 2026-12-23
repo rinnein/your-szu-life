@@ -209,6 +209,7 @@ rig-rmcp = { workspace = true }
 rmcp = { workspace = true }
 schemars = { workspace = true }
 axum = { workspace = true }
+rand = { workspace = true }
 szu-ai = { path = "crates/szu-ai" }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]

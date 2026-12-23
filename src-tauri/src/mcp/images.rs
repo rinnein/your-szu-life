@@ -18,6 +18,7 @@ struct Entry {
 #[derive(Default)]
 struct Registry {
     entries: HashMap<String, Entry>,
+    by_source: HashMap<String, String>,
 }
 
 static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
@@ -27,24 +28,27 @@ fn registry() -> &'static Mutex<Registry> {
 }
 
 fn random_token() -> String {
-    static COUNTER: OnceLock<Mutex<u64>> = OnceLock::new();
-    let counter = COUNTER.get_or_init(|| Mutex::new(0));
-    let mut n = counter.lock().unwrap();
-    *n = n.wrapping_add(1);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let mut seed = Vec::with_capacity(24);
-    seed.extend_from_slice(&now.to_le_bytes());
-    seed.extend_from_slice(&n.to_le_bytes());
-    seed.extend_from_slice(&(std::process::id() as u64).to_le_bytes());
-    szu_core::hex::encode(&seed)
+    use rand::Rng;
+    let mut bytes = [0u8; 24];
+    rand::rng().fill_bytes(&mut bytes);
+    szu_core::hex::encode(&bytes)
 }
 
 fn evict_expired(reg: &mut Registry) {
     let now = Instant::now();
-    reg.entries.retain(|_, e| now.duration_since(e.created_at) < TTL);
+    let expired: Vec<String> = reg
+        .entries
+        .iter()
+        .filter(|(_, e)| now.duration_since(e.created_at) >= TTL)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for token in expired {
+        if let Some(entry) = reg.entries.remove(&token) {
+            if reg.by_source.get(&entry.source).is_some_and(|t| t == &token) {
+                reg.by_source.remove(&entry.source);
+            }
+        }
+    }
     while reg.entries.len() > MAX_ENTRIES {
         let oldest = reg
             .entries
@@ -52,8 +56,12 @@ fn evict_expired(reg: &mut Registry) {
             .min_by_key(|(_, e)| e.created_at)
             .map(|(k, _)| k.clone());
         match oldest {
-            Some(key) => {
-                reg.entries.remove(&key);
+            Some(token) => {
+                if let Some(entry) = reg.entries.remove(&token) {
+                    if reg.by_source.get(&entry.source).is_some_and(|t| t == &token) {
+                        reg.by_source.remove(&entry.source);
+                    }
+                }
             }
             None => break,
         }
@@ -64,7 +72,11 @@ fn evict_expired(reg: &mut Registry) {
 pub fn register(source: String) -> String {
     let mut reg = registry().lock().unwrap();
     evict_expired(&mut reg);
+    if let Some(token) = reg.by_source.get(&source) {
+        return token.clone();
+    }
     let token = random_token();
+    reg.by_source.insert(source.clone(), token.clone());
     reg.entries.insert(
         token.clone(),
         Entry {

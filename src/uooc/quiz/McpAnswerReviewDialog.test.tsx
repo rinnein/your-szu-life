@@ -58,6 +58,8 @@ describe("MCP 建议答案缓冲区", () => {
           cid: "c1",
           taskId: "t1",
           revision: 1,
+          replaceExisting: false,
+          cleared: false,
           changes: [{ questionId: "q1", answer: ["B"] }],
         },
       });
@@ -71,6 +73,8 @@ describe("MCP 建议答案缓冲区", () => {
           cid: "c1",
           taskId: "t1",
           revision: 2,
+          replaceExisting: false,
+          cleared: false,
           changes: [{ questionId: "q1", answer: ["A"] }],
         },
       });
@@ -94,11 +98,13 @@ describe("MCP 建议答案缓冲区", () => {
           cid: "c2",
           taskId: "t1",
           revision: 1,
+          replaceExisting: false,
+          cleared: false,
           changes: [{ questionId: "q1", answer: ["B"] }],
         },
       });
     });
-    expect(screen.getByText("无缓冲")).toBeInTheDocument();
+    expect(screen.getByText("revision= answers=")).toBeInTheDocument();
   });
 
   it("逐题对比并展示判题理由，支持应用与撤销", () => {
@@ -135,5 +141,86 @@ describe("MCP 建议答案缓冲区", () => {
     expect(onApply).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "撤销" }));
     expect(onDiscard).toHaveBeenCalledOnce();
+  });
+});
+
+describe("MCP 建议答案缓冲区事件语义", () => {
+  it("cleared 事件清空本地缓冲", async () => {
+    let handler: Parameters<typeof listen>[1] | undefined;
+    vi.mocked(listen).mockImplementation(async (event, cb) => {
+      if (event === "uooc-mcp-answer-buffer") handler = cb;
+      return () => {};
+    });
+    render(<BufferHarness />);
+    await waitFor(() => expect(handler).toBeDefined());
+    act(() => {
+      handler!({
+        event: "uooc-mcp-answer-buffer",
+        id: 1,
+        payload: {
+          cid: "c1",
+          taskId: "t1",
+          revision: 1,
+          replaceExisting: false,
+          cleared: false,
+          changes: [{ questionId: "q1", answer: ["B"] }],
+        },
+      });
+    });
+    expect(screen.getByText("revision=1 answers=q1")).toBeInTheDocument();
+    act(() => {
+      handler!({
+        event: "uooc-mcp-answer-buffer",
+        id: 2,
+        payload: {
+          cid: "c1",
+          taskId: "t1",
+          revision: 0,
+          replaceExisting: true,
+          cleared: true,
+          changes: [],
+        },
+      });
+    });
+    expect(screen.getByText("revision= answers=")).toBeInTheDocument();
+  });
+
+  it("replaceExisting 事件清空旧题号", async () => {
+    let handler: Parameters<typeof listen>[1] | undefined;
+    vi.mocked(listen).mockImplementation(async (event, cb) => {
+      if (event === "uooc-mcp-answer-buffer") handler = cb;
+      return () => {};
+    });
+    render(<BufferHarness />);
+    await waitFor(() => expect(handler).toBeDefined());
+    act(() => {
+      handler!({
+        event: "uooc-mcp-answer-buffer",
+        id: 1,
+        payload: {
+          cid: "c1",
+          taskId: "t1",
+          revision: 1,
+          replaceExisting: false,
+          cleared: false,
+          changes: [{ questionId: "q1", answer: ["B"] }],
+        },
+      });
+    });
+    act(() => {
+      handler!({
+        event: "uooc-mcp-answer-buffer",
+        id: 2,
+        payload: {
+          cid: "c1",
+          taskId: "t1",
+          revision: 2,
+          replaceExisting: true,
+          cleared: false,
+          changes: [{ questionId: "q2", answer: ["A"] }],
+        },
+      });
+    });
+    expect(screen.getByText("revision=2 answers=q2")).toBeInTheDocument();
   });
 });

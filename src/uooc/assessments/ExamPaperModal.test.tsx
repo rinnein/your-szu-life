@@ -728,4 +728,21 @@ describe("ExamPaperModal", () => {
       expect(paperCalls).toBeGreaterThan(paperCallsBefore);
     });
   });
+
+it("shares only the user's own answers from a submitted paper", async () => {
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "get_uooc_exam_paper")
+      return { ...mockPaper, isSubmitted: true, answers: { q1: ["C"] } };
+    if (cmd === "share_uooc_own_answers") return "https://uooc.rinne.in/share/abc123";
+    return undefined;
+  });
+  render(<ExamPaperModal exam={mockExam} isOpen={true} onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "分享我的作答" }));
+  expect(await screen.findByText(/仅打包并分享你本人作答/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "确认分享" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("share_uooc_own_answers", { cid: "c101", taskId: "t101" }),
+  );
+  expect(await screen.findByText("https://uooc.rinne.in/share/abc123")).toBeInTheDocument();
+});
 });

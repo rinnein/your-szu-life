@@ -348,19 +348,22 @@ impl UnifiedSzuMcpService {
                 return Err("判题原因包含未提交答案的题目".to_string());
             }
         }
-        let (revision, changes) = answer_buffer::propose(
+        let replace_existing = params.replace_existing.unwrap_or(false);
+        let (revision, changes, changed_count) = answer_buffer::propose(
             &params.cid,
             &params.task_id,
             params.answers.clone(),
             reviews.clone(),
-            params.replace_existing.unwrap_or(false),
+            replace_existing,
         );
         let _ = self.app.emit(
             answer_buffer::BUFFER_EVENT,
             answer_buffer::BufferEvent {
-                cid: params.cid,
-                task_id: params.task_id,
+                cid: params.cid.clone(),
+                task_id: params.task_id.clone(),
                 revision,
+                replace_existing,
+                cleared: false,
                 changes,
             },
         );
@@ -368,7 +371,7 @@ impl UnifiedSzuMcpService {
             "answers": params.answers,
             "reviews": reviews,
             "bufferRevision": revision,
-            "changedCount": params.answers.len(),
+            "changedCount": changed_count,
         }))
         .map_err(|e| format!("序列化失败: {e}"))
     }
@@ -399,6 +402,19 @@ impl UnifiedSzuMcpService {
         Parameters(params): Parameters<ExamPaperParams>,
     ) -> Result<String, String> {
         let cleared = answer_buffer::clear(&params.cid, &params.task_id);
+        if cleared {
+            let _ = self.app.emit(
+                answer_buffer::BUFFER_EVENT,
+                answer_buffer::BufferEvent {
+                    cid: params.cid.clone(),
+                    task_id: params.task_id.clone(),
+                    revision: 0,
+                    replace_existing: true,
+                    cleared: true,
+                    changes: vec![],
+                },
+            );
+        }
         Ok(if cleared {
             "已清空 MCP 建议答案缓冲区".to_string()
         } else {

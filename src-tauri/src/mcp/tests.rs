@@ -219,7 +219,7 @@ fn test_mcp_answer_buffer_incremental_merge_and_clear() {
         probabilities: Default::default(),
         message: "理由一".into(),
     };
-    let (rev1, changes1) = answer_buffer::propose(
+    let (rev1, changes1, _) = answer_buffer::propose(
         cid,
         tid,
         [("q1".to_string(), vec!["B".to_string()])].into(),
@@ -228,7 +228,7 @@ fn test_mcp_answer_buffer_incremental_merge_and_clear() {
     );
     assert_eq!(rev1, 1);
     assert_eq!(changes1.len(), 1);
-    let (rev2, changes2) = answer_buffer::propose(
+    let (rev2, changes2, _) = answer_buffer::propose(
         cid,
         tid,
         [("q2".to_string(), vec!["A".to_string()])].into(),
@@ -241,7 +241,7 @@ fn test_mcp_answer_buffer_incremental_merge_and_clear() {
     assert_eq!(snap.revision, 2);
     assert_eq!(snap.answers.len(), 2);
     assert!(snap.reviews.contains(&first));
-    let (rev3, _) = answer_buffer::propose(
+    let (rev3, _, _) = answer_buffer::propose(
         cid,
         tid,
         [("q3".to_string(), vec!["C".to_string()])].into(),

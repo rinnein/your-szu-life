@@ -534,6 +534,8 @@ export function QuizPanel({
   const quizRef = useRef(quiz);
   quizRef.current = quiz;
   const [mcpReviewOpen, setMcpReviewOpen] = useState(false);
+  const [mcpPending, setMcpPending] = useState(false);
+  const mcpPendingRef = useRef(false);
   const mcpBuffer = useMcpAnswerBuffer({
     cid: quiz.cid,
     taskId: quiz.taskId,
@@ -542,7 +544,9 @@ export function QuizPanel({
   const examQuestionsRef = useRef(quiz.questions);
   examQuestionsRef.current = quiz.questions;
   const applyMcpBuffer = async () => {
-    if (!mcpBuffer) return;
+    if (!mcpBuffer || mcpPendingRef.current) return;
+    mcpPendingRef.current = true;
+    setMcpPending(true);
     const reviewByQid = new Map(mcpBuffer.reviews.map((r) => [r.questionId, r]));
     const incomingSources: AnswerSourceMap = {};
     for (const qid of Object.keys(mcpBuffer.answers)) {
@@ -566,16 +570,23 @@ export function QuizPanel({
     } catch {
       toast.danger("清理 MCP 建议缓冲区失败");
     }
+    mcpPendingRef.current = false;
+    setMcpPending(false);
     setMcpReviewOpen(false);
   };
 
   const discardMcpBuffer = async () => {
+    if (mcpPendingRef.current) return;
+    mcpPendingRef.current = true;
+    setMcpPending(true);
     try {
       await clearMcpAnswerBuffer(quiz.cid, quiz.taskId);
       toast.info("已撤销 MCP 建议修改");
     } catch {
       toast.danger("清理 MCP 建议缓冲区失败");
     }
+    mcpPendingRef.current = false;
+    setMcpPending(false);
     setMcpReviewOpen(false);
   };
 
@@ -2491,6 +2502,7 @@ export function QuizPanel({
           currentAnswers={answers}
           buffer={mcpBuffer}
           onClose={() => setMcpReviewOpen(false)}
+          busy={mcpPending}
           onApply={() => void applyMcpBuffer()}
           onDiscard={() => void discardMcpBuffer()}
         />

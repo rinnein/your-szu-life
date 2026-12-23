@@ -1943,8 +1943,8 @@ it("applies MCP buffer answers without overriding user-selected choices", async 
     return () => {};
   });
   vi.mocked(invoke).mockImplementation(async (cmd) => {
-    if (cmd === "uooc_get_exam_answer_buffer") return [];
-    if (cmd === "uooc_clear_exam_answer_buffer") return "已清空";
+    if (cmd === "get_mcp_answer_buffer") return null;
+    if (cmd === "clear_mcp_answer_buffer") return true;
     return undefined;
   });
   const examQuiz: QuizState = {
@@ -1996,7 +1996,7 @@ it("applies MCP buffer answers without overriding user-selected choices", async 
     fireEvent.click(screen.getByRole("button", { name: "应用修改" }));
   });
   await waitFor(() => {
-    expect(invoke).toHaveBeenCalledWith("uooc_clear_exam_answer_buffer", {
+    expect(invoke).toHaveBeenCalledWith("clear_mcp_answer_buffer", {
       cid: "42",
       taskId: "99",
     });

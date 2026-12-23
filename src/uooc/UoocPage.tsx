@@ -440,10 +440,22 @@ export default function UoocPage() {
                 items={[
                   { kind: "note", label: snapshot?.user?.name ?? "" },
                   { kind: "divider" },
+                  { kind: "item", value: "official", label: "打开 UOOC 官方网页" },
                   { kind: "item", value: "login", label: "恢复官方登录" },
                   { kind: "item", value: "logout", label: "退出 UOOC" },
                 ]}
                 onSelect={(value) => {
+                  if (value === "official") {
+                    void pending
+                      .run("official-site", () => invoke("open_uooc_official_site"))
+                      .then((outcome) => {
+                        if (!outcome.ok && !outcome.skipped) {
+                          toast.danger("打开官方网页失败", {
+                            description: errorMessage(outcome.error),
+                          });
+                        }
+                      });
+                  }
                   if (value === "login") void action("session", "open_uooc_login");
                   if (value === "logout") void requestLogout();
                 }}

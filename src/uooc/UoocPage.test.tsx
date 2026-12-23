@@ -1441,3 +1441,14 @@ it("merges locked QA answers with AI answers on course quiz writeback and applie
   expect((await screen.findAllByText("答案已写回")).length).toBeGreaterThan(0);
   expect(screen.queryByText("请选择自主答题或 AI 答题")).toBeNull();
 });
+
+it("opens the standalone official UOOC site from the account menu", async () => {
+  vi.mocked(invoke).mockImplementation(async (name) => {
+    if (name === "get_uooc_snapshot") return structuredClone(snapshot);
+    return undefined;
+  });
+  mount("/study/uooc");
+  fireEvent.click(await screen.findByRole("button", { name: "打开账户菜单" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "打开 UOOC 官方网页" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("open_uooc_official_site"));
+});

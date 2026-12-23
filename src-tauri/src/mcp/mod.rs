@@ -19,7 +19,7 @@ use rmcp::transport::streamable_http_server::{
 use serde::{Deserialize, Serialize};
 use service::UnifiedSzuMcpService;
 use std::sync::{Arc, Mutex};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tokio_util::sync::CancellationToken;
 
 /// MCP 服务的默认首选端口；实际端口优先取设置中保存的值。
@@ -251,4 +251,30 @@ pub async fn run_stdio(app: AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| format!("MCP stdio 服务异常终止: {e}"))?;
     Ok(())
+}
+
+/// 前端读取 MCP 建议答案缓冲区（与 MCP 工具 uooc_get_exam_answer_buffer 共用状态）。
+#[tauri::command]
+pub fn get_mcp_answer_buffer(cid: String, task_id: String) -> Option<answer_buffer::BufferSnapshot> {
+    answer_buffer::get(&cid, &task_id)
+}
+
+/// 前端撤销 MCP 建议答案缓冲区并广播清空事件（与 MCP 工具 uooc_clear_exam_answer_buffer 共用状态）。
+#[tauri::command]
+pub fn clear_mcp_answer_buffer(app: AppHandle, cid: String, task_id: String) -> bool {
+    let cleared = answer_buffer::clear(&cid, &task_id);
+    if cleared {
+        let _ = app.emit(
+            answer_buffer::BUFFER_EVENT,
+            answer_buffer::BufferEvent {
+                cid,
+                task_id,
+                revision: 0,
+                replace_existing: true,
+                cleared: true,
+                changes: vec![],
+            },
+        );
+    }
+    cleared
 }

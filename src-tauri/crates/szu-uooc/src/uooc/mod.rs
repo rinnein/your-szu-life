@@ -13,12 +13,13 @@ mod platform;
 mod progress;
 pub mod quiz;
 pub mod migrations;
+pub mod share;
 mod runner;
 mod session;
 mod user_agent;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use szu_core::storage::SharedCredentialStore;
 use client::{Client, Error};
@@ -76,6 +77,7 @@ pub enum PortalKind {
 
 /// 官网答卷页注入的桥接脚本（页面就绪后包装提交按钮，回传作答并触发官网端存草稿）。
 const PORTAL_BRIDGE: &str = include_str!("portal_bridge.js");
+const OFFICIAL_BRIDGE: &str = include_str!("official_bridge.js");
 
 /// 已经打开、需要在用户提交后自动关闭的官网试卷/任务窗口。
 #[derive(Clone)]
@@ -1633,7 +1635,13 @@ impl Service {
                     id(&row["task_id"]).as_deref() == Some(task_id)
                         || id(&row["id"]).as_deref() == Some(task_id)
                 }) {
-                    return Ok(assessment_row_submitted(row));
+                    let submitted = assessment_row_submitted(row);
+                    if submitted {
+                        // 只更新内存中的已提交状态，避免后续轮询反复读到旧缓存；
+                        // 不额外拉取全部考试/作业列表，完整刷新交给 finalize_submitted_paper。
+                        self.mark_assessment_submitted(task_id);
+                    }
+                    return Ok(submitted);
                 }
             }
         }
@@ -1643,7 +1651,40 @@ impl Service {
             .exam_task_info(task_id, cid, &cancel)
             .await
             .map_err(|error| error.message())?;
-        Ok(task_info_submitted(&value))
+        let submitted = task_info_submitted(&value);
+        if submitted {
+            self.mark_assessment_submitted(task_id);
+        }
+        Ok(submitted)
+    }
+
+    fn mark_assessment_submitted(&self, task_id: &str) {
+        let mut current = self.assessments.lock().unwrap();
+        let mut changed = false;
+        for exam in &mut current.exams {
+            if exam.task_id == task_id && exam.status_code < 20 {
+                exam.status_code = 20;
+                exam.status_text = "已提交".into();
+                changed = true;
+            }
+        }
+        for homework in &mut current.homeworks {
+            if homework.task_id == task_id
+                && homework.status_code < 20
+                && homework.commit_time.is_none()
+            {
+                homework.status_code = 20;
+                homework.status_text = "已提交".into();
+                homework.commit_time = Some(now_ms().to_string());
+                changed = true;
+            }
+        }
+        if changed {
+            let next = current.clone();
+            drop(current);
+            self.assessment_subscribers
+                .broadcast(&UoocAssessmentsEvent::Snapshot(Box::new(next)));
+        }
     }
 
     pub async fn get_exam_paper(self: &Arc<Self>, cid: &str, task_id: &str) -> Result<ExamPaper, String> {
@@ -1835,7 +1876,7 @@ impl Service {
 
         // 2. 检查课程评价状态
         let comment_check = client.course_comment(cid, &cancel).await;
-        let needs_comment = match comment_check {
+        let mut needs_comment = match comment_check {
             Ok(v) => {
                 let has = v.get("has_comment")
                     .or_else(|| v.get("status"))
@@ -1848,17 +1889,143 @@ impl Service {
             Err(_) => true,
         };
 
-        if needs_comment {
-            // 提交默认五星优质好评
-            let _ = client.add_course_comment(
-                cid,
-                5,
-                "课程内容丰富，逻辑清晰，获益匪浅，值得推荐！",
-                &cancel,
-            ).await;
+        for _ in 0..2 {
+            if !needs_comment {
+                break;
+            }
+            let _ = client
+                .add_course_comment(
+                    cid,
+                    5,
+                    "课程内容丰富，逻辑清晰，获益匪浅，值得推荐！",
+                    &cancel,
+                )
+                .await;
+            // 重新查询确认评价已生效；官网有时要求先知晓公告后才接受评价。
+            let _ = client.set_know_review(cid, &cancel).await;
+            needs_comment = match client.course_comment(cid, &cancel).await {
+                Ok(v) => v
+                    .get("has_comment")
+                    .or_else(|| v.get("status"))
+                    .or_else(|| v.get("is_comment"))
+                    .map(|val| number(val) == 0.0 && val.as_bool() != Some(true))
+                    .unwrap_or(true),
+                Err(_) => true,
+            };
         }
+        Ok(!needs_comment)
+    }
 
-        Ok(true)
+    /// 把用户本人作答打包并分享到 uooc-qa-share 的隔离区（/api/share/bundles）。
+    /// 只读取本地提交快照与官网题单，不触发 get_exam_paper 的题库构建；
+    /// 绝不把官网标准答案当作本人作答发布。返回可访问的分享链接。
+    pub async fn share_own_answers(self: &Arc<Self>, cid: &str, task_id: &str) -> Result<String, String> {
+        let clean_tid = quiz::qa::sanitize_task_id(task_id);
+        let qa_db = self.get_qa_db().await?;
+        let submitted = qa_db.get_submitted_paper(Some(cid), clean_tid).await.ok().flatten();
+        let cancel = CancellationToken::new();
+        let client = self.client();
+        let mut questions = Vec::new();
+        let mut own_answers = std::collections::BTreeMap::new();
+        if let Some(snapshot) = &submitted {
+            questions = snapshot.questions.clone();
+            own_answers = snapshot.answers.clone();
+        }
+        if questions.is_empty() {
+            let tp_url = format!("{}/exam/getTaskPaper?tid={}", client.origin(), clean_tid);
+            if let Ok(bytes) = client.quiz_http(&tp_url, None, &cancel).await {
+                if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                    let list = val["data"]["questions"]
+                        .as_array()
+                        .or_else(|| val["questions"].as_array())
+                        .or_else(|| val["data"].as_array());
+                    if let Some(list) = list {
+                        // 只取 student_answer；parse_task_paper 的 answer 字段可能是官网标准答案。
+                        for item in list {
+                            if let Some(qid) = id(&item["id"]).or_else(|| id(&item["question_id"])) {
+                                let vals: Vec<String> = item["student_answer"]
+                                    .as_array()
+                                    .map(|arr| {
+                                        arr.iter()
+                                            .filter_map(|v| v.as_str().map(str::to_string))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                if !vals.is_empty() {
+                                    own_answers.insert(qid, vals);
+                                }
+                            }
+                        }
+                        if let Some((q_list, _)) = quiz::qa::parse_task_paper(&bytes) {
+                            questions = q_list;
+                        }
+                    }
+                }
+            }
+        }
+        if questions.is_empty() {
+            return Err("无法获取试卷题目，请先打开或提交试卷".into());
+        }
+        if own_answers.is_empty() {
+            // 已提交试卷若官网未返回学生作答，也不能用标准答案兜底。
+            return Err("没有找到你本人作答的答案，无法分享".into());
+        }
+        quiz::qa::normalize_question_rich_text(&mut questions, client.origin());
+        let info = client.exam_task_info(clean_tid, cid, &cancel).await.ok();
+        let title = info
+            .as_ref()
+            .and_then(|v| v["title"].as_str().or_else(|| v["name"].as_str()))
+            .map(str::to_string)
+            .unwrap_or_else(|| submitted.as_ref().and_then(|s| s.task_title.clone()).unwrap_or_default());
+        let course_title = self
+            .snapshot()
+            .courses
+            .iter()
+            .find(|c| c.id == cid)
+            .map(|c| c.title.clone())
+            .unwrap_or_default();
+        let bundle = share::build_own_answer_bundle(
+            cid,
+            clean_tid,
+            &title,
+            &course_title,
+            &questions,
+            &own_answers,
+        )?;
+        let server_url = self.snapshot().settings.qa_server_url.clone();
+        let api_base = quiz::qa::resolve_api_base(&server_url);
+        let api_key = self.qa_api_key_for_server(Some(&server_url)).await;
+        let client = quiz::qa::http_client()?;
+        let mut req = client
+            .post(format!("{api_base}/share/bundles"))
+            .json(&serde_json::json!({ "json": bundle }));
+        if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
+            req = req.header("x-api-key", key.trim());
+        }
+        let response = req
+            .send()
+            .await
+            .map_err(|e| format!("分享请求失败: {e}"))?;
+        let status = response.status();
+        let body: Value = response
+            .json()
+            .await
+            .unwrap_or_else(|_| json!({ "ok": false, "error": "分享服务返回格式无效" }));
+        if !status.is_success() || body.get("ok").and_then(Value::as_bool) != Some(true) {
+            let error = body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("分享失败");
+            return Err(format!("分享我的作答失败: {error}"));
+        }
+        let share_id = body
+            .get("bundle")
+            .and_then(|b| b.get("share_id"))
+            .or_else(|| body.get("share_id"))
+            .and_then(Value::as_str)
+            .ok_or("分享服务未返回分享编号")?;
+        let origin = server_url.trim_end_matches('/');
+        Ok(format!("{origin}/share/{share_id}"))
     }
 
     /// 官方客户端把整份试卷的答案编码为 `data` JSON 数组提交（源码 `getAnswerList()`）：
@@ -2476,6 +2643,69 @@ impl Service {
             .await
     }
 
+    /// 以当前 UOOC 会话打开独立官方网页窗口（注入返回按钮，不参与试卷提交检测）。
+    pub async fn open_official_site(&self, parent: tauri::WebviewWindow) -> Result<(), String> {
+        login::local_parent(&parent)?;
+        let (account, epoch) = {
+            let r = self.runtime.lock().unwrap();
+            if r.snapshot.session != SessionStatus::Ready {
+                return Err("请先登录 UOOC".into());
+            }
+            let a = r.snapshot.user.as_ref().ok_or("请先登录")?.id.clone();
+            (a, r.epoch)
+        };
+        let label = format!("uooc-official-{}", uuid::Uuid::new_v4());
+        let builder = tauri::WebviewWindowBuilder::new(
+            parent.app_handle(),
+            &label,
+            tauri::WebviewUrl::External("about:blank".parse().unwrap()),
+        )
+        .title("UOOC 官方网页")
+        .initialization_script(OFFICIAL_BRIDGE);
+        #[cfg(not(target_os = "android"))]
+        let builder = builder.user_agent(user_agent::DESKTOP);
+        #[cfg(target_os = "android")]
+        let builder = builder
+            .activity_name("FeatureActivity")
+            .created_by_activity_name(parent.activity_name().map_err(|_| "无法确认父窗口")?);
+        let window = builder.build().map_err(|_| "无法打开官方网页窗口")?;
+        let copy = window.clone();
+        let jar = self.client().jar.clone();
+        let lease = self.native_session.clone().lock_owned().await;
+        let installed = tauri::async_runtime::spawn_blocking(move || {
+            let _lease = lease;
+            session::install(&copy, &jar, false)
+        })
+        .await
+        .unwrap_or_else(|_| Err("无法恢复会话".into()));
+        if installed.is_err()
+            || self.snapshot().user.as_ref().is_none_or(|u| u.id != account)
+            || self.runtime.lock().unwrap().epoch != epoch
+        {
+            let _ = window.destroy();
+            return Err("会话恢复失败或账户已变化".into());
+        }
+        {
+            let mut r = self.runtime.lock().unwrap();
+            if r.epoch != epoch || r.snapshot.session != SessionStatus::Ready {
+                let _ = window.destroy();
+                return Err("会话已变化，请重试".into());
+            }
+            let mut target = PortalTarget::new(
+                epoch,
+                account,
+                String::new(),
+                String::new(),
+                PortalKind::Task,
+            );
+            target.already_submitted = true;
+            r.quiz_windows.insert(label.clone(), target);
+        }
+        window
+            .navigate("https://www.uooc.net.cn/home".parse().unwrap())
+            .map_err(|_| "无法打开官方网页".into())
+    }
+
     pub async fn task_portal(
         self: &Arc<Self>,
         parent: tauri::WebviewWindow,
@@ -2593,8 +2823,36 @@ pub fn service(app: &tauri::AppHandle) -> Result<Arc<Service>, String> {
 }
 pub fn window_closed(app: &tauri::AppHandle, label: &str) {
     if let Ok(service) = service(app) {
+        // 必须在 quiz::window_closed 之前取出 target：后者会无条件摘除 quiz_windows[label]。
+        let target = service
+            .runtime
+            .lock()
+            .unwrap()
+            .quiz_windows
+            .get(label)
+            .cloned();
         login::window_closed(&service, label);
         quiz::window_closed(&service, label);
+        // 用户手动关闭官网答卷窗口时也要复核提交状态并做统一收尾，
+        // 否则提交完成的事件与列表刷新不会送达软件侧。
+        if let Some(target) = target {
+            if !target.already_submitted && !target.task_id.is_empty() {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(service) = crate::uooc::service(&app) {
+                        if service
+                            .paper_submitted(&target.cid, &target.task_id)
+                            .await
+                            .unwrap_or(false)
+                        {
+                            service
+                                .finalize_submitted_paper(&target.cid, &target.task_id, None, None)
+                                .await;
+                        }
+                    }
+                });
+            }
+        }
     }
 }
 

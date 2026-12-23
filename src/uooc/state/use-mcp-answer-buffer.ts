@@ -15,6 +15,8 @@ export interface McpBufferEvent {
   cid: string;
   taskId: string;
   revision: number;
+  replaceExisting?: boolean;
+  cleared?: boolean;
   changes: McpBufferChange[];
 }
 
@@ -32,9 +34,10 @@ export interface McpBufferSnapshot {
   reviews: McpAnswerReview[];
 }
 
-function mergeBuffer(prev: McpBufferState | null, event: McpBufferEvent): McpBufferState {
-  const answers: QuizAnswers = { ...prev?.answers };
-  const reviews: McpAnswerReview[] = [...(prev?.reviews ?? [])];
+function mergeBuffer(prev: McpBufferState | null, event: McpBufferEvent): McpBufferState | null {
+  if (event.cleared) return null;
+  const answers: QuizAnswers = event.replaceExisting ? {} : { ...prev?.answers };
+  const reviews: McpAnswerReview[] = event.replaceExisting ? [] : [...(prev?.reviews ?? [])];
   for (const change of event.changes) {
     answers[change.questionId] = change.answer;
     const idx = reviews.findIndex((r) => r.questionId === change.questionId);
@@ -61,15 +64,15 @@ export function useMcpAnswerBuffer({
   const [buffer, setBuffer] = useState<McpBufferState | null>(null);
 
   useEffect(() => {
-    if (!enabled || !cid || !taskId) {
-      setBuffer(null);
-      return;
-    }
+    setBuffer(null);
+    if (!enabled || !cid || !taskId) return;
     let stopped = false;
     let unlistenFn: (() => void) | undefined;
+    let eventSeq = 0;
     void listen<McpBufferEvent>("uooc-mcp-answer-buffer", (event) => {
       if (stopped) return;
       if (event.payload.cid !== cid || event.payload.taskId !== taskId) return;
+      eventSeq += 1;
       setBuffer((prev) => mergeBuffer(prev, event.payload));
     })
       .then((unlisten) => {
@@ -77,21 +80,16 @@ export function useMcpAnswerBuffer({
         else unlistenFn = unlisten;
       })
       .catch(() => {});
-    void invoke<McpBufferSnapshot[]>("uooc_get_exam_answer_buffer", { cid, taskId })
-      .then((list) => {
-        if (stopped) return;
-        const snapshot = list[0];
-        if (snapshot) {
-          setBuffer((prev) =>
-            prev && prev.revision >= snapshot.revision
-              ? prev
-              : {
-                  revision: snapshot.revision,
-                  answers: snapshot.answers ?? {},
-                  reviews: snapshot.reviews ?? [],
-                },
-          );
-        }
+    const seqAtSnapshot = eventSeq;
+    void invoke<McpBufferSnapshot | null>("get_mcp_answer_buffer", { cid, taskId })
+      .then((snapshot) => {
+        // 初始化快照若晚于事件到达（例如 clear 后又 propose），不得覆盖新状态。
+        if (stopped || !snapshot || eventSeq !== seqAtSnapshot) return;
+        setBuffer({
+          revision: snapshot.revision,
+          answers: snapshot.answers ?? {},
+          reviews: snapshot.reviews ?? [],
+        });
       })
       .catch(() => {});
     return () => {
@@ -104,5 +102,5 @@ export function useMcpAnswerBuffer({
 }
 
 export async function clearMcpAnswerBuffer(cid: string, taskId: string): Promise<void> {
-  await invoke("uooc_clear_exam_answer_buffer", { cid, taskId });
+  await invoke("clear_mcp_answer_buffer", { cid, taskId });
 }
