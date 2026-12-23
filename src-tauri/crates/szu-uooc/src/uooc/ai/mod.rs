@@ -44,7 +44,7 @@ fn fail(message: String) -> (Answers, Vec<Review>, Vec<AiSessionEntry>, Option<S
 }
 
 /// Shared inputs for resolving a list of image references to AI-consumable data URIs.
-struct ImageResolutionContext {
+pub(crate) struct ImageResolutionContext {
     cancel: CancellationToken,
     client: std::sync::Arc<crate::uooc::client::Client>,
     bank_urls: BTreeMap<String, String>,
@@ -53,7 +53,7 @@ struct ImageResolutionContext {
 }
 
 impl ImageResolutionContext {
-    async fn new(service: &Service) -> Self {
+    pub(crate) async fn new(service: &Service) -> Self {
         let snapshot = service.snapshot();
         let server_url = snapshot.settings.qa_server_url.clone();
         let api_key = service.qa_api_key_for_server(Some(&server_url)).await;
@@ -83,7 +83,7 @@ impl ImageResolutionContext {
 
     /// Resolve a single image reference. Never returns `Err`; failures degrade to
     /// `String::new()` so slot alignment with the markdown references is preserved.
-    async fn resolve(&self, src: &str) -> String {
+    pub(crate) async fn resolve(&self, src: &str) -> String {
         let src = src.trim();
         if src.is_empty() {
             return String::new();

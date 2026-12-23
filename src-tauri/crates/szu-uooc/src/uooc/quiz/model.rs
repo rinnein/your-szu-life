@@ -88,7 +88,7 @@ pub struct QaMatchEvidence {
     pub confidence: f64,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Review {
     pub question_id: String,

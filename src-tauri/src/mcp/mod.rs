@@ -1,3 +1,5 @@
+pub mod answer_buffer;
+pub mod images;
 pub mod resources;
 pub mod rig_adapter;
 pub mod server;
@@ -9,6 +11,7 @@ mod features;
 #[cfg(test)]
 mod tests;
 
+use axum::response::IntoResponse;
 use szu_core::ports::{self, PortService};
 use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
@@ -38,6 +41,8 @@ pub struct McpStatusView {
     /// 服务当前期望使用的端口：已保存的端口优先，否则为默认端口。
     pub preferred_port: u16,
     pub endpoint: Option<String>,
+    /// 图片代理端点前缀（与 MCP 共用回环端口）
+    pub image_endpoint: Option<String>,
 }
 
 /// 查询当前本地公开 MCP 服务的运行状况、是否开启及端点 URL
@@ -52,6 +57,7 @@ pub fn get_mcp_server_status() -> McpStatusView {
             port: Some(server.port),
             preferred_port,
             endpoint: Some(format!("http://127.0.0.1:{}/mcp", server.port)),
+            image_endpoint: Some(format!("http://127.0.0.1:{}/image", server.port)),
         }
     } else {
         McpStatusView {
@@ -60,8 +66,20 @@ pub fn get_mcp_server_status() -> McpStatusView {
             port: None,
             preferred_port,
             endpoint: None,
+            image_endpoint: None,
         }
     }
+}
+
+fn is_allowed_host(headers: &axum::http::HeaderMap) -> bool {
+    let Some(host) = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let host = host.split(':').next().unwrap_or_default();
+    matches!(host, "localhost" | "127.0.0.1")
 }
 
 fn persisted_port() -> Option<u16> {
@@ -122,7 +140,37 @@ pub fn start_mcp_server(app: &AppHandle) -> Result<u16, String> {
             config,
         );
 
-    let router = axum::Router::new().nest_service("/mcp", http_service);
+    let app_for_image = app.clone();
+    let router = axum::Router::new()
+        .nest_service("/mcp", http_service)
+        .route(
+            "/image/{token}",
+            axum::routing::get(
+                move |axum::extract::Path(token): axum::extract::Path<String>,
+                      headers: axum::http::HeaderMap| {
+                    let app = app_for_image.clone();
+                    async move {
+                        if !is_allowed_host(&headers) {
+                            return axum::http::StatusCode::FORBIDDEN.into_response();
+                        }
+                        let Some(source) = images::lookup(&token) else {
+                            return axum::http::StatusCode::NOT_FOUND.into_response();
+                        };
+                        match images::resolve_bytes(&app, &source).await {
+                            Ok((bytes, mime)) => (
+                                [(axum::http::header::CONTENT_TYPE, mime),
+                                 (axum::http::header::CACHE_CONTROL, "private, max-age=3600")],
+                                bytes,
+                            )
+                                .into_response(),
+                            Err(error) => error.status().into_response(),
+                        }
+                    }
+                },
+            ),
+        );
+
+    images::set_http_base(bound_port);
 
     let cancel_worker = cancel.clone();
     tauri::async_runtime::spawn(async move {
@@ -163,6 +211,7 @@ pub fn stop_mcp_server() -> Result<(), String> {
     let mut guard = SERVER_STATE.lock().unwrap();
     if let Some(server) = guard.take() {
         server.cancel.cancel();
+        images::clear_http_base();
     }
     Ok(())
 }

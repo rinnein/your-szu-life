@@ -662,6 +662,22 @@ impl Service {
             })
             .await
     }
+    /// 解析 UOOC/题库图片引用（data URI、UOOC 域名 URL、`#<pic_id>`）为 `data:<mime>;base64,...`。
+    /// 复用 AI 答题侧的域名白名单与题库 pic_id 校验，失败返回空串。
+    pub async fn resolve_image_reference(&self, src: &str) -> String {
+        ai::ImageResolutionContext::new(self)
+            .await
+            .resolve(src)
+            .await
+    }
+    /// 以 UOOC 会话拉取图片并转成 `data:<mime>;base64,...`（域名、格式与大小均在 client 内校验）。
+    pub async fn fetch_image_as_data_uri(&self, url: &str) -> Result<String, String> {
+        let client = self.client.read().unwrap().clone();
+        client
+            .quiz_image(url, &CancellationToken::new())
+            .await
+            .map_err(|e| e.message())
+    }
     pub async fn build_local_bank(self: &Arc<Self>) -> Result<usize, String> {
         quiz::build_local_bank(self).await
     }

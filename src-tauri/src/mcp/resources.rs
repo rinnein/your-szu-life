@@ -52,6 +52,13 @@ pub fn list_available_resources() -> Vec<Resource> {
             .with_title("UOOC 慕课学习进度")
             .with_description("返回优课联盟在修课程列表与综合小节学习完成进度百分比")
             .with_mime_type("application/json"),
+        Resource::new(
+            "your-szu-life://data/uooc/exam-buffer",
+            "uooc_exam_buffer",
+        )
+        .with_title("UOOC MCP 建议答案缓冲区")
+        .with_description("返回外部 Agent 通过 MCP 提交、等待用户在前端逐题确认的试卷答案修改（只读，不含凭据）")
+        .with_mime_type("application/json"),
         Resource::new("your-szu-life://data/oj/contests", "oj_contests")
             .with_title("SZU OJ 比赛与作业快照")
             .with_description("返回当前配置绑定的各 OJ 站点及关联实验比赛概览")
@@ -281,6 +288,10 @@ pub async fn read_resource_by_uri(
             } else {
                 "{}".to_string()
             }
+        }
+        "your-szu-life://data/uooc/exam-buffer" => {
+            serde_json::to_string_pretty(&super::answer_buffer::all())
+                .unwrap_or_else(|_| "[]".to_string())
         }
         "your-szu-life://data/oj/contests" => {
             if let Ok(service) = szu_oj::oj::service(app) {

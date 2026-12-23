@@ -61,7 +61,7 @@ skills:
 - **成绩/教务**：`enrollment_get_grades`、`enrollment_get_academic_*`。
 - **电费**：`electricity_query_balance`、`electricity_get_settings`、`electricity_get_recharges`；未配置宿舍时先引导到设置。
 - **校园网**：`network_get_overview`、`network_trigger_dorm_login`、`network_apply_staff_login`、`network_logout`。
-- **UOOC**：`uooc_get_courses`、`uooc_list_quizzes_and_exams`、`uooc_checkin`、`uooc_search_qa_bank`、`uooc_solve_question_with_ai`；提交/开始任务前确认。
+- **UOOC**：`uooc_get_courses`、`uooc_list_quizzes_and_exams`、`uooc_get_exam_paper`、`uooc_match_paper_qa`、`uooc_get_local_bank_questions`、`uooc_checkin`、`uooc_search_qa_bank`、`uooc_prepare_qa`、`uooc_solve_question_with_ai`、`uooc_propose_exam_answers` / `uooc_get_exam_answer_buffer` / `uooc_clear_exam_answer_buffer`（建议答案写入缓冲区，需用户在前端逐题确认）；提交/开始任务前确认。
 - **OJ**：`oj_get_snapshot`、`oj_get_contests_and_groups`、`oj_get_paper`、`oj_submit_code`；提交前确认。
 - **畅课/签到/巡课**：`lms_*`、`signin_*`、`jxxk_*`。
 - **设置/同步**：`settings_get_snapshot`、`sync_*`、`mesh_*`。

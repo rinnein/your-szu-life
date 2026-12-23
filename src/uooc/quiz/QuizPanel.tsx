@@ -17,6 +17,8 @@ import { useHtmlTagVisibility } from "./DimmedHtmlText";
 import { RichText, countRichImages, plainTextFromRich } from "./RichText";
 import { usePaperSubmissionWatcher } from "../state/use-paper-submission-watcher";
 import { usePortalAnswerSync } from "../state/use-portal-answer-sync";
+import { clearMcpAnswerBuffer, useMcpAnswerBuffer } from "../state/use-mcp-answer-buffer";
+import { McpAnswerReviewDialog } from "./McpAnswerReviewDialog";
 import type {
   AiSessionEntry,
   QaMatchEvidence,
@@ -531,6 +533,52 @@ export function QuizPanel({
   answersRef.current = answers;
   const quizRef = useRef(quiz);
   quizRef.current = quiz;
+  const [mcpReviewOpen, setMcpReviewOpen] = useState(false);
+  const mcpBuffer = useMcpAnswerBuffer({
+    cid: quiz.cid,
+    taskId: quiz.taskId,
+    enabled: isExam && quiz.stage !== "passed",
+  });
+  const examQuestionsRef = useRef(quiz.questions);
+  examQuestionsRef.current = quiz.questions;
+  const applyMcpBuffer = async () => {
+    if (!mcpBuffer) return;
+    const reviewByQid = new Map(mcpBuffer.reviews.map((r) => [r.questionId, r]));
+    const incomingSources: AnswerSourceMap = {};
+    for (const qid of Object.keys(mcpBuffer.answers)) {
+      const reason = reviewByQid.get(qid)?.message;
+      incomingSources[qid] = { source: "ai", ...(reason ? { reason } : {}) };
+    }
+    const merged = mergeAnswersByPriority(
+      answersRef.current,
+      answerSourcesRef.current,
+      mcpBuffer.answers,
+      incomingSources,
+      examQuestionsRef.current,
+    );
+    persistSources(merged.sources);
+    setAnswers(merged.answers);
+    saveQuizCache(cacheKey, merged.answers);
+    isDirtyRef.current = true;
+    try {
+      await clearMcpAnswerBuffer(quiz.cid, quiz.taskId);
+      toast.success("已应用 MCP 建议修改");
+    } catch {
+      toast.danger("清理 MCP 建议缓冲区失败");
+    }
+    setMcpReviewOpen(false);
+  };
+
+  const discardMcpBuffer = async () => {
+    try {
+      await clearMcpAnswerBuffer(quiz.cid, quiz.taskId);
+      toast.info("已撤销 MCP 建议修改");
+    } catch {
+      toast.danger("清理 MCP 建议缓冲区失败");
+    }
+    setMcpReviewOpen(false);
+  };
+
   const revisionRef = useRef(quiz.revision);
   useEffect(() => {
     revisionRef.current = quiz.revision;
@@ -2032,6 +2080,15 @@ export function QuizPanel({
               >
                 {isExam ? "AI 智能答题" : "AI 答题"}
               </Button>
+              {isExam && mcpBuffer && Object.keys(mcpBuffer.answers).length > 0 && (
+                <Button
+                  variant="tonal"
+                  disabled={disabled || quiz.stage === "passed"}
+                  onClick={() => setMcpReviewOpen(true)}
+                >
+                  应用 MCP 修改
+                </Button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -2427,6 +2484,17 @@ export function QuizPanel({
           </Dialog>,
           document.body,
         )}
+      {mcpBuffer && (
+        <McpAnswerReviewDialog
+          open={mcpReviewOpen}
+          questions={quiz.questions}
+          currentAnswers={answers}
+          buffer={mcpBuffer}
+          onClose={() => setMcpReviewOpen(false)}
+          onApply={() => void applyMcpBuffer()}
+          onDiscard={() => void discardMcpBuffer()}
+        />
+      )}
     </>
   );
 }

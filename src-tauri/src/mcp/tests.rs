@@ -31,6 +31,7 @@ fn test_resources_uris_and_metadata() {
     assert!(uris.contains(&"your-szu-life://data/enrollment/exams"));
     assert!(uris.contains(&"your-szu-life://data/evaluation/pending"));
     assert!(uris.contains(&"your-szu-life://data/uooc/courses"));
+    assert!(uris.contains(&"your-szu-life://data/uooc/exam-buffer"));
     assert!(uris.contains(&"your-szu-life://data/oj/contests"));
     assert!(uris.contains(&"your-szu-life://data/todos"));
     assert!(uris.contains(&"your-szu-life://data/todos/notification-settings"));
@@ -90,6 +91,12 @@ fn test_all_tools_registered() {
     assert!(tool_names.contains(&"uooc_search_qa_bank"));
     assert!(tool_names.contains(&"uooc_prepare_qa"));
     assert!(tool_names.contains(&"uooc_solve_question_with_ai"));
+    assert!(tool_names.contains(&"uooc_get_exam_paper"));
+    assert!(tool_names.contains(&"uooc_match_paper_qa"));
+    assert!(tool_names.contains(&"uooc_get_local_bank_questions"));
+    assert!(tool_names.contains(&"uooc_propose_exam_answers"));
+    assert!(tool_names.contains(&"uooc_get_exam_answer_buffer"));
+    assert!(tool_names.contains(&"uooc_clear_exam_answer_buffer"));
 
     // 6. OJ 模块工具
     assert!(tool_names.contains(&"oj_get_snapshot"));
@@ -181,4 +188,95 @@ fn test_mcp_server_stop_resets_status() {
     assert!(!status.enabled, "停止服务后 enabled 必须为 false");
     assert!(status.port.is_none(), "停止服务后端口必须释放为 None");
     assert!(status.endpoint.is_none(), "停止服务后端点必须为 None");
+}
+
+#[test]
+fn test_mcp_image_registry_and_markdown_rewrite() {
+    use super::images;
+    images::set_http_base(53901);
+    let token = images::register("data:image/png;base64,AAAA".to_string());
+    assert_eq!(images::lookup(&token).as_deref(), Some("data:image/png;base64,AAAA"));
+    assert_eq!(images::lookup("invalid-token"), None);
+    let url = images::proxy_url("#<pic-1>");
+    assert!(url.starts_with("http://127.0.0.1:53901/image/"));
+    let rewritten = images::rewrite_markdown_images("前 ![图](#<pic-1>) 后");
+    assert!(rewritten.contains("http://127.0.0.1:53901/image/"));
+    assert!(rewritten.starts_with("前 ![图]("));
+    assert!(rewritten.ends_with(" 后"));
+    images::clear_http_base();
+    assert_eq!(images::proxy_url("#<pic-1>"), "#<pic-1>");
+}
+
+#[test]
+fn test_mcp_answer_buffer_incremental_merge_and_clear() {
+    use super::answer_buffer;
+    let cid = "test_cid";
+    let tid = "test_tid";
+    assert!(answer_buffer::clear(cid, tid) == false);
+    let first = szu_uooc::uooc::quiz::model::Review {
+        question_id: "q1".into(),
+        answers: vec!["B".into()],
+        probabilities: Default::default(),
+        message: "理由一".into(),
+    };
+    let (rev1, changes1) = answer_buffer::propose(
+        cid,
+        tid,
+        [("q1".to_string(), vec!["B".to_string()])].into(),
+        vec![first.clone()],
+        false,
+    );
+    assert_eq!(rev1, 1);
+    assert_eq!(changes1.len(), 1);
+    let (rev2, changes2) = answer_buffer::propose(
+        cid,
+        tid,
+        [("q2".to_string(), vec!["A".to_string()])].into(),
+        vec![],
+        false,
+    );
+    assert_eq!(rev2, 2);
+    assert_eq!(changes2.len(), 1);
+    let snap = answer_buffer::get(cid, tid).unwrap();
+    assert_eq!(snap.revision, 2);
+    assert_eq!(snap.answers.len(), 2);
+    assert!(snap.reviews.contains(&first));
+    let (rev3, _) = answer_buffer::propose(
+        cid,
+        tid,
+        [("q3".to_string(), vec!["C".to_string()])].into(),
+        vec![],
+        true,
+    );
+    assert_eq!(rev3, 3);
+    assert_eq!(answer_buffer::get(cid, tid).unwrap().answers.len(), 1);
+    assert!(answer_buffer::clear(cid, tid));
+    assert!(answer_buffer::get(cid, tid).is_none());
+}
+
+#[test]
+fn test_mcp_image_host_allowlist() {
+    use axum::http::HeaderMap;
+    let mut headers = HeaderMap::new();
+    assert!(!super::is_allowed_host(&headers));
+    headers.insert("host", "127.0.0.1:53901".parse().unwrap());
+    assert!(super::is_allowed_host(&headers));
+    headers.insert("host", "localhost:53901".parse().unwrap());
+    assert!(super::is_allowed_host(&headers));
+    headers.insert("host", "evil.example:53901".parse().unwrap());
+    assert!(!super::is_allowed_host(&headers));
+}
+
+#[tokio::test]
+async fn test_mcp_image_registry_resolves_registered_data_uri() {
+    use base64::Engine;
+    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let source = format!("data:image/png;base64,{PNG_B64}");
+    let token = super::images::register(source.clone());
+    assert_eq!(super::images::lookup(&token).as_deref(), Some(source.as_str()));
+    assert_eq!(super::images::lookup("not-a-real-token"), None);
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(PNG_B64)
+        .unwrap();
+    assert_eq!(raw.len(), 70);
 }

@@ -44,13 +44,21 @@
 - 刷新进度：`uooc_refresh_progress`
 - 签到：`uooc_checkin`（先确认）
 - 作业/考试列表：`uooc_list_quizzes_and_exams`
+- 试卷题目与当前作答：`uooc_get_exam_paper`（返回全部题干、选项、当前已保存作答、官网标准答案与解析；题干/选项中的图片登记为本地回环代理 URL `http://127.0.0.1:<MCP端口>/image/<token>`，可由 Agent 直接 GET 获取图片字节）
+- 题库只读匹配：`uooc_match_paper_qa`（返回 `answers`/`reviews`/`wrong_options`，不写缓存）
+- 本地题库明细：`uooc_get_local_bank_questions`（支持 `cid`/`tid`/`stem`/`limit` 过滤）
 - 题库检索：`uooc_search_qa_bank`
 - 题组落库 + 预匹配：`uooc_prepare_qa`（先确认；会向题库分享服务拉取并写入本地题库）
   - 调用示例：`szu-life mcp-call uooc_prepare_qa '{"cid":"<课程ID>","questions":[]}'`
   - 参数：`cid`（必填，目标课程 ID）、`questions`（可选，待匹配题目列表；留空只落库不匹配）
   - 返回字段：`answers`（题号→答案数组）、`reviews`（匹配理由与概率说明）、`wrongOptions`（题库明确排除的错误选项）、`stats`（`taskGroups` 题组数 / `questionsLoaded` 落库题数 / `matched` 命中数）、`matches`（题号→结构化匹配信息：`locked` 是否锁定、`confidence` 置信度 0..1、`exact` 是否 ID 精确命中、`supportingAnswers` 模糊匹配辅助答案、`referenceStem` 模糊匹配参考题干）
   - 该工具是写操作（落库）而非只读快照，没有对应的 `your-szu-life://data/...` 资源；读取题库请用 `uooc_search_qa_bank`
-- AI 解题：`uooc_solve_question_with_ai`（先确认；涉及提交时再确认一次）
+- AI 解题：`uooc_solve_question_with_ai`（先确认；可携带 `wrong_options` 与 `qa_match_evidence`；涉及提交时再确认一次）
+- MCP 建议答案缓冲区（两阶段确认，不直接保存草稿/提交）：`uooc_propose_exam_answers` / `uooc_get_exam_answer_buffer` / `uooc_clear_exam_answer_buffer`
+  - `uooc_propose_exam_answers` 参数：`cid`、`task_id`、`answers`（题号→选项 ID 或文本，允许部分题目）、可选 `reviews`（每题判题原因，与 AI 答题 JSON 标准一致）、可选 `replace_existing`（默认增量合并）
+  - 写入后前端弹出「应用 Agent 通过 MCP 提交的修改」逐题对比确认；用户点「应用修改」才落盘，点「撤销」清空缓冲，点叉号仅关闭窗口并通过「应用 MCP 修改」按钮重开；连续调用会按 `revision` 重新渲染修改项
+  - 优先级与「AI 智能答题」同级，不覆盖用户手选或题库锁定的答案
+- 图片代理：MCP 工具返回的 `/image/<token>` 仅在 MCP 服务开启时可用，与 `/mcp` 共用本地端口与 `127.0.0.1`/`localhost` Host 校验；token 有 TTL 与容量上限，stdio 模式下降级为原始引用
 
 UOOC 未登录时，`ensure --need uooc` 会打开 `/study/uooc`，让用户点「登录 UOOC」完成官方登录。
 
@@ -93,6 +101,7 @@ UOOC 未登录时，`ensure --need uooc` 会打开 `/study/uooc`，让用户点�
 - `your-szu-life://data/onboarding/status`
 - `your-szu-life://data/auth/profile`
 - `your-szu-life://data/uooc/courses`（完整 UOOC 快照，含 session/user）
+- `your-szu-life://data/uooc/exam-buffer`（待确认的 MCP 建议答案缓冲区）
 - `your-szu-life://data/todos`、`your-szu-life://data/enrollment/timetable`、`your-szu-life://data/enrollment/grades`、`your-szu-life://data/enrollment/exams`
 - `your-szu-life://data/evaluation/pending`（学生评教待评清单）
 - `your-szu-life://data/network/status`、`your-szu-life://data/electricity/status`

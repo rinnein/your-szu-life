@@ -4,6 +4,7 @@ import { hostOf, typeInto } from "../../ui/testing";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   QuizPanel,
   type AnswerSourceMap,
@@ -15,6 +16,7 @@ import {
   loadQuizSources,
   mergeAnswersByPriority,
   saveQuizCache,
+  saveQuizSources,
   sourceFromReview,
   stripHtml,
 } from "./QuizPanel";
@@ -1932,4 +1934,74 @@ it("watches portal submission and syncs the completed course quiz", async () => 
     });
     expect(onSnapshot).toHaveBeenCalled();
   });
+});
+
+it("applies MCP buffer answers without overriding user-selected choices", async () => {
+  const handlers: Array<(event: { payload: unknown }) => void> = [];
+  vi.mocked(listen).mockImplementation(async (event, cb) => {
+    if (event === "uooc-mcp-answer-buffer") handlers.push(cb as (e: { payload: unknown }) => void);
+    return () => {};
+  });
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "uooc_get_exam_answer_buffer") return [];
+    if (cmd === "uooc_clear_exam_answer_buffer") return "已清空";
+    return undefined;
+  });
+  const examQuiz: QuizState = {
+    ...twoQuestionQuiz(),
+    mode: "supervised",
+    answers: {},
+  };
+  const cacheKey = getQuizCacheKey("7", "42", "99", "21");
+  const sourcesKey = getQuizSourcesKey(cacheKey);
+  saveQuizCache(cacheKey, { q1: ["a"] });
+  saveQuizSources(sourcesKey, { q1: { source: "user" } });
+  render(
+    <QuizPanel
+      quiz={examQuiz}
+      active={true}
+      dryRun={false}
+      weight={20}
+      onSnapshot={vi.fn()}
+      onSolveAi={vi.fn()}
+      onSaveDraft={vi.fn().mockResolvedValue(undefined)}
+      isExam={true}
+    />,
+  );
+  await waitFor(() => expect(handlers.length).toBeGreaterThan(0));
+  await act(async () => {
+    handlers[0]({
+      payload: {
+        cid: "42",
+        taskId: "99",
+        revision: 1,
+        changes: [
+          {
+            questionId: "q1",
+            answer: ["b"],
+            review: { questionId: "q1", answers: ["b"], probabilities: {}, message: "MCP 理由" },
+          },
+          { questionId: "q2", answer: ["a"], review: null },
+        ],
+      },
+    });
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "应用 MCP 修改" }));
+  });
+  await waitFor(() => {
+    expect(screen.getByText("应用 Agent 通过 MCP 提交的修改")).toBeInTheDocument();
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "应用修改" }));
+  });
+  await waitFor(() => {
+    expect(invoke).toHaveBeenCalledWith("uooc_clear_exam_answer_buffer", {
+      cid: "42",
+      taskId: "99",
+    });
+  });
+  expect(loadQuizCache(cacheKey)).toEqual({ q1: ["a"], q2: ["a"] });
+  expect(loadQuizSources(sourcesKey)?.q1?.source).toBe("user");
+  expect(loadQuizSources(sourcesKey)?.q2?.source).toBe("ai");
 });
