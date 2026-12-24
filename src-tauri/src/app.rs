@@ -13,15 +13,18 @@ use szu_uooc::uooc;
 use std::sync::Arc;
 use tauri::Manager;
 
-/// WebView 的媒体权限请求：只放行相机（扫码取景器由用户手势主动打开）。
+/// WebView 的媒体与定位权限请求：放行相机（扫码取景器）与地理位置（签到手动定位）。
 ///
 /// - Linux WebKitGTK 在没有 permission handler 时默认 Deny，必须显式允许；
 /// - Windows WebView2 由此跳过浏览器自带的询问；
-/// - Android 仍会走系统 CAMERA 运行时权限，wry 的 WebChromeClient 负责申请。
+/// - Android 仍会走系统运行时权限，定位优先由原生 `LocationBridge` 完成。
 pub(crate) fn webview_permission(
     kind: tauri::webview::PermissionKind,
 ) -> tauri::webview::PermissionResponse {
-    if matches!(kind, tauri::webview::PermissionKind::Camera) {
+    if matches!(
+        kind,
+        tauri::webview::PermissionKind::Camera | tauri::webview::PermissionKind::Geolocation
+    ) {
         tauri::webview::PermissionResponse::Allow
     } else {
         tauri::webview::PermissionResponse::Default
@@ -451,6 +454,10 @@ pub(crate) fn run() {
             lms::commands::subscribe_lms_state,
             lms::commands::refresh_lms,
             signin::commands::signin_get_buildings,
+            signin::commands::signin_get_current_location,
+            signin::commands::signin_list_saved_points,
+            signin::commands::signin_save_point,
+            signin::commands::signin_delete_saved_point,
             signin::commands::signin_get_qw_status,
             signin::commands::signin_get_timetable,
             signin::commands::signin_get_lms_rollcalls,

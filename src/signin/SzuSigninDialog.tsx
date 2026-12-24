@@ -15,17 +15,23 @@ import { usePending } from "../use-pending";
 import { PointPicker } from "./PointPicker";
 import { selectionArgs, type PointSelection } from "./point-selection";
 import { useAndroid } from "../use-android";
-import type { Building, LastPhotoView, ResolvedPoint, TimetableSession } from "./types";
+import type { Building, LastPhotoView, ResolvedPoint, SavedPoint, TimetableSession } from "./types";
 
 export function SzuSigninDialog({
   session,
   buildings,
   buildingsFailed,
+  savedPoints,
+  onPointSaved,
+  onPointDeleted,
   onClose,
 }: {
   session: TimetableSession;
   buildings: Building[];
   buildingsFailed?: boolean;
+  savedPoints: SavedPoint[];
+  onPointSaved: (point: SavedPoint) => void;
+  onPointDeleted: (id: string) => void;
   onClose: () => void;
 }) {
   const [selection, setSelection] = useState<PointSelection>({ kind: "default" });
@@ -131,8 +137,17 @@ export function SzuSigninDialog({
     >
       <div className="flex flex-col gap-4">
         <PointPicker
+          courseName={session.course_name}
           buildings={buildings}
           buildingsFailed={buildingsFailed}
+          savedPoints={savedPoints}
+          onPointSaved={onPointSaved}
+          onPointDeleted={(id) => {
+            onPointDeleted(id);
+            if (resolved.state.status === "ready" && resolved.state.data.savedPointId === id) {
+              void resolved.reload();
+            }
+          }}
           resolved={resolved.state}
           value={selection}
           onChange={setSelection}

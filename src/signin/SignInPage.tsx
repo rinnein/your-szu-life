@@ -6,17 +6,18 @@
  */
 import { useCallback, useState } from "react";
 import * as tauriCore from "@tauri-apps/api/core";
-import { Button, LoadingIndicator } from "material/react";
-import { LuRefreshCw } from "react-icons/lu";
-import { AdaptiveTabs } from "../ui";
+import { Button, Card, LoadingIndicator } from "material/react";
+import { LuMapPin, LuRefreshCw, LuTrash2 } from "react-icons/lu";
+import { AdaptiveTabs, SettingList, SettingRow, toast } from "../ui";
 import { useLogicalNavigation } from "../logical-navigation";
-import { useAsyncLoad } from "../async-state";
+import { errorMessage, useAsyncLoad } from "../async-state";
+import { usePending } from "../use-pending";
 import { PageSurface } from "../shell/PageSurface";
 import { TopAppBar } from "../shell/TopAppBar";
 import { AuthGate } from "../shell/AuthGate";
 import { LmsPanel } from "./LmsPanel";
 import { SzuPanel } from "./SzuPanel";
-import type { Building } from "./types";
+import type { Building, SavedPoint } from "./types";
 
 const TAB_ITEMS = [
   { value: "lms", label: "畅课" },
@@ -35,12 +36,49 @@ export default function SignInPage({
   open?: boolean;
 }) {
   const navigation = useLogicalNavigation();
+  const pending = usePending();
 
   const loadedBuildings = useAsyncLoad<Building[]>(() =>
     tauriCore.invoke<Building[]>("signin_get_buildings"),
   );
   const buildings = loadedBuildings.state.status === "ready" ? loadedBuildings.state.data : [];
   const buildingsFailed = loadedBuildings.state.status === "error";
+
+  const loadedSavedPoints = useAsyncLoad<SavedPoint[]>(() =>
+    tauriCore.invoke<SavedPoint[]>("signin_list_saved_points"),
+  );
+  const savedPoints =
+    loadedSavedPoints.state.status === "ready" ? loadedSavedPoints.state.data : [];
+
+  const handlePointSaved = useCallback(
+    (point: SavedPoint) => {
+      const current =
+        loadedSavedPoints.state.status === "ready" ? loadedSavedPoints.state.data : [];
+      loadedSavedPoints.apply([point, ...current.filter((item) => item.id !== point.id)]);
+    },
+    [loadedSavedPoints],
+  );
+
+  const handlePointDeleted = useCallback(
+    (id: string) => {
+      const current =
+        loadedSavedPoints.state.status === "ready" ? loadedSavedPoints.state.data : [];
+      loadedSavedPoints.apply(current.filter((item) => item.id !== id));
+    },
+    [loadedSavedPoints],
+  );
+
+  const deleteSavedPoint = async (point: SavedPoint) => {
+    const outcome = await pending.run(`delete:${point.id}`, () =>
+      tauriCore.invoke<boolean>("signin_delete_saved_point", { id: point.id }),
+    );
+    if (outcome.ok) {
+      handlePointDeleted(point.id);
+      toast.success(`已删除定位点「${point.name}」`);
+    } else if (!outcome.skipped) {
+      toast.danger("删除定位点失败", { description: errorMessage(outcome.error) });
+    }
+  };
 
   const [refresh, setRefresh] = useState<{ nonce: number; busy: boolean }>({
     nonce: 0,
@@ -87,6 +125,9 @@ export default function SignInPage({
             <LmsPanel
               buildings={buildings}
               buildingsFailed={buildingsFailed}
+              savedPoints={savedPoints}
+              onPointSaved={handlePointSaved}
+              onPointDeleted={handlePointDeleted}
               initialCourse={course}
               open={open}
               refreshNonce={refresh.nonce}
@@ -96,12 +137,51 @@ export default function SignInPage({
             <SzuPanel
               buildings={buildings}
               buildingsFailed={buildingsFailed}
+              savedPoints={savedPoints}
+              onPointSaved={handlePointSaved}
+              onPointDeleted={handlePointDeleted}
               initialCourse={course}
               initialStart={start}
               open={open}
               refreshNonce={refresh.nonce}
               onBusyChange={setBusy}
             />
+          )}
+
+          {savedPoints.length > 0 && (
+            <Card variant="outlined" data-testid="saved-points-card">
+              <div slot="headline">已记录定位点</div>
+              <div slot="subhead">
+                手动 GPS 定位保存的坐标点（GCJ-02），可在雷达与 SZU 签到中直接选用或删除。
+              </div>
+              <SettingList>
+                {savedPoints.map((point) => {
+                  const deleting = pending.isPending(`delete:${point.id}`);
+                  return (
+                    <SettingRow
+                      key={point.id}
+                      icon={<LuMapPin aria-hidden="true" />}
+                      title={point.name}
+                      description={`${point.latitudeGcj02.toFixed(5)}, ${point.longitudeGcj02.toFixed(5)}`}
+                    >
+                      <Button
+                        variant="text"
+                        disabled={deleting}
+                        aria-label={`删除已记录定位点 ${point.name}`}
+                        onClick={() => void deleteSavedPoint(point)}
+                      >
+                        {deleting ? (
+                          <LoadingIndicator size={16} />
+                        ) : (
+                          <LuTrash2 aria-hidden="true" />
+                        )}
+                        删除
+                      </Button>
+                    </SettingRow>
+                  );
+                })}
+              </SettingList>
+            </Card>
           )}
         </div>
       </PageSurface>

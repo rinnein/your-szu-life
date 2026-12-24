@@ -15,7 +15,7 @@ import { PointPicker } from "./PointPicker";
 import { selectionArgs, type PointSelection } from "./point-selection";
 import { ShareSection, type ShareActions } from "./ShareSection";
 import type { ShareState } from "./share-state";
-import type { Building, ResolvedPoint, RollcallItem } from "./types";
+import type { Building, ResolvedPoint, RollcallItem, SavedPoint } from "./types";
 import { rollcallMethod } from "./types";
 
 /** 畅课数字点名的码固定四位，输满即自动提交。 */
@@ -25,6 +25,9 @@ interface LmsRollcallDialogProps {
   item: RollcallItem;
   buildings: Building[];
   buildingsFailed?: boolean;
+  savedPoints: SavedPoint[];
+  onPointSaved: (point: SavedPoint) => void;
+  onPointDeleted: (id: string) => void;
   shareState: ShareState;
   shareActions: ShareActions;
   onClose: () => void;
@@ -35,6 +38,9 @@ export function LmsRollcallDialog({
   item,
   buildings,
   buildingsFailed,
+  savedPoints,
+  onPointSaved,
+  onPointDeleted,
   shareState,
   shareActions,
   onClose,
@@ -152,8 +158,17 @@ export function LmsRollcallDialog({
         )}
         {method === "radar" && (
           <PointPicker
+            courseName={item.course_title}
             buildings={buildings}
             buildingsFailed={buildingsFailed}
+            savedPoints={savedPoints}
+            onPointSaved={onPointSaved}
+            onPointDeleted={(id) => {
+              onPointDeleted(id);
+              if (resolved.state.status === "ready" && resolved.state.data?.savedPointId === id) {
+                void resolved.reload();
+              }
+            }}
             resolved={resolved.state}
             value={selection}
             onChange={setSelection}

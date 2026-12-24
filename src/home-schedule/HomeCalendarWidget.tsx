@@ -36,8 +36,7 @@ function formatDeadlineText(date: Date, now: Date = new Date()): string {
 }
 
 // 全部待办类别统一使用种子色生成的分类色板（accent-01…12），
-// 其余类按声明顺序取 accent 色板，保证彼此可区分且随主题变化；
-// UOOC 验证码是阻断性提醒，单独用 danger 语义色而非色板，方便一眼识别。
+// 按声明顺序取 accent 色板，保证彼此可区分且随主题变化。
 function getCategoryDotClass(category: ScheduleCategory): string {
   switch (category) {
     case "oj-quiz":
@@ -50,8 +49,6 @@ function getCategoryDotClass(category: ScheduleCategory): string {
       return "bg-accent-4";
     case "uooc-course-end":
       return "bg-accent-5";
-    case "uooc-captcha":
-      return "bg-danger";
     case "lms-homework":
       return "bg-accent-6";
     case "evaluation-pending":
@@ -93,12 +90,6 @@ function renderCategoryChip(category: ScheduleCategory) {
           UOOC结课
         </Chip>
       );
-    case "uooc-captcha":
-      return (
-        <Chip size="sm" color="danger" variant="soft">
-          UOOC 验证
-        </Chip>
-      );
     case "lms-homework":
       return (
         <Chip size="sm" color="accent-6" variant="soft">
@@ -132,8 +123,6 @@ function getCategoryAriaLabel(category: ScheduleCategory): string {
       return "UOOC作业";
     case "uooc-course-end":
       return "UOOC结课";
-    case "uooc-captcha":
-      return "UOOC 验证";
     case "lms-homework":
       return "畅课作业";
     case "evaluation-pending":
@@ -153,7 +142,6 @@ const CATEGORY_LEGEND: Record<ScheduleCategory, string> = {
   "uooc-exam": "UOOC 考试",
   "uooc-homework": "UOOC 作业",
   "uooc-course-end": "UOOC 结课",
-  "uooc-captcha": "UOOC 验证码",
   "lms-homework": "畅课作业",
   "evaluation-pending": "评教",
   "exam-schedule": "考试安排",

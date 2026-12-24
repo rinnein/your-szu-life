@@ -69,10 +69,25 @@ impl TimetableCache {
 pub struct LastPoint {
     pub latitude: f64,
     pub longitude: f64,
-    /// 展示名：楼栋中文名，或「浏览器定位」。
+    /// 展示名：楼栋中文名、已记录定位点名称或「自定义定位」。
     pub label: String,
-    /// `building`（楼栋内置点）| `geolocation`（浏览器定位）。
+    /// `building`（楼栋内置点）| `saved_point`（已记录定位点）| `geolocation`（临时定位）。
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_point_id: Option<String>,
+}
+
+/// 用户手动定位并记录的签到坐标点（GCJ-02 坐标）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedPoint {
+    pub id: String,
+    /// 展示名称：`<课程名>-定位-{防重复序号}`。
+    pub name: String,
+    pub course_name: String,
+    pub latitude_gcj02: f64,
+    pub longitude_gcj02: f64,
+    pub created_at_ms: i64,
 }
 
 /// 畅课待签项类型复用 szu-lms 的 [`szu_lms::lms::rollcall::RollcallItem`]，
@@ -130,12 +145,14 @@ pub struct CheckinView {
 pub struct ResolvedPoint {
     pub latitude: f64,
     pub longitude: f64,
-    /// 展示名（楼栋名 /「浏览器定位」/「致理楼」兜底）。
+    /// 展示名（楼栋名 / 已记录定位点名 /「致理楼」兜底）。
     pub label: String,
-    /// `last_success` | `timetable` | `fallback`。
+    /// `last_success` | `timetable` | `fallback` | `saved_point`。
     pub source: String,
-    /// 该点所属楼栋围栏半径（米）；非楼栋点（浏览器定位）为 None。
+    /// 该点所属楼栋围栏半径（米）；非楼栋点为 None。
     pub fence_radius_m: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_point_id: Option<String>,
 }
 
 /// 单个课次的 SZU 考勤状态（探测循环按课表窗口刷新）。

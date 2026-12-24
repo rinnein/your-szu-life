@@ -99,9 +99,32 @@ export interface ResolvedPoint {
   latitude: number;
   longitude: number;
   label: string;
-  source: "last_success" | "timetable" | "fallback";
+  source: "last_success" | "timetable" | "fallback" | "saved_point";
   fenceRadiusM?: number;
+  savedPointId?: string;
 }
+
+/** 用户手动 GPS 定位并记录的签到坐标点（camelCase，Rust SavedPoint）。 */
+export interface SavedPoint {
+  id: string;
+  name: string;
+  courseName: string;
+  latitudeGcj02: number;
+  longitudeGcj02: number;
+  createdAtMs: number;
+}
+
+/** 设备定位结果（Rust szu_core::location::LocationOutcome）。 */
+export type LocationOutcome =
+  | {
+      status: "ok";
+      latitude: number;
+      longitude: number;
+      accuracyM?: number | null;
+      provider: string;
+      isWgs84: boolean;
+    }
+  | { status: "unsupported" };
 
 /** SZU 上次照片视图（camelCase，Rust LastPhotoView）。 */
 export interface LastPhotoView {

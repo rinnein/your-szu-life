@@ -30,7 +30,7 @@ use automation::{AutoRuntime, SigninAutomationSettings};
 use szu_core::storage::SharedCredentialStore;
 
 // 跨 crate 消费（szu-todos 聚合、MCP 资源、课表签到标签）。
-pub use model::{CachedSzuCheckin, CheckinTodoItem, CheckinView, SzuCheckinState};
+pub use model::{CachedSzuCheckin, CheckinTodoItem, CheckinView, SavedPoint, SzuCheckinState};
 use model::{LastPoint, QwSessionState, QwStatusView, ResolvedPoint, TimetableCache};
 
 /// 课表缓存的内存有效期。
@@ -482,7 +482,7 @@ impl Service {
         for (rollcall_id, course_id, course_title) in plans {
             let key = AutoRuntime::lms_key(rollcall_id);
             match self
-                .submit_lms_radar(rollcall_id, course_id, &course_title, None, None)
+                .submit_lms_radar(rollcall_id, course_id, &course_title, None, None, None)
                 .await
             {
                 Ok(_) => {
@@ -635,6 +635,7 @@ impl Service {
             cap_m,
             label,
             source,
+            None,
             None,
             session.classroom.as_deref(),
         )
@@ -797,6 +798,7 @@ impl Service {
                 label: point.label.clone(),
                 source: "last_success".into(),
                 fence_radius_m: None,
+                saved_point_id: point.saved_point_id.clone(),
             });
         }
         if let Some(point) = self.timetable_point(course_title) {
@@ -809,6 +811,67 @@ impl Service {
             label: fallback.name.clone(),
             source: "fallback".into(),
             fence_radius_m: Some(fallback.radius_m),
+            saved_point_id: None,
+        })
+    }
+
+    /// 列出全部手动定位并记录的签到坐标点（最新在前）。
+    pub fn list_saved_points(&self) -> Result<Vec<SavedPoint>, String> {
+        let database = self.database()?;
+        szu_core::migrations::db::run_sync(async move { database.list_saved_points().await })
+    }
+
+    /// 记录一次手动定位得到的坐标点，自动生成 `<课程名>-定位-{防重复序号}`。
+    pub fn save_located_point(
+        &self,
+        course_name: &str,
+        latitude: f64,
+        longitude: f64,
+        is_wgs84: bool,
+    ) -> Result<SavedPoint, String> {
+        if !latitude.is_finite()
+            || !longitude.is_finite()
+            || !(-90.0..=90.0).contains(&latitude)
+            || !(-180.0..=180.0).contains(&longitude)
+        {
+            return Err("定位坐标无效".into());
+        }
+        let (lat_gcj, lng_gcj) = if is_wgs84 {
+            geo::wgs84_to_gcj02(latitude, longitude)
+        } else {
+            (latitude, longitude)
+        };
+        let database = self.database()?;
+        let course = course_name.to_string();
+        szu_core::migrations::db::run_sync(async move {
+            database.save_point(&course, lat_gcj, lng_gcj).await
+        })
+    }
+
+    /// 删除指定已记录的定位点，并清理引用它的课程记忆。
+    pub fn delete_saved_point(&self, id: &str) -> Result<bool, String> {
+        let database = self.database()?;
+        let point_id = id.to_string();
+        szu_core::migrations::db::run_sync(async move {
+            database.delete_saved_point(&point_id).await
+        })
+    }
+
+    /// 已记录定位点 → GCJ-02 坐标点。
+    fn saved_point(&self, id: &str) -> Result<ResolvedPoint, String> {
+        let database = self.database()?;
+        let point_id = id.to_string();
+        let point = szu_core::migrations::db::run_sync(async move {
+            database.get_saved_point(&point_id).await
+        })?
+        .ok_or("所选定位点不存在或已被删除")?;
+        Ok(ResolvedPoint {
+            latitude: point.latitude_gcj02,
+            longitude: point.longitude_gcj02,
+            label: point.name,
+            source: "saved_point".into(),
+            fence_radius_m: None,
+            saved_point_id: Some(point.id),
         })
     }
 
@@ -824,6 +887,7 @@ impl Service {
             label: building.name.clone(),
             source: "timetable".into(),
             fence_radius_m: Some(building.radius_m),
+            saved_point_id: None,
         })
     }
 
@@ -858,6 +922,7 @@ impl Service {
             label: building.name.clone(),
             source: "timetable".into(),
             fence_radius_m: Some(building.radius_m),
+            saved_point_id: None,
         })
     }
 
@@ -880,10 +945,10 @@ impl Service {
         Ok(())
     }
 
-    /// 畅课雷达签到。定位来源三选一：`custom`（浏览器 WGS-84 读数或已转换的
-    /// GCJ-02 点，按 `custom_is_wgs84` 区分）、`building_id`（内置楼栋 GCJ-02），
-    /// 或全空走默认点解析链（上次成功 → 课表 → 兜底）。成功后把「用户选择的
-    /// 点」写入课程记忆。返回实际提交用的点（未加抖动）。
+    /// 畅课雷达签到。定位来源四选一：`building_id`（内置楼栋 GCJ-02）、
+    /// `saved_point_id`（已记录的手动定位点 GCJ-02）、`custom`（WGS-84 或 GCJ-02
+    /// 坐标，按 `custom_is_wgs84` 区分），或全空走默认点解析链（上次成功 → 课表 → 兜底）。
+    /// 成功后把「用户选择的点」写入课程记忆。返回实际提交用的点（未加抖动）。
     pub async fn submit_lms_radar(
         &self,
         rollcall_id: i64,
@@ -891,10 +956,12 @@ impl Service {
         course_title: &str,
         custom: Option<(f64, f64, bool)>,
         building_id: Option<i64>,
+        saved_point_id: Option<&str>,
     ) -> Result<ResolvedPoint, String> {
-        let resolved = match (building_id, custom) {
-            (Some(id), _) => self.building_point(id)?,
-            (None, Some((lat, lng, is_wgs84))) => {
+        let resolved = match (building_id, saved_point_id, custom) {
+            (Some(id), _, _) => self.building_point(id)?,
+            (None, Some(point_id), _) => self.saved_point(point_id)?,
+            (None, None, Some((lat, lng, is_wgs84))) => {
                 let (lat, lng) = if is_wgs84 {
                     geo::wgs84_to_gcj02(lat, lng)
                 } else {
@@ -906,9 +973,10 @@ impl Service {
                     label: "自定义定位".into(),
                     source: "last_success".into(),
                     fence_radius_m: None,
+                    saved_point_id: None,
                 }
             }
-            (None, None) => {
+            (None, None, None) => {
                 self.resolve_radar_point(&course_id.to_string(), course_title)
                     .await?
             }
@@ -934,11 +1002,12 @@ impl Service {
                 latitude: resolved.latitude,
                 longitude: resolved.longitude,
                 label: resolved.label.clone(),
-                source: if resolved.source == "last_success" {
-                    "geolocation".into()
-                } else {
-                    "building".into()
+                source: match resolved.source.as_str() {
+                    "saved_point" => "saved_point".into(),
+                    "last_success" => "geolocation".into(),
+                    _ => "building".into(),
                 },
+                saved_point_id: resolved.saved_point_id.clone(),
             },
         )
         .await
@@ -964,33 +1033,71 @@ impl Service {
         &self,
         course_name: &str,
         building_id: Option<i64>,
+        saved_point_id: Option<&str>,
         custom: Option<(f64, f64, bool)>,
         photo_b64: Option<&str>,
     ) -> Result<(), String> {
-        // 定位点：自定义（WGS-84 读数或 GCJ-02 点）或内置楼栋（GCJ-02）。
+        // 定位点：内置楼栋、已记录定位点、自定义坐标，或全空走默认点解析链。
         // 保存记忆用的「用户选择的点」与提交用的「抖动点」分开。
-        let (selected, cap_m, label, source) = match (building_id, custom) {
-            (Some(id), _) => {
-                let point = self.building_point(id)?;
-                let fence = point.fence_radius_m.unwrap_or(75) as f64;
-                ((point.latitude, point.longitude), fence, point.label, "building")
-            }
-            (None, Some((lat, lng, is_wgs84))) => {
-                let (lat, lng) = if is_wgs84 {
-                    geo::wgs84_to_gcj02(lat, lng)
-                } else {
-                    (lat, lng)
-                };
-                ((lat, lng), LMS_JITTER_CAP_M, "自定义定位".to_string(), "geolocation")
-            }
-            (None, None) => return Err("请选择签到地点".into()),
-        };
+        let (selected, cap_m, label, source, remembered_saved_id) =
+            match (building_id, saved_point_id, custom) {
+                (Some(id), _, _) => {
+                    let point = self.building_point(id)?;
+                    let fence = point.fence_radius_m.unwrap_or(75) as f64;
+                    ((point.latitude, point.longitude), fence, point.label, "building", None)
+                }
+                (None, Some(point_id), _) => {
+                    let point = self.saved_point(point_id)?;
+                    (
+                        (point.latitude, point.longitude),
+                        LMS_JITTER_CAP_M,
+                        point.label,
+                        "saved_point",
+                        point.saved_point_id,
+                    )
+                }
+                (None, None, Some((lat, lng, is_wgs84))) => {
+                    let (lat, lng) = if is_wgs84 {
+                        geo::wgs84_to_gcj02(lat, lng)
+                    } else {
+                        (lat, lng)
+                    };
+                    (
+                        (lat, lng),
+                        LMS_JITTER_CAP_M,
+                        "自定义定位".to_string(),
+                        "geolocation",
+                        None,
+                    )
+                }
+                (None, None, None) => {
+                    let point = self
+                        .resolve_radar_point(&szu_course_key(course_name), course_name)
+                        .await?;
+                    let fence = point.fence_radius_m.unwrap_or(75) as f64;
+                    let src = if point.saved_point_id.is_some() {
+                        "saved_point"
+                    } else if point.source == "last_success" {
+                        "geolocation"
+                    } else {
+                        "building"
+                    };
+                    (
+                        (point.latitude, point.longitude),
+                        fence,
+                        point.label,
+                        src,
+                        point.saved_point_id,
+                    )
+                }
+            };
         self.submit_szu_at(
             course_name,
             selected,
             cap_m,
             label,
             source,
+            remembered_saved_id,
             photo_b64,
             None,
         )
@@ -1006,6 +1113,7 @@ impl Service {
         cap_m: f64,
         label: String,
         source: &str,
+        saved_point_id: Option<String>,
         photo_b64: Option<&str>,
         expected_classroom: Option<&str>,
     ) -> Result<(), String> {
@@ -1144,6 +1252,7 @@ impl Service {
                 longitude: selected.1,
                 label,
                 source: source.to_string(),
+                saved_point_id,
             },
         )
         .await

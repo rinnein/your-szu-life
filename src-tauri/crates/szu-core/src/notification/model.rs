@@ -16,8 +16,6 @@ pub enum TodoKind {
     UoocExam,
     UoocHomework,
     UoocCourseEnd,
-    /// UOOC 测验提交遇验证码/AFS：需要用户到官网手动完成验证并提交（答案是否暂存以各测验提示为准）。
-    UoocCaptchaRequired,
     LmsHomework,
     ElectricityOutage,
     EvaluationPending,
@@ -31,7 +29,6 @@ impl TodoKind {
             Self::UoocExam => "uooc-exam",
             Self::UoocHomework => "uooc-homework",
             Self::UoocCourseEnd => "uooc-course-end",
-            Self::UoocCaptchaRequired => "uooc-captcha-required",
             Self::LmsHomework => "lms-homework",
             Self::ElectricityOutage => "electricity-outage",
             Self::EvaluationPending => "evaluation-pending",

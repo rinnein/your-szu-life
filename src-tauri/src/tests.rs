@@ -90,13 +90,17 @@ fn command_names_match_handlers_manifest_and_local_permissions() {
     assert_eq!(commands, permissions);
 }
 
-/// 扫码取景器只需要相机；麦克风、屏幕共享等仍交给各平台默认行为。
+/// 扫码取景器与签到定位需要相机和地理位置权限；麦克风、屏幕共享等仍交给各平台默认行为。
 #[test]
-fn webview_permission_allows_camera_only() {
+fn webview_permission_allows_camera_and_geolocation_only() {
     use tauri::webview::{PermissionKind, PermissionResponse};
 
     assert_eq!(
         crate::app::webview_permission(PermissionKind::Camera),
+        PermissionResponse::Allow
+    );
+    assert_eq!(
+        crate::app::webview_permission(PermissionKind::Geolocation),
         PermissionResponse::Allow
     );
     assert_eq!(

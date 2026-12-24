@@ -103,6 +103,13 @@ pub fn list_available_resources() -> Vec<Resource> {
                 "返回畅课雷达自动签到与 SZU（实验性）签到提醒/自动签到总开关（默认关闭）",
             )
             .with_mime_type("application/json"),
+        Resource::new(
+            "your-szu-life://data/signin/saved-points",
+            "signin_saved_points",
+        )
+        .with_title("签到已记录定位点")
+        .with_description("返回用户手动定位并记录的签到坐标点列表（<课程名>-定位-{防重复序号}）")
+        .with_mime_type("application/json"),
         Resource::new("your-szu-life://data/timetable", "timetable")
             .with_title("课表快照")
             .with_description(
@@ -120,7 +127,7 @@ pub fn list_available_resources() -> Vec<Resource> {
             "todos_notification_settings",
         )
         .with_title("待办提醒配置")
-        .with_description("返回待办提醒九个注册项开关与提前量列表（分钟）")
+        .with_description("返回待办提醒八个注册项开关与提前量列表（分钟）")
         .with_mime_type("application/json"),
         Resource::new(
             "your-szu-life://data/notification/settings",
@@ -362,6 +369,14 @@ pub async fn read_resource_by_uri(
                     .unwrap_or_else(|_| "{}".to_string())
             } else {
                 "{}".to_string()
+            }
+        }
+        "your-szu-life://data/signin/saved-points" => {
+            if let Ok(service) = szu_signin::signin::service(app) {
+                serde_json::to_string_pretty(&service.list_saved_points().unwrap_or_default())
+                    .unwrap_or_else(|_| "[]".to_string())
+            } else {
+                "[]".to_string()
             }
         }
         "your-szu-life://data/timetable" => {

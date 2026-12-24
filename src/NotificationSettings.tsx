@@ -19,7 +19,6 @@ export interface TodoNotificationConfig {
   uoocExam: boolean;
   uoocHomework: boolean;
   uoocCourseEnd: boolean;
-  uoocCaptchaRequired: boolean;
   lmsHomework: boolean;
   electricityOutage: boolean;
   evaluationPending: boolean;
@@ -51,7 +50,6 @@ const DEFAULT_TODO_CONFIG: TodoNotificationConfig = {
   uoocExam: true,
   uoocHomework: true,
   uoocCourseEnd: true,
-  uoocCaptchaRequired: true,
   lmsHomework: true,
   electricityOutage: true,
   evaluationPending: true,

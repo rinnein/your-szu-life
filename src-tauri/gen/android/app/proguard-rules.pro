@@ -34,6 +34,7 @@
 -keep class in.rinne.your_szu_life.UoocTaskService { public *; }
 -keep class in.rinne.your_szu_life.StorageDirectoryBridge { public *; }
 -keep class in.rinne.your_szu_life.PermissionBridge { public *; }
+-keep class in.rinne.your_szu_life.LocationBridge { public *; }
 -keep class in.rinne.your_szu_life.LogFileBridge { public *; }
 -keep class in.rinne.your_szu_life.CalendarBridge { public *; }
 -keep class in.rinne.your_szu_life.MainActivity {

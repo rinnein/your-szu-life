@@ -402,6 +402,7 @@ mod tests {
             label: "致理楼".into(),
             source: "fallback".into(),
             fence_radius_m: Some(130),
+            saved_point_id: None,
         };
         let (lat, lng, label, radius) = szu_auto_point(&resolved, &session()).unwrap();
         assert!(lat > 20.0 && lng > 110.0, "应替换成真实楼栋坐标");
@@ -414,6 +415,7 @@ mod tests {
             label: "上次定位".into(),
             source: "last_success".into(),
             fence_radius_m: None,
+            saved_point_id: None,
         };
         let (lat, lng, _, radius) = szu_auto_point(&custom, &session()).unwrap();
         assert_eq!((lat, lng), (22.5, 113.9));

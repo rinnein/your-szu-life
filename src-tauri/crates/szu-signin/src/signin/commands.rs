@@ -7,7 +7,8 @@ use super::*;
 use tauri::WebviewWindow;
 
 use super::automation::SigninAutomationSettings;
-use model::{Building, LastPhotoView, QwStatusView, ResolvedPoint, TimetableCache};
+use model::{Building, LastPhotoView, QwStatusView, ResolvedPoint, SavedPoint, TimetableCache};
+use szu_core::location::LocationOutcome;
 
 fn local(window: &WebviewWindow) -> Result<(), String> {
     if !(window.label() == "main" || window.label().starts_with("feature-")) {
@@ -23,6 +24,52 @@ pub async fn signin_get_buildings(
 ) -> Result<Vec<Building>, String> {
     local(&window)?;
     Ok(buildings::builtin().to_vec())
+}
+
+#[tauri::command]
+pub async fn signin_get_current_location(
+    window: WebviewWindow,
+    _app: tauri::AppHandle,
+) -> Result<LocationOutcome, String> {
+    local(&window)?;
+    szu_core::location::current_location().await
+}
+
+#[tauri::command]
+pub async fn signin_list_saved_points(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<Vec<SavedPoint>, String> {
+    local(&window)?;
+    service(&app)?.list_saved_points()
+}
+
+#[tauri::command]
+pub async fn signin_save_point(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    course_name: String,
+    latitude: f64,
+    longitude: f64,
+    is_wgs84: Option<bool>,
+) -> Result<SavedPoint, String> {
+    local(&window)?;
+    service(&app)?.save_located_point(
+        &course_name,
+        latitude,
+        longitude,
+        is_wgs84.unwrap_or(true),
+    )
+}
+
+#[tauri::command]
+pub async fn signin_delete_saved_point(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<bool, String> {
+    local(&window)?;
+    service(&app)?.delete_saved_point(&id)
 }
 
 #[tauri::command]
@@ -89,6 +136,7 @@ pub async fn signin_submit_lms_radar(
     course_id: i64,
     course_title: String,
     building_id: Option<i64>,
+    saved_point_id: Option<String>,
     custom_latitude: Option<f64>,
     custom_longitude: Option<f64>,
     // 自定义坐标是否为 WGS-84（浏览器定位读数）；false 表示已是 GCJ-02
@@ -101,7 +149,14 @@ pub async fn signin_submit_lms_radar(
         _ => None,
     };
     service(&app)?
-        .submit_lms_radar(rollcall_id, course_id, &course_title, custom, building_id)
+        .submit_lms_radar(
+            rollcall_id,
+            course_id,
+            &course_title,
+            custom,
+            building_id,
+            saved_point_id.as_deref(),
+        )
         .await
 }
 
@@ -143,6 +198,7 @@ pub async fn signin_submit_szu(
     app: tauri::AppHandle,
     course_name: String,
     building_id: Option<i64>,
+    saved_point_id: Option<String>,
     custom_latitude: Option<f64>,
     custom_longitude: Option<f64>,
     custom_is_wgs84: Option<bool>,
@@ -154,7 +210,13 @@ pub async fn signin_submit_szu(
         _ => None,
     };
     service(&app)?
-        .submit_szu(&course_name, building_id, custom, photo_b64.as_deref())
+        .submit_szu(
+            &course_name,
+            building_id,
+            saved_point_id.as_deref(),
+            custom,
+            photo_b64.as_deref(),
+        )
         .await
 }
 

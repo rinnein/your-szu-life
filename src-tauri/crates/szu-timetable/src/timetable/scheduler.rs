@@ -288,14 +288,30 @@ async fn sync_android(
 }
 
 fn checkin_payload(item: &CheckinTodoItem) -> NotificationPayload {
-    let details = item
+    let failure = item
         .subtitle
         .as_deref()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or("探测到新的点名，请尽快前往签到页处理。");
-    NotificationPayload::new(NotificationCategory::Timetable, &item.title, details)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match failure {
+        Some(reason) => {
+            let course = item.title.strip_suffix(" 签到").unwrap_or(&item.title);
+            NotificationPayload::new(
+                NotificationCategory::Timetable,
+                format!("{course} 自动签到失败"),
+                reason,
+            )
+            .route(item.route.clone())
+            .action_label("手动签到")
+        }
+        None => NotificationPayload::new(
+            NotificationCategory::Timetable,
+            &item.title,
+            "探测到新的点名，请尽快前往签到页处理。",
+        )
         .route(item.route.clone())
-        .action_label("去签到")
+        .action_label("去签到"),
+    }
 }
 
 fn dispatch_checkin(app: &AppHandle, item: &CheckinTodoItem) {
@@ -376,10 +392,12 @@ mod tests {
             route: "/study/signin?tab=szu".into(),
         };
         let payload = checkin_payload(&item);
+        assert_eq!(payload.title, "高等数学 自动签到失败");
         assert_eq!(
             payload.body,
             "没有为该课程保存签到照片，自动签到已跳过。"
         );
+        assert_eq!(payload.action_label.as_deref(), Some("手动签到"));
         assert_eq!(
             payload.route.as_deref(),
             Some("/study/signin?tab=szu")
@@ -389,9 +407,12 @@ mod tests {
             subtitle: None,
             ..item
         };
+        let plain_payload = checkin_payload(&plain);
+        assert_eq!(plain_payload.title, "高等数学 签到");
         assert_eq!(
-            checkin_payload(&plain).body,
+            plain_payload.body,
             "探测到新的点名，请尽快前往签到页处理。"
         );
+        assert_eq!(plain_payload.action_label.as_deref(), Some("去签到"));
     }
 }

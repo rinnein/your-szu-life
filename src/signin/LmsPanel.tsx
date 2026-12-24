@@ -24,11 +24,14 @@ import {
   rollcallStatusLabel,
   type RollcallItem,
 } from "./types";
-import type { Building } from "./types";
+import type { Building, SavedPoint } from "./types";
 
 interface LmsPanelProps {
   buildings: Building[];
   buildingsFailed?: boolean;
+  savedPoints: SavedPoint[];
+  onPointSaved: (point: SavedPoint) => void;
+  onPointDeleted: (id: string) => void;
   initialCourse?: string;
   open?: boolean;
   refreshNonce: number;
@@ -46,6 +49,9 @@ const checkedOf = (event: any): boolean => Boolean(event.detail?.checked ?? even
 export function LmsPanel({
   buildings,
   buildingsFailed,
+  savedPoints,
+  onPointSaved,
+  onPointDeleted,
   initialCourse,
   open,
   refreshNonce,
@@ -242,6 +248,9 @@ export function LmsPanel({
           item={active}
           buildings={buildings}
           buildingsFailed={buildingsFailed}
+          savedPoints={savedPoints}
+          onPointSaved={onPointSaved}
+          onPointDeleted={onPointDeleted}
           shareState={share.state}
           shareActions={share}
           onClose={closeDialog}

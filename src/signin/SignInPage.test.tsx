@@ -102,6 +102,14 @@ function todaySession() {
 }
 
 let submitted: Array<{ command: string; args: Record<string, unknown> }>;
+let savedPointsStore: Array<{
+  id: string;
+  name: string;
+  courseName: string;
+  latitudeGcj02: number;
+  longitudeGcj02: number;
+  createdAtMs: number;
+}>;
 type MockChannel = { onmessage: ((message: unknown) => void) | null };
 /** 最近一次订阅到的共享房间事件通道（测试可用它模拟后端推送）。 */
 let shareChannel: MockChannel | null = null;
@@ -116,6 +124,46 @@ function defaultInvoke(command: string, args?: unknown): Promise<unknown> {
       return Promise.resolve({ steps: [], needsSetup: false, currentStep: null });
     case "signin_get_buildings":
       return Promise.resolve(buildings);
+    case "signin_list_saved_points":
+      return Promise.resolve([...savedPointsStore]);
+    case "signin_get_current_location":
+      return Promise.resolve({
+        status: "ok",
+        latitude: 22.5256,
+        longitude: 113.9351,
+        accuracyM: 6,
+        provider: "gps",
+        isWgs84: true,
+      });
+    case "signin_save_point": {
+      const input = (args ?? {}) as Record<string, unknown>;
+      submitted.push({ command, args: input });
+      const courseName = String(input.courseName ?? "").trim() || "签到";
+      const prefix = `${courseName}-定位-`;
+      const maxSeq = savedPointsStore.reduce((max, item) => {
+        if (!item.name.startsWith(prefix)) return max;
+        const n = Number.parseInt(item.name.slice(prefix.length), 10);
+        return Number.isFinite(n) && n > max ? n : max;
+      }, 0);
+      const created = {
+        id: `pt-${maxSeq + 1}`,
+        name: `${prefix}${maxSeq + 1}`,
+        courseName,
+        latitudeGcj02: Number(input.latitude) + 0.002,
+        longitudeGcj02: Number(input.longitude) + 0.005,
+        createdAtMs: Date.now(),
+      };
+      savedPointsStore = [created, ...savedPointsStore];
+      return Promise.resolve(created);
+    }
+    case "signin_delete_saved_point": {
+      const input = (args ?? {}) as Record<string, unknown>;
+      submitted.push({ command, args: input });
+      const id = String(input.id ?? "");
+      const before = savedPointsStore.length;
+      savedPointsStore = savedPointsStore.filter((item) => item.id !== id);
+      return Promise.resolve(savedPointsStore.length !== before);
+    }
     case "signin_get_qw_status":
       return Promise.resolve({ state: "ready", message: "" });
     case "signin_get_lms_rollcalls":
@@ -169,6 +217,7 @@ function defaultInvoke(command: string, args?: unknown): Promise<unknown> {
 
 function setupInvoke() {
   submitted = [];
+  savedPointsStore = [];
   shareChannel = null;
   vi.mocked(invoke).mockImplementation(defaultInvoke as unknown as typeof invoke);
 }
@@ -540,4 +589,107 @@ it("saves a picked SZU photo without submitting a check-in", async () => {
   expect(entry.args.courseName).toBe("概率论与数理统计");
   expect(entry.args.photoB64).toBe("YWJj");
   expect(submitted.some((item) => item.command === "signin_submit_szu")).toBe(false);
+}, 15000);
+
+it("locates via native GPS, saves numbered point, submits with savedPointId, and allows deleting", async () => {
+  await mount("/study/signin");
+  fireEvent.click(await screen.findByText("概率论与数理统计"));
+  expect(await screen.findByTestId("point-label")).toHaveTextContent("致理楼");
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "定位当前位置" }));
+  });
+  await waitFor(() => {
+    expect(screen.getByTestId("point-label")).toHaveTextContent("概率论与数理统计-定位-1");
+  });
+  const savedCall = submitted.find((item) => item.command === "signin_save_point")!;
+  expect(savedCall.args.courseName).toBe("概率论与数理统计");
+  expect(savedCall.args.isWgs84).toBe(true);
+
+  // 再次定位会生成递增序号，避免重名。
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "定位当前位置" }));
+  });
+  await waitFor(() => {
+    expect(screen.getByTestId("point-label")).toHaveTextContent("概率论与数理统计-定位-2");
+  });
+
+  // 提交雷达签到携带刚记录的 savedPointId。
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "提交" }));
+  });
+  await waitFor(() => {
+    expect(submitted.some((entry) => entry.command === "signin_submit_lms_radar")).toBe(true);
+  });
+  const submitCall = submitted.find((item) => item.command === "signin_submit_lms_radar")!;
+  expect(submitCall.args.savedPointId).toBe("pt-2");
+
+  // 重新打开对话框并删除定位点：列表移除该项。
+  fireEvent.click(await screen.findByText("概率论与数理统计"));
+  const deleteBtn = await screen.findByRole("button", {
+    name: "删除定位点 概率论与数理统计-定位-2",
+  });
+  await act(async () => {
+    fireEvent.click(deleteBtn);
+  });
+  await waitFor(() => {
+    expect(
+      submitted.some(
+        (entry) => entry.command === "signin_delete_saved_point" && entry.args.id === "pt-2",
+      ),
+    ).toBe(true);
+  });
+  await waitFor(() => {
+    expect(
+      screen.queryByRole("button", { name: "删除定位点 概率论与数理统计-定位-2" }),
+    ).not.toBeInTheDocument();
+  });
+}, 15000);
+
+it("falls back to browser geolocation on desktop when native GPS is unsupported", async () => {
+  const getCurrentPosition = vi.fn((success: PositionCallback) => {
+    success({
+      coords: {
+        latitude: 22.53,
+        longitude: 113.93,
+        accuracy: 12,
+        altitude: null,
+        altitudeAccuracy: null,
+        heading: null,
+        speed: null,
+        toJSON: () => ({}),
+      },
+      timestamp: Date.now(),
+      toJSON: () => ({}),
+    } as GeolocationPosition);
+  });
+  const originalGeo = navigator.geolocation;
+  Object.defineProperty(navigator, "geolocation", {
+    configurable: true,
+    value: { getCurrentPosition },
+  });
+  vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
+    if (command === "signin_get_current_location") {
+      return { status: "unsupported" };
+    }
+    return defaultInvoke(command, args);
+  });
+
+  try {
+    await mount("/study/signin");
+    fireEvent.click(await screen.findByText("概率论与数理统计"));
+    await screen.findByTestId("point-label");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "定位当前位置" }));
+    });
+    await waitFor(() => {
+      expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("point-label")).toHaveTextContent("概率论与数理统计-定位-1");
+    });
+  } finally {
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: originalGeo,
+    });
+  }
 }, 15000);

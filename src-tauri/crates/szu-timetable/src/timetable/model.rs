@@ -301,10 +301,13 @@ pub fn plan_desktop_class_reminders(
     pending
 }
 
+const CHECKIN_FAILURE_SUFFIX: &str = "|failure";
+
 /// 新的待签点名各提醒一次；`complete` 为真且条目消失时清理记录。
 ///
 /// 普通待签条目受 `timetable.checkin` 控制；带失败原因（自动签到失败/缺照片
-/// 跳过）的条目受 `timetable.checkin_failure` 控制，两者互不替代。
+/// 跳过）的条目受 `timetable.checkin_failure` 控制，两者使用独立的去重键，
+/// 避免已发过普通待签提醒后吞掉后续的自动签到失败提醒。
 pub fn plan_checkin_reminders(
     view: &CheckinView,
     settings: &NotificationSettings,
@@ -317,9 +320,10 @@ pub fn plan_checkin_reminders(
         state
             .checkin_first_seen
             .retain(|id, _| ids.contains(id.as_str()));
-        state
-            .checkin_notified
-            .retain(|id, _| ids.contains(id.as_str()));
+        state.checkin_notified.retain(|key, _| {
+            let base = key.strip_suffix(CHECKIN_FAILURE_SUFFIX).unwrap_or(key);
+            ids.contains(base)
+        });
     }
     if !settings.enabled {
         return Vec::new();
@@ -330,13 +334,18 @@ pub fn plan_checkin_reminders(
             .checkin_first_seen
             .entry(item.id.clone())
             .or_insert(now);
-        if state.checkin_notified.contains_key(&item.id) {
-            continue;
-        }
         let failure = item
             .subtitle
             .as_deref()
             .is_some_and(|value| !value.trim().is_empty());
+        let notify_key = if failure {
+            format!("{}{CHECKIN_FAILURE_SUFFIX}", item.id)
+        } else {
+            item.id.clone()
+        };
+        if state.checkin_notified.contains_key(&notify_key) {
+            continue;
+        }
         let enabled = if failure {
             settings.timetable.checkin_failure
         } else {
@@ -346,7 +355,10 @@ pub fn plan_checkin_reminders(
             // 开关关闭时不写 notified：之后重新开启仍会提醒。
             continue;
         }
-        state.checkin_notified.insert(item.id.clone(), now);
+        state.checkin_notified.insert(notify_key, now);
+        if failure {
+            state.checkin_notified.entry(item.id.clone()).or_insert(now);
+        }
         pending.push(item.clone());
     }
     pending
@@ -478,6 +490,42 @@ mod tests {
         };
         let mut state = ReminderState::default();
         assert!(plan_checkin_reminders(&view, &settings, 1_000, &mut state).is_empty());
+    }
+
+    #[test]
+    fn failure_still_notifies_after_generic_checkin_was_notified() {
+        let settings = NotificationSettings::default();
+        let mut state = ReminderState::default();
+
+        // 先作为普通待签提醒过一次。
+        let plain = CheckinView {
+            items: vec![checkin("a")],
+            complete: true,
+        };
+        assert_eq!(
+            plan_checkin_reminders(&plain, &settings, 1_000, &mut state).len(),
+            1
+        );
+
+        // 随后自动签到失败：必须继续发出失败提醒，而不是被普通提醒的去重键吞掉。
+        let failed = CheckinView {
+            items: vec![failure_checkin("a")],
+            complete: true,
+        };
+        let fired = plan_checkin_reminders(&failed, &settings, 2_000, &mut state);
+        assert_eq!(fired.len(), 1);
+        assert!(fired[0].subtitle.is_some());
+
+        // 同一失败状态不重复轰炸。
+        assert!(plan_checkin_reminders(&failed, &settings, 3_000, &mut state).is_empty());
+
+        // 点名关闭后两类去重键一并清理。
+        let closed = CheckinView {
+            items: Vec::new(),
+            complete: true,
+        };
+        plan_checkin_reminders(&closed, &settings, 4_000, &mut state);
+        assert!(state.checkin_notified.is_empty());
     }
 
     #[test]

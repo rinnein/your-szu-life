@@ -111,17 +111,22 @@ fn update(service: &Service, ctx: &Context, edit: impl FnOnce(&mut QuizState)) {
         ) && q.notified != tag
         {
             q.notified = tag;
-            Some(format!("{}：{}", q.title, q.message))
+            let title = if captcha_required(q) {
+                "UOOC 验证码待手动提交"
+            } else {
+                "UOOC 刷课需要人工处理"
+            };
+            Some((title, format!("{}：{}", q.title, q.message)))
         } else {
             None
         };
         service.publish(&mut r);
     }
-    if let (Some(app), Some(body)) = (&service.app, notify) {
+    if let (Some(app), Some((title, body))) = (&service.app, notify) {
         let route = format!("/study/uooc?tab=courses&course={}", ctx.cid);
         let payload = szu_core::notification::NotificationPayload::new(
             szu_core::notification::NotificationCategory::Uooc,
-            "UOOC 刷课需要人工处理",
+            title,
             body,
         )
         .route(route)
@@ -715,7 +720,7 @@ async fn submit(
         return Err(Error::Unauthorized);
     }
     // 验证码/AFS 业务错误不能再按「提交成功但结果不确定」轮询 5×2s：
-    // 先把答案暂存为官网草稿，再标记 Manual，供首页 Banner/todos 提示批量手动完成。
+    // 先把答案暂存为官网草稿，再标记 Manual，通过 UOOC 正常通知渠道与页面 Banner 提示手动完成。
     if let Err(ref e) = sent {
         if e.is_captcha_required() {
             // 暂存结果决定文案：只有真正写入官网草稿才能声称「答案已自动暂存到官网」；

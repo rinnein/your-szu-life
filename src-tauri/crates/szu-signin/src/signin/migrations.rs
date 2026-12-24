@@ -18,4 +18,16 @@ pub static SIGNIN_MIGRATIONS: MigrationSet = MigrationSet::new(&[
             updated_at_ms INTEGER NOT NULL
         );",
     ),
+    MigrationFile::new(
+        2,
+        "0002_saved_points.sql",
+        "CREATE TABLE IF NOT EXISTS saved_point_records (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            course_name TEXT NOT NULL,
+            latitude_gcj02 REAL NOT NULL,
+            longitude_gcj02 REAL NOT NULL,
+            created_at_ms INTEGER NOT NULL
+        );",
+    ),
 ]);

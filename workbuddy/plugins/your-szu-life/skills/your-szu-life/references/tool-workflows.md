@@ -76,7 +76,7 @@ UOOC 未登录时，`ensure --need uooc` 会打开 `/study/uooc`，让用户点�
 ## 畅课 / 签到 / 巡课
 
 - 畅课待办/通知：`lms_get_todos`、`lms_get_notifications`
-- 签到：`signin_get_timetable`、`signin_list_pending`、`signin_submit_number`、`signin_submit_radar`；自动化设置：`signin_get_automation_settings` / `signin_set_automation_settings`
+- 签到：`signin_get_timetable`、`signin_list_pending`、`signin_submit_number`、`signin_submit_radar`；已记录定位点：`signin_list_saved_points` / `signin_save_point` / `signin_delete_saved_point`；自动化设置：`signin_get_automation_settings` / `signin_set_automation_settings`
 - 签到房间分享：`signin_share_number`
 - 巡课：`jxxk_list_semesters`、`jxxk_list_courses`、`jxxk_list_lessons`、`jxxk_get_lesson_streams`、`jxxk_get_play_urls`、`jxxk_get_live_stream`、`jxxk_get_download_urls`、`jxxk_list_downloads`、`jxxk_pause_download`、`jxxk_download_resume`、`jxxk_remove_download`
 
@@ -103,6 +103,7 @@ UOOC 未登录时，`ensure --need uooc` 会打开 `/study/uooc`，让用户点�
 - `your-szu-life://data/uooc/courses`（完整 UOOC 快照，含 session/user）
 - `your-szu-life://data/uooc/exam-buffer`（待确认的 MCP 建议答案缓冲区）
 - `your-szu-life://data/todos`、`your-szu-life://data/enrollment/timetable`、`your-szu-life://data/enrollment/grades`、`your-szu-life://data/enrollment/exams`
+- `your-szu-life://data/signin/pending`、`your-szu-life://data/signin/timetable`、`your-szu-life://data/signin/settings`、`your-szu-life://data/signin/saved-points`
 - `your-szu-life://data/evaluation/pending`（学生评教待评清单）
 - `your-szu-life://data/network/status`、`your-szu-life://data/electricity/status`
 - `your-szu-life://data/mesh/status`、`your-szu-life://data/sync/status`

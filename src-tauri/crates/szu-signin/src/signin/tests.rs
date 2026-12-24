@@ -130,6 +130,7 @@ async fn resolve_radar_point_prefers_memory_then_timetable_then_fallback() {
                 longitude: 113.9,
                 label: "浏览器定位".into(),
                 source: "geolocation".into(),
+                saved_point_id: None,
             },
         )
         .await
@@ -140,6 +141,43 @@ async fn resolve_radar_point_prefers_memory_then_timetable_then_fallback() {
         .unwrap();
     assert_eq!(point.source, "last_success");
     assert!((point.latitude - 22.5).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn save_and_delete_located_point_converts_wgs84_and_numbers_uniquely() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite");
+    let service = Service::with_bases(
+        None,
+        test_credentials(),
+        path,
+        "http://127.0.0.1:1/".into(),
+        "http://127.0.0.2:1/".into(),
+    )
+    .unwrap();
+
+    // 非法坐标被拒绝。
+    assert!(service
+        .save_located_point("高等数学", 99.0, 113.9, true)
+        .is_err());
+
+    // WGS-84 读数保存时转换为 GCJ-02，且生成递增名称。
+    let p1 = service
+        .save_located_point("高等数学", 22.5256, 113.9351, true)
+        .unwrap();
+    assert_eq!(p1.name, "高等数学-定位-1");
+    assert!((p1.latitude_gcj02 - 22.5256).abs() > 1e-4);
+    assert!((p1.longitude_gcj02 - 113.9351).abs() > 1e-4);
+
+    let p2 = service
+        .save_located_point("高等数学", 22.528, 113.94, false)
+        .unwrap();
+    assert_eq!(p2.name, "高等数学-定位-2");
+    assert!((p2.latitude_gcj02 - 22.528).abs() < 1e-9);
+
+    assert_eq!(service.list_saved_points().unwrap().len(), 2);
+    assert!(service.delete_saved_point(&p1.id).unwrap());
+    assert_eq!(service.list_saved_points().unwrap().len(), 1);
 }
 
 #[tokio::test]

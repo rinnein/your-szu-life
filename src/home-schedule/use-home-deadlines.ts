@@ -12,7 +12,6 @@ type TodoKind =
   | "uooc-exam"
   | "uooc-homework"
   | "uooc-course-end"
-  | "uooc-captcha-required"
   | "lms-homework"
   | "evaluation-pending"
   | "exam-schedule";
@@ -24,7 +23,6 @@ const CATEGORY_BY_KIND: Record<TodoKind, ScheduleCategory> = {
   "uooc-exam": "uooc-exam",
   "uooc-homework": "uooc-homework",
   "uooc-course-end": "uooc-course-end",
-  "uooc-captcha-required": "uooc-captcha",
   "lms-homework": "lms-homework",
   "evaluation-pending": "evaluation-pending",
   "exam-schedule": "exam-schedule",

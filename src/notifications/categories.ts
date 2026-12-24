@@ -7,7 +7,6 @@ import {
   LuCode,
   LuFileText,
   LuGraduationCap,
-  LuTriangleAlert,
   LuWifi,
   LuZap,
 } from "react-icons/lu";
@@ -21,7 +20,7 @@ import {
  * 待办类通知不在这个扁平列表里：它由下面的 `TODO_NOTIFICATION_ITEMS`
  * 按注册项单独管理，避免与 UOOC 的非截止通知混在一起。
  */
-export type NotificationCategory = "campus_network" | "enrollment" | "uooc" | "todo";
+export type NotificationCategory = "campus_network" | "enrollment" | "uooc" | "todo" | "timetable";
 
 export type NotificationConfigKey = "campusNetwork" | "enrollment" | "uooc";
 
@@ -57,7 +56,7 @@ export const NOTIFICATION_CATEGORIES: readonly NotificationCategoryMeta[] = [
     configKey: "uooc",
     title: "优课联盟 (UOOC)",
     description:
-      "自动刷课在闯关模式下被测验打断、需要人工确认或接管时发送提醒（新测验/作业/考试的提醒见「待办提醒」）",
+      "自动刷课被测验打断、测验提交遇验证码待手动完成等需要人工介入时发送提醒（新测验/作业/考试的截止提醒见「待办提醒」）",
     icon: LuBookOpen,
     severity: "info",
   },
@@ -69,7 +68,6 @@ export type TodoConfigKey =
   | "uoocExam"
   | "uoocHomework"
   | "uoocCourseEnd"
-  | "uoocCaptchaRequired"
   | "lmsHomework"
   | "electricityOutage"
   | "evaluationPending"
@@ -106,12 +104,6 @@ export const TODO_NOTIFICATION_ITEMS: readonly TodoNotificationItemMeta[] = [
     title: "UOOC 结课",
     description: "UOOC 课程结课日期提醒",
     icon: LuGraduationCap,
-  },
-  {
-    key: "uoocCaptchaRequired",
-    title: "UOOC 验证码待手动提交",
-    description: "测验提交遇验证码需要手动完成时提醒用户到官网处理（按当天截止）",
-    icon: LuTriangleAlert,
   },
   {
     key: "lmsHomework",
@@ -167,5 +159,5 @@ const CATEGORY_META = new Map<string, NotificationCategoryMeta>(
 /** 后端已按分类开关过滤，这里只决定前台 Snackbar 用 info 还是 warning。 */
 export function notificationSeverity(category: string, title = "", body = ""): "info" | "warning" {
   if (CATEGORY_META.get(category)?.severity === "warning") return "warning";
-  return /失败|不足/.test(`${title}${body}`) ? "warning" : "info";
+  return /失败|不足|验证码/.test(`${title}${body}`) ? "warning" : "info";
 }

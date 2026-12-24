@@ -37,14 +37,34 @@ pub struct SubmitRadarParams {
     pub course_id: i64,
     /// 课程名称（用于从课表缓存解析课程楼栋位置）
     pub course_title: String,
-    /// 内置楼栋 ID（signin_get_buildings 返回；与自定义坐标二选一）
+    /// 内置楼栋 ID（signin_get_buildings 返回；与已记录定位点/自定义坐标互斥）
     pub building_id: Option<i64>,
-    /// 自定义纬度（浏览器定位读数为 WGS-84；缺省走默认点解析链）
+    /// 已记录的手动定位点 ID（来自 signin_list_saved_points，已存为 GCJ-02）
+    pub saved_point_id: Option<String>,
+    /// 自定义纬度（WGS-84 读数；缺省走默认点解析链）
     pub custom_latitude: Option<f64>,
-    /// 自定义经度（浏览器定位读数为 WGS-84；缺省走默认点解析链）
+    /// 自定义经度（WGS-84 读数；缺省走默认点解析链）
     pub custom_longitude: Option<f64>,
     /// 自定义坐标是否为 WGS-84（默认 true）
     pub custom_is_wgs84: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
+pub struct SavePointParams {
+    /// 课程名称（用于自动命名 `<课程名>-定位-{防重复序号}`）
+    pub course_name: String,
+    /// 纬度
+    pub latitude: f64,
+    /// 经度
+    pub longitude: f64,
+    /// 输入坐标是否为 WGS-84（默认 true；false 表示已是 GCJ-02）
+    pub is_wgs84: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
+pub struct DeleteSavedPointParams {
+    /// 要删除的已记录定位点 ID（来自 signin_list_saved_points）
+    pub id: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
@@ -131,7 +151,7 @@ impl UnifiedSzuMcpService {
 
     #[tool(
         name = "signin_submit_radar",
-        description = "提交畅课雷达（GPS）签到：解析默认点（上次成功定位 → 课表课程楼栋 → 致理楼兜底）或自定义坐标（WGS-84 自动转 GCJ-02），以圆心外扩 0-150m 的随机偏移仿真真实定位后提交"
+        description = "提交畅课雷达（GPS）签到：支持内置楼栋、已记录定位点（saved_point_id）、自定义坐标（WGS-84 自动转 GCJ-02）或默认解析链（上次成功定位 → 课表课程楼栋 → 致理楼兜底），以圆心外扩 0-150m 的随机偏移仿真真实定位后提交"
     )]
     pub async fn signin_submit_radar(
         &self,
@@ -148,9 +168,49 @@ impl UnifiedSzuMcpService {
                 &params.course_title,
                 custom,
                 params.building_id,
+                params.saved_point_id.as_deref(),
             )
             .await?;
         serde_json::to_string_pretty(&resolved).map_err(|e| format!("序列化失败: {e}"))
+    }
+
+    #[tool(
+        name = "signin_list_saved_points",
+        description = "列出用户手动定位并记录的全部签到坐标点（名称形如 `<课程名>-定位-{防重复序号}`，坐标为 GCJ-02）。对应资源 your-szu-life://data/signin/saved-points"
+    )]
+    pub async fn signin_list_saved_points(&self) -> Result<String, String> {
+        let points = signin::service(&self.app)?.list_saved_points()?;
+        serde_json::to_string_pretty(&points).map_err(|e| format!("序列化失败: {e}"))
+    }
+
+    #[tool(
+        name = "signin_save_point",
+        description = "保存一个手动定位坐标点，按 `<课程名>-定位-{防重复序号}` 自动命名（WGS-84 自动转 GCJ-02）并持久化供后续雷达/SZU 签到选用"
+    )]
+    pub async fn signin_save_point(
+        &self,
+        Parameters(params): Parameters<SavePointParams>,
+    ) -> Result<String, String> {
+        let saved = signin::service(&self.app)?.save_located_point(
+            &params.course_name,
+            params.latitude,
+            params.longitude,
+            params.is_wgs84.unwrap_or(true),
+        )?;
+        serde_json::to_string_pretty(&saved).map_err(|e| format!("序列化失败: {e}"))
+    }
+
+    #[tool(
+        name = "signin_delete_saved_point",
+        description = "删除指定 ID 的已记录签到坐标点，并自动清理引用该定位点的课程默认记忆（不删除照片）"
+    )]
+    pub async fn signin_delete_saved_point(
+        &self,
+        Parameters(params): Parameters<DeleteSavedPointParams>,
+    ) -> Result<String, String> {
+        let deleted = signin::service(&self.app)?.delete_saved_point(&params.id)?;
+        serde_json::to_string_pretty(&serde_json::json!({ "deleted": deleted }))
+            .map_err(|e| format!("序列化失败: {e}"))
     }
 
     #[tool(

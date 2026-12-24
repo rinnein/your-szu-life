@@ -163,4 +163,37 @@ describe("NotificationCenter", () => {
     expect(nav.replace).toHaveBeenCalledWith("/study/uooc?tab=courses&course=12345");
     expect(nav.push).not.toHaveBeenCalled();
   });
+
+  it("shows warning snackbars for auto check-in failure and UOOC captcha notifications", async () => {
+    await renderCenter();
+
+    eventCallback!({
+      payload: {
+        category: "timetable",
+        title: "高等数学 自动签到失败",
+        body: "没有为该课程保存签到照片，自动签到已跳过。",
+        route: "/study/signin?tab=szu",
+        actionLabel: "手动签到",
+      },
+    });
+    expect(toast.warning).toHaveBeenCalledWith(
+      "高等数学 自动签到失败",
+      expect.objectContaining({ actionLabel: "手动签到" }),
+    );
+
+    eventCallback!({
+      payload: {
+        category: "uooc",
+        title: "UOOC 验证码待手动提交",
+        body: "计算机网络：请在官网完成验证码并提交。",
+        route: "/study/uooc?tab=courses&course=42",
+        actionLabel: "查看测验",
+      },
+    });
+    expect(toast.warning).toHaveBeenCalledWith(
+      "UOOC 验证码待手动提交",
+      expect.objectContaining({ actionLabel: "查看测验" }),
+    );
+    expect(toast.info).not.toHaveBeenCalled();
+  });
 });

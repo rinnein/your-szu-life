@@ -95,7 +95,7 @@ pub fn uooc_trusted_kinds(
     if snapshot.session != SessionStatus::Ready {
         return Vec::new();
     }
-    let mut kinds = vec![TodoKind::UoocCourseEnd, TodoKind::UoocCaptchaRequired];
+    let mut kinds = vec![TodoKind::UoocCourseEnd];
     if assessments.loaded {
         kinds.push(TodoKind::UoocExam);
         kinds.push(TodoKind::UoocHomework);
@@ -158,37 +158,6 @@ pub fn from_uooc(
     }
 
     let mut items = Vec::new();
-
-    // 验证码/AFS 会阻断自动提交：这里只发一条汇总待办，避免多门课程各占一行
-    // 把首页待办列表刷满。答案是否成功暂存到官网取决于每门课的提交结果，文案
-    // 不做断言，精确的暂存状态由各测验的 message 展示。没有匹配项时自然消失，
-    // 该 kind 在 trusted 集合里，可由聚合确认清理提醒记录。
-    let captcha_count = snapshot
-        .quizzes
-        .values()
-        .filter(|quiz| {
-            snapshot
-                .user
-                .as_ref()
-                .is_some_and(|user| quiz.account_id == user.id)
-                && szu_uooc::uooc::quiz::captcha_required(quiz)
-        })
-        .count();
-    if captcha_count > 0 {
-        items.push(TodoItem {
-            id: "uooc:captcha:aggregate".into(),
-            kind: TodoKind::UoocCaptchaRequired,
-            title: "UOOC 测验需要手动完成验证码".into(),
-            subtitle: Some(format!(
-                "{captcha_count} 门课程的测验请在官网完成验证码并提交"
-            )),
-            start_at_ms: None,
-            due_at_ms: end_of_local_day(now),
-            route: "/study/uooc".into(),
-            external_url: None,
-            urgent: true,
-        });
-    }
 
     for course in &snapshot.courses {
         let Some(due_at) = parse_uooc_datetime(&course.end_date) else {

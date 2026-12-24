@@ -20,6 +20,7 @@ pub mod demo;
 pub mod device;
 pub mod hex;
 pub mod ipc_channel;
+pub mod location;
 pub mod logging;
 pub mod migrations;
 pub mod netproxy;

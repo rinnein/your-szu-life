@@ -78,6 +78,14 @@ type MockHandler = (args?: InvokeArgs) => unknown;
 
 /** 演示会话内可变的签到自动化开关（切换 tab 后仍保留）。 */
 let signinAutomation = { ...mockSigninAutomation };
+let signinSavedPoints: Array<{
+  id: string;
+  name: string;
+  courseName: string;
+  latitudeGcj02: number;
+  longitudeGcj02: number;
+  createdAtMs: number;
+}> = [];
 
 /** 演示模式下按命令名分发的 mock；未列出的命令放行给真实后端。 */
 const mockHandlers: Record<string, MockHandler> = {
@@ -303,6 +311,42 @@ const mockHandlers: Record<string, MockHandler> = {
 
   // 签到/打卡：演示模式给可交互的代表数据，提交静默成功（不会触达真实接口）。
   signin_get_buildings: () => mockSigninBuildings,
+  signin_get_current_location: () => ({
+    status: "ok",
+    latitude: 22.5256,
+    longitude: 113.9351,
+    accuracyM: 8,
+    provider: "gps",
+    isWgs84: true,
+  }),
+  signin_list_saved_points: () => signinSavedPoints,
+  signin_save_point: (args) => {
+    const input = args as Record<string, unknown> | undefined;
+    const courseName = String(input?.courseName ?? "").trim() || "签到";
+    const prefix = `${courseName}-定位-`;
+    const maxSeq = signinSavedPoints.reduce((max, item) => {
+      if (!item.name.startsWith(prefix)) return max;
+      const n = Number.parseInt(item.name.slice(prefix.length), 10);
+      return Number.isFinite(n) && n > max ? n : max;
+    }, 0);
+    const created = {
+      id: `demo-point-${Date.now()}-${maxSeq + 1}`,
+      name: `${prefix}${maxSeq + 1}`,
+      courseName,
+      latitudeGcj02: Number(input?.latitude ?? 22.528),
+      longitudeGcj02: Number(input?.longitude ?? 113.94),
+      createdAtMs: Date.now(),
+    };
+    signinSavedPoints = [created, ...signinSavedPoints];
+    return created;
+  },
+  signin_delete_saved_point: (args) => {
+    const input = args as Record<string, unknown> | undefined;
+    const id = String(input?.id ?? "");
+    const before = signinSavedPoints.length;
+    signinSavedPoints = signinSavedPoints.filter((item) => item.id !== id);
+    return signinSavedPoints.length !== before;
+  },
   signin_get_qw_status: () => mockSigninQwStatus,
   signin_get_timetable: () => mockSigninTimetable,
   signin_get_lms_rollcalls: () => mockSigninRollcalls,

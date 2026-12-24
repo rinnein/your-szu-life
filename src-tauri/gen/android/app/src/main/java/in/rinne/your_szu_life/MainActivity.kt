@@ -8,23 +8,27 @@ class MainActivity : ApplicationBackActivity() {
     AppUpdateBridge.cleanTemporaryApks(this)
     CampusNetworkBridge.bindActivity(this)
     PermissionBridge.bindActivity(this)
+    LocationBridge.bindActivity(this)
   }
 
   override fun onStart() {
     super.onStart()
     CampusNetworkBridge.bindActivity(this)
     PermissionBridge.bindActivity(this)
+    LocationBridge.bindActivity(this)
   }
 
   override fun onResume() {
     super.onResume()
     CampusNetworkBridge.bindActivity(this)
     PermissionBridge.bindActivity(this)
+    LocationBridge.bindActivity(this)
   }
 
   override fun onDestroy() {
     CampusNetworkBridge.unbindActivity(this)
     PermissionBridge.unbindActivity(this)
+    LocationBridge.unbindActivity(this)
     super.onDestroy()
   }
 }

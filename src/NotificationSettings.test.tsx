@@ -28,7 +28,6 @@ const DEFAULT_TEST_SETTINGS: NotificationConfig = {
     uoocExam: true,
     uoocHomework: true,
     uoocCourseEnd: true,
-    uoocCaptchaRequired: true,
     lmsHomework: true,
     electricityOutage: true,
     evaluationPending: true,
@@ -85,6 +84,9 @@ describe("NotificationSettings component", () => {
     expect(screen.getByRole("switch", { name: "开关课前实时活动" })).toBeChecked();
     expect(screen.getByRole("switch", { name: "开关签到提醒" })).toBeChecked();
     expect(screen.getByRole("switch", { name: "开关签到失败提醒" })).toBeChecked();
+    expect(
+      screen.queryByRole("switch", { name: "开关UOOC 验证码待手动提交提醒" }),
+    ).not.toBeInTheDocument();
   });
 
   it("toggling master switch saves disabled state and disables category switches", async () => {

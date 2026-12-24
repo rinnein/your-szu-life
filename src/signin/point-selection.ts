@@ -11,6 +11,13 @@ export type PointSelection =
   | { kind: "default" }
   | { kind: "building"; buildingId: number; label: string }
   | {
+      kind: "saved";
+      pointId: string;
+      label: string;
+      latitude: number;
+      longitude: number;
+    }
+  | {
       kind: "custom";
       latitude: number;
       longitude: number;
@@ -25,6 +32,8 @@ export function selectionArgs(selection: PointSelection): Record<string, unknown
       return {};
     case "building":
       return { buildingId: selection.buildingId };
+    case "saved":
+      return { savedPointId: selection.pointId };
     case "custom":
       return {
         customLatitude: selection.latitude,
@@ -38,6 +47,7 @@ const SOURCE_LABEL: Record<NonNullable<ResolvedPoint["source"]>, string> = {
   last_success: "上次成功定位",
   timetable: "课表位置",
   fallback: "兜底地点",
+  saved_point: "已记录定位",
 };
 
 /**

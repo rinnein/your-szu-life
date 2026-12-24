@@ -22,7 +22,7 @@ import {
   type TimetableCache,
   type TimetableSession,
 } from "./types";
-import type { Building } from "./types";
+import type { Building, SavedPoint } from "./types";
 
 /** 一次读取的快照：考勤会话状态与当天课次合成为一个可辨识联合。 */
 type SzuSnapshot =
@@ -35,6 +35,9 @@ const checkedOf = (event: any): boolean => Boolean(event.detail?.checked ?? even
 interface SzuPanelProps {
   buildings: Building[];
   buildingsFailed?: boolean;
+  savedPoints: SavedPoint[];
+  onPointSaved: (point: SavedPoint) => void;
+  onPointDeleted: (id: string) => void;
   initialCourse?: string;
   initialStart?: number;
   open?: boolean;
@@ -45,6 +48,9 @@ interface SzuPanelProps {
 export function SzuPanel({
   buildings,
   buildingsFailed,
+  savedPoints,
+  onPointSaved,
+  onPointDeleted,
   initialCourse,
   initialStart,
   open,
@@ -234,6 +240,9 @@ export function SzuPanel({
           session={active}
           buildings={buildings}
           buildingsFailed={buildingsFailed}
+          savedPoints={savedPoints}
+          onPointSaved={onPointSaved}
+          onPointDeleted={onPointDeleted}
           onClose={() => setActive(null)}
         />
       )}
