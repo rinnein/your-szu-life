@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -41,6 +41,15 @@ use tauri::{Emitter, Listener, Manager};
 const EXAMS_CACHE_TTL_MS: i64 = 30 * 60 * 1000;
 const PENDING_TIMEOUT_MS: i64 = 60_000;
 const ACADEMIC_RECALCULATION_TIMEOUT_MS: i64 = 180_000;
+const RESTART_RETRY_BASE_MS: i64 = 10_000;
+const RESTART_RETRY_MAX_MS: i64 = 30_000;
+const RESTART_WINDOW_MS: i64 = 10 * 60 * 1000;
+
+fn restart_retry_delay_ms(attempt: u32) -> i64 {
+    RESTART_RETRY_BASE_MS
+        .saturating_mul(1_i64 << attempt.min(2))
+        .min(RESTART_RETRY_MAX_MS)
+}
 
 fn academic_recalculation_stale(at: i64, now: i64) -> bool {
     now.saturating_sub(at) >= ACADEMIC_RECALCULATION_TIMEOUT_MS
@@ -96,6 +105,10 @@ pub struct Service {
     captcha_flows: Mutex<HashMap<String, captcha_flow::Flow>>,
     next_tick: AtomicI64,
     resume_after_auth: AtomicBool,
+    restart_attempt: AtomicU32,
+    restart_retry_at: AtomicI64,
+    restart_started_at: AtomicI64,
+    restart_armed: AtomicBool,
     exams_failed: AtomicBool,
     exams_operation: Mutex<()>,
     current_exams: Mutex<Option<model::ExamReport>>,
@@ -134,6 +147,10 @@ pub fn initialize(
         captcha_flows: Mutex::new(HashMap::new()),
         next_tick: AtomicI64::new(0),
         resume_after_auth: AtomicBool::new(false),
+        restart_attempt: AtomicU32::new(0),
+        restart_retry_at: AtomicI64::new(0),
+        restart_started_at: AtomicI64::new(0),
+        restart_armed: AtomicBool::new(false),
         exams_failed: AtomicBool::new(false),
         exams_operation: Mutex::new(()),
         current_exams: Mutex::new(None),
@@ -223,6 +240,9 @@ pub fn initialize(
 }
 impl Service {
     fn keepalive(&self) {
+        let Ok(_operation) = self.operation.try_lock() else {
+            return;
+        };
         let before = self.snapshot();
         if !before.logged_in || before.authentication != Authentication::Authenticated {
             return;
@@ -284,7 +304,138 @@ impl Service {
         }
         drop(state);
         drop(sessions);
-        self.pause("选课会话已失效，请返回登录页面");
+        self.enter_restart_window("选课会话已失效，等待系统重启恢复");
+    }
+
+    fn enter_restart_window(&self, message: &str) {
+        let mut s = self.state.lock().unwrap();
+        let changed = !s.running || s.message != message;
+        if !s.tasks.iter().any(Task::active) {
+            drop(s);
+            self.pause(message);
+            return;
+        }
+        s.running = true;
+        s.message = message.into();
+        drop(s);
+        let now = now_ms();
+        if !self.restart_armed.swap(true, Ordering::SeqCst) {
+            self.restart_attempt.store(0, Ordering::SeqCst);
+            self.restart_started_at.store(now, Ordering::SeqCst);
+        }
+        let retry_at = self.restart_retry_at.load(Ordering::SeqCst);
+        let retry_at = if retry_at <= now {
+            let next = now + RESTART_RETRY_BASE_MS;
+            self.restart_retry_at.store(next, Ordering::SeqCst);
+            next
+        } else {
+            retry_at
+        };
+        self.next_tick.store(retry_at, Ordering::SeqCst);
+        if changed {
+            self.publish();
+        }
+    }
+
+    fn restart_retry(&self) -> bool {
+        if !self.restart_armed.load(Ordering::SeqCst) {
+            return false;
+        }
+        let now = now_ms();
+        if now - self.restart_started_at.load(Ordering::SeqCst) >= RESTART_WINDOW_MS {
+            self.pause("选课系统重启超时，请手动登录后继续任务");
+            return false;
+        }
+        if now < self.restart_retry_at.load(Ordering::SeqCst) {
+            self.next_tick.store(now + 1000, Ordering::SeqCst);
+            return true;
+        }
+        let profile = match self.identity() {
+            Ok(p) => p,
+            Err(e) => {
+                self.pause(&e.message);
+                return false;
+            }
+        };
+        let mode = self.snapshot().mode;
+        let attempt = self.restart_attempt.fetch_add(1, Ordering::SeqCst);
+        let delay = restart_retry_delay_ms(attempt);
+        self.restart_retry_at.store(now + delay, Ordering::SeqCst);
+        self.next_tick.store(now + delay, Ordering::SeqCst);
+        match self.login() {
+            Ok(()) => match self.client(false) {
+                Ok(c) => {
+                    let _ = self.refresh_context(&c, &profile.student_id);
+                    if self.snapshot().can_select() {
+                        self.finish_restart_window(&profile.student_id, mode);
+                    } else {
+                        let message = self.snapshot().admission_message;
+                        self.message(if message.is_empty() {
+                            "系统初始化中，等待恢复后继续抢课"
+                        } else {
+                            &message
+                        });
+                    }
+                }
+                Err(e) => self.message(&e.message),
+            },
+            Err(e) => {
+                if e.kind == Failure::Needs2fa {
+                    self.pause("需2FA验证，完成认证后继续任务");
+                    self.resume_after_auth.store(true, Ordering::SeqCst);
+                } else if e.kind == Failure::Permanent
+                    || (e.kind == Failure::Business
+                        && !["验证码", "自动识别未成功"]
+                            .iter()
+                            .any(|part| e.message.contains(part)))
+                {
+                    self.pause(&e.message);
+                } else {
+                    self.message(&e.message);
+                }
+            }
+        }
+        true
+    }
+
+    fn finish_restart_window(&self, student: &str, mode: Mode) -> bool {
+        let now = now_ms();
+        let c = match self.client(false) {
+            Ok(c) => c,
+            Err(e) => {
+                self.recover_tick(e);
+                return false;
+            }
+        };
+        if let Err(e) = self.reconcile(&c) {
+            self.recover_tick(e);
+            return false;
+        }
+        let mut s = self.state.lock().unwrap();
+        if s.context.student != student || s.mode != mode {
+            return false;
+        }
+        s.running = true;
+        for t in &mut s.tasks {
+            if t.active() {
+                t.next_at = now;
+            }
+        }
+        s.message = "选课系统已恢复，正在按新容量重新抢课".into();
+        drop(s);
+        self.restart_armed.store(false, Ordering::SeqCst);
+        self.restart_attempt.store(0, Ordering::SeqCst);
+        self.restart_retry_at.store(0, Ordering::SeqCst);
+        self.restart_started_at.store(0, Ordering::SeqCst);
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let active = self.snapshot().tasks.iter().filter(|t| t.active()).count();
+        if active > 0 {
+            let _ = platform::running(active, generation);
+        }
+        self.next_tick.store(now, Ordering::SeqCst);
+        let _ = self.persist();
+        self.publish();
+        true
     }
 
     fn recover_tick(&self, e: Error) {
@@ -294,6 +445,22 @@ impl Service {
             Ordering::SeqCst,
         );
         if !self.snapshot().running {
+            return;
+        }
+        if matches!(
+            e.kind,
+            Failure::Session | Failure::Initializing | Failure::Network | Failure::Forbidden | Failure::Throttled
+        ) {
+            if !self.restart_armed.load(Ordering::SeqCst)
+                && self
+                    .shared_client(self.snapshot().mode)
+                    .ok()
+                    .is_some_and(|s| s.logged_out)
+            {
+                self.pause("已从学校官网退出登录，请手动登录后继续");
+                return;
+            }
+            self.enter_restart_window("选课系统重启中，等待恢复后继续抢课");
             return;
         }
         if e.kind == Failure::Business {
@@ -308,31 +475,9 @@ impl Service {
             self.pause(&e.message);
             return;
         }
-        if self
-            .shared_client(self.snapshot().mode)
-            .ok()
-            .is_some_and(|s| s.logged_out)
-        {
-            self.pause("已从学校官网退出登录，请手动登录后继续");
-            return;
-        }
         if e.kind == Failure::Needs2fa {
             self.pause("需2FA验证，完成认证后继续任务");
             self.resume_after_auth.store(true, Ordering::SeqCst);
-        } else if e.kind == Failure::Session {
-            let Ok(_operation) = self.operation.try_lock() else {
-                return;
-            };
-            match self.login() {
-                Ok(()) => {}
-                Err(error) if matches!(error.kind, Failure::Initializing | Failure::Network) => {
-                    self.message(&error.message)
-                }
-                Err(error) => {
-                    self.pause(&error.message);
-                    self.resume_after_auth.store(true, Ordering::SeqCst);
-                }
-            }
         }
     }
     fn snapshot(&self) -> Snapshot {
@@ -397,6 +542,10 @@ impl Service {
 
     fn switch_account(&self, student: &str) -> Result<()> {
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.restart_armed.store(false, Ordering::SeqCst);
+        self.restart_attempt.store(0, Ordering::SeqCst);
+        self.restart_retry_at.store(0, Ordering::SeqCst);
+        self.restart_started_at.store(0, Ordering::SeqCst);
         portal::cancel_for_account(self, student);
         let mut state: Snapshot = self
             .cache
@@ -968,6 +1117,9 @@ impl Service {
             return Ok(());
         };
         self.next_tick.store(now + 250, Ordering::SeqCst);
+        if self.restart_retry() {
+            return Ok(());
+        }
         let profile = match self.identity() {
             Ok(p) => p,
             Err(e) => {
@@ -976,7 +1128,24 @@ impl Service {
             }
         };
         let c = self.client(false)?;
-        self.check_admission(&c, &profile.student_id)?;
+        if let Err(e) = self.check_admission(&c, &profile.student_id) {
+            if matches!(
+                e.kind,
+                Failure::Session
+                    | Failure::Initializing
+                    | Failure::Network
+                    | Failure::Forbidden
+                    | Failure::Throttled
+            ) && !self
+                .shared_client(self.snapshot().mode)
+                .ok()
+                .is_some_and(|s| s.logged_out)
+            {
+                self.enter_restart_window("选课系统重启中，等待恢复后继续抢课");
+                return Ok(());
+            }
+            return Err(e);
+        }
         if c.token.is_empty() {
             self.pause("请先登录选课系统");
             return Ok(());
@@ -1238,6 +1407,9 @@ impl Service {
     }
     fn pause(&self, message: &str) {
         self.resume_after_auth.store(false, Ordering::SeqCst);
+        self.restart_armed.store(false, Ordering::SeqCst);
+        self.restart_retry_at.store(0, Ordering::SeqCst);
+        self.restart_started_at.store(0, Ordering::SeqCst);
         self.generation.fetch_add(1, Ordering::SeqCst);
         let mut s = self.state.lock().unwrap();
         s.running = false;
@@ -1256,18 +1428,21 @@ impl Service {
         szu_core::notification::notify(&self.app, payload);
     }
     fn resume_authenticated(&self) -> Result<()> {
-        if !self.snapshot().can_select() {
+        if !self.resume_after_auth.swap(false, Ordering::SeqCst) {
             return Ok(());
         }
-        if self.resume_after_auth.swap(false, Ordering::SeqCst) {
-            self.state.lock().unwrap().running = true;
-            let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-            platform::running(
-                self.snapshot().tasks.iter().filter(|t| t.active()).count(),
-                generation,
-            )
-            .map_err(Error::from)?;
+        if !self.snapshot().can_select() {
+            self.enter_restart_window("系统初始化中，等待恢复后继续抢课");
+            return Ok(());
         }
+        self.state.lock().unwrap().running = true;
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        platform::running(
+            self.snapshot().tasks.iter().filter(|t| t.active()).count(),
+            generation,
+        )
+        .map_err(Error::from)?;
+        self.next_tick.store(now_ms(), Ordering::SeqCst);
         Ok(())
     }
     pub fn execute(&self, action: commands::Action) -> Result<Value> {
@@ -1420,7 +1595,20 @@ impl Service {
                     .labs(&self.snapshot().context, &course)?))
             }
             Action::Login => {
-                self.login()?;
+                if let Err(e) = self.login() {
+                    if matches!(
+                        e.kind,
+                        Failure::Session
+                            | Failure::Initializing
+                            | Failure::Network
+                            | Failure::Forbidden
+                            | Failure::Throttled
+                    ) && self.resume_after_auth.load(Ordering::SeqCst)
+                    {
+                        self.enter_restart_window("系统初始化中，等待恢复后继续抢课");
+                    }
+                    return Err(e);
+                }
                 self.resume_authenticated()?;
             }
             Action::Captcha => {

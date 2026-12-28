@@ -537,3 +537,11 @@ fn official_changes_pause_only_the_affected_swap_and_pending_results_stay_pendin
     assert_eq!(t.phase, Phase::Completed);
     assert!(!t.enabled);
 }
+
+#[test]
+fn restart_retry_delay_backs_off_and_caps() {
+    assert_eq!(super::restart_retry_delay_ms(0), 10_000);
+    assert_eq!(super::restart_retry_delay_ms(1), 20_000);
+    assert_eq!(super::restart_retry_delay_ms(2), 30_000);
+    assert_eq!(super::restart_retry_delay_ms(9), 30_000);
+}
