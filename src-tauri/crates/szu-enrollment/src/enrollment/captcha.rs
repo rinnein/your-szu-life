@@ -66,7 +66,9 @@ fn intervals(
         }
     }
     if let Some(left) = start {
-        ranges.push((left, to));
+        if to - left >= 2 {
+            ranges.push((left, to));
+        }
     }
     ranges
 }
@@ -435,6 +437,30 @@ mod tests {
         assert_eq!(targets.len(), 4);
         assert_eq!(boxes.len(), 4);
         assert_eq!(targets[0].x, 84);
+    }
+    #[test]
+    fn trailing_single_pixel_column_is_not_a_glyph() {
+        let mut img = image::GrayImage::from_pixel(250, 80, Luma([255]));
+        for (x, y, w, h) in [
+            (84, 3, 8, 10),
+            (96, 3, 8, 10),
+            (108, 3, 8, 10),
+            (120, 3, 8, 10),
+            (10, 30, 16, 25),
+            (65, 35, 16, 25),
+            (120, 30, 16, 25),
+            (190, 35, 16, 25),
+            (248, 30, 2, 25),
+        ] {
+            for xx in x..x + w {
+                for yy in y..y + h {
+                    img.put_pixel(xx, yy, Luma([0]));
+                }
+            }
+        }
+        img.put_pixel(249, 40, Luma([0]));
+        let (_, boxes) = segmentation(&DynamicImage::ImageLuma8(img)).unwrap();
+        assert_eq!(boxes.len(), 4);
     }
 }
 pub fn coordinates(points: &[[u32; 2]]) -> Result<String, String> {

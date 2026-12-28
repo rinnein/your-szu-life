@@ -136,8 +136,11 @@ impl Service {
             };
             c.clone()
         };
-        if !self.valid_captcha_client(&challenge.client) {
-            return Ok(cancelled());
+        {
+            let _operation = self.operation.lock().unwrap();
+            if !self.valid_captcha_client(&challenge.client) {
+                return Ok(cancelled());
+            }
         }
         let result = captcha::recognize_next(&challenge.bytes, points);
         if !self.valid_captcha_client(&challenge.client) {

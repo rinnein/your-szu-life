@@ -149,6 +149,7 @@ export default function EvaluationPage() {
       return;
     }
     const summary = outcome.value.summary;
+    const skipped = summary.skippedTargets ?? 0;
     if (summary.failures.length > 0) {
       setFailures(summary.failures);
       toast.warning("评教已部分完成", {
@@ -156,7 +157,9 @@ export default function EvaluationPage() {
       });
     } else {
       toast.success("评教已完成", {
-        description: `已提交 ${summary.submittedTargets} 个目标、${summary.submittedRecords} 位教师`,
+        description: `已提交 ${summary.submittedTargets} 个目标、${summary.submittedRecords} 位教师${
+          skipped > 0 ? `，跳过 ${skipped} 个不支持的目标` : ""
+        }`,
       });
     }
     // 后端提交后已经回读过一次概览，这里读缓存即可，避免重复请求。

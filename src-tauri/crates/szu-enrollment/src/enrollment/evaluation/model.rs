@@ -163,6 +163,7 @@ pub struct RunFailure {
 pub struct EvaluationRunSummary {
     pub submitted_targets: usize,
     pub submitted_records: usize,
+    pub skipped_targets: usize,
     pub failures: Vec<RunFailure>,
 }
 

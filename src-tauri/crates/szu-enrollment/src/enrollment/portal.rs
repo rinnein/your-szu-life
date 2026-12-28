@@ -2,6 +2,41 @@ use super::{session, Service};
 use std::{sync::Arc, time::Duration};
 use tauri::Manager;
 
+fn clear_login_attempt(service: &Service) -> Option<String> {
+    service.login_attempt.lock().unwrap().take()
+}
+
+pub fn cancel_pending(service: &Service) {
+    if let Some(label) = clear_login_attempt(service) {
+        if let Some(window) = service.app.get_webview_window(&label) {
+            let _ = window.destroy();
+        }
+    }
+}
+
+pub fn clear_captcha_flows(service: &Service) {
+    service.captcha_flows.lock().unwrap().clear();
+}
+
+pub fn cancel_for_account(service: &Service, student: &str) {
+    let attempt = clear_login_attempt(service);
+    let expected = service
+        .credentials
+        .load_profile()
+        .ok()
+        .flatten()
+        .map(|p| p.student_id == student);
+    if expected == Some(true) {
+        return;
+    }
+    if let Some(label) = attempt {
+        if let Some(window) = service.app.get_webview_window(&label) {
+            let _ = window.destroy();
+        }
+    }
+    clear_captcha_flows(service);
+}
+
 /// 打开 WebVPN 官方认证窗口。
 ///
 /// 学业完成查询已改为 authserver 自动认证（见 `academic.rs`），这里只剩
@@ -66,6 +101,9 @@ pub async fn open(
                     return Err("WebVPN账户与当前应用账户不一致，请切换到当前账户认证".into());
                 }
                 let mut secrets = s.secrets.lock().unwrap();
+                if secrets.student != expected {
+                    return Err("账户已切换，取消认证".into());
+                }
                 secrets.vpn = raw;
                 s.credentials.save_academic_sessions(
                     &serde_json::to_string(&*secrets).map_err(|_| "无法保存认证")?,
@@ -102,6 +140,8 @@ pub async fn open(
         if attempt.as_deref() == Some(&label) {
             *attempt = None;
         }
+        drop(attempt);
+        let _ = window.destroy();
     });
     Ok(())
 }

@@ -87,6 +87,7 @@ export const mockEvaluationRunOutcome: RunOutcome = {
   summary: {
     submittedTargets: 1,
     submittedRecords: 2,
+    skippedTargets: 0,
     failures: [],
   },
   plans: [],

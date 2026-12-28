@@ -9,6 +9,8 @@ use reqwest_cookie_store::CookieStoreMutex;
 use std::sync::Arc;
 pub const VPN: &str = "https://webvpn.szu.edu.cn/";
 pub const VPN_NAMES: [&str; 3] = ["_webvpn_key", "webvpn_username", "webvpn_username_NS_Sig"];
+pub const SELECTION_TARGET: &str =
+    "https://bkxk.webvpn.szu.edu.cn/xsxkapp/sys/xsxkapp/*default/index.do";
 pub use szu_core::storage::model::EnrollmentSecrets as Secrets;
 pub fn vpn_url(url: &reqwest::Url) -> bool {
     url.scheme() == "https"
@@ -59,11 +61,7 @@ pub fn merge(target: &Arc<CookieStoreMutex>, source: &CookieStoreMutex) -> Resul
     drop(source);
     let scope = szu_core::webview_cookies::Scope::new(
         szu_core::webview_cookies::Kind::Webvpn,
-        &[
-            VPN,
-            "https://bkxk.webvpn.szu.edu.cn/",
-            "https://bkxk.webvpn.szu.edu.cn/xsxkapp/sys/xsxkapp/*default/index.do",
-        ],
+        &[VPN, "https://bkxk.webvpn.szu.edu.cn/", SELECTION_TARGET],
     )
     .map_err(Error::from)?;
     szu_core::webview_cookies::merge_native(target_owner, source_owner, scope).map_err(Error::from)
@@ -80,12 +78,20 @@ pub fn client(jar: Arc<CookieStoreMutex>) -> Result<reqwest::blocking::Client> {
         .build()
         .map_err(|_| Error::new(Failure::Network, "无法建立网络连接"))
 }
-pub fn gateway_valid(raw: &str) -> Result<bool> {
+fn gateway_response(status: reqwest::StatusCode, location: &str, body: &str) -> bool {
+    if status.is_redirection() {
+        return !location.contains("/users/")
+            && !location.contains("authserver")
+            && location.contains("xsxkapp");
+    }
+    status.is_success()
+        && body.contains("xsxkapp")
+        && !body.contains("loginPwd")
+        && !body.contains("/users/auth/cas")
+}
+fn gateway_cookies(raw: &str) -> Result<Arc<CookieStoreMutex>> {
     let jar = jar(raw)?;
-    let target: reqwest::Url =
-        "https://bkxk.webvpn.szu.edu.cn/xsxkapp/sys/xsxkapp/*default/index.do"
-            .parse()
-            .unwrap();
+    let target: reqwest::Url = SELECTION_TARGET.parse().unwrap();
     let names: Vec<String> = jar
         .lock()
         .unwrap()
@@ -93,12 +99,23 @@ pub fn gateway_valid(raw: &str) -> Result<bool> {
         .map(|(n, _)| n.to_string())
         .collect();
     if !VPN_NAMES.iter().all(|n| names.iter().any(|x| x == n)) {
-        return Ok(false);
+        return Err(Error::new(Failure::Needs2fa, "需2FA验证"));
     }
-    let response = client(jar)?
+    Ok(jar)
+}
+fn gateway_request(
+    client: &reqwest::blocking::Client,
+    target: reqwest::Url,
+) -> Result<reqwest::blocking::Response> {
+    client
         .get(target)
         .send()
-        .map_err(|_| Error::new(Failure::Network, "WebVPN 暂时无法连接"))?;
+        .map_err(|_| Error::new(Failure::Network, "WebVPN 暂时无法连接"))
+}
+fn gateway_validated(
+    response: Result<reqwest::blocking::Response>,
+) -> Result<bool> {
+    let response = response?;
     let status = response.status();
     let location = response
         .headers()
@@ -109,15 +126,12 @@ pub fn gateway_valid(raw: &str) -> Result<bool> {
     if status.as_u16() >= 500 {
         return Err(Error::new(Failure::Network, "WebVPN 暂时不可用"));
     }
-    if status.is_redirection() {
-        return Ok(!location.contains("/users/")
-            && !location.contains("authserver")
-            && location.contains("xsxkapp"));
-    }
-    let body = response.text().unwrap_or_default();
-    Ok(status.is_success()
-        && (body.contains("xsxkapp") || body.contains("loginPwd"))
-        && !body.contains("/users/auth/cas"))
+    Ok(gateway_response(status, &location, &response.text().unwrap_or_default()))
+}
+pub fn gateway_valid(raw: &str) -> Result<bool> {
+    let jar = gateway_cookies(raw)?;
+    let client = client(jar)?;
+    gateway_validated(gateway_request(&client, SELECTION_TARGET.parse().unwrap()))
 }
 /// 从认证窗口捕获 WebVPN 会话 Cookie。
 pub fn capture_vpn(window: &tauri::WebviewWindow, urls: &[&str]) -> Result<String> {
@@ -259,5 +273,94 @@ pub fn gateway_only(source: &CookieStoreMutex) -> Result<String> {
         .map_err(Error::from);
     }
     Ok(http)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cookie_store::RawCookie;
+
+    #[test]
+    fn gateway_response_rejects_auth_login_pages() {
+        let ok = reqwest::StatusCode::OK;
+        let redirect = reqwest::StatusCode::FOUND;
+        assert!(gateway_response(ok, "", "<html>xsxkapp 选课首页</html>"));
+        assert!(!gateway_response(
+            ok,
+            "",
+            "<html>loginPwd vtoken 统一认证 xsxkapp</html>"
+        ));
+        assert!(!gateway_response(
+            ok,
+            "",
+            "<html>loginPwd 统一认证</html>"
+        ));
+        assert!(!gateway_response(ok, "", "<html>/users/auth/cas xsxkapp</html>"));
+        assert!(gateway_response(
+            redirect,
+            "https://bkxk.webvpn.szu.edu.cn/xsxkapp/sys/xsxkapp/*default/index.do",
+            ""
+        ));
+        assert!(!gateway_response(
+            redirect,
+            "https://webvpn.szu.edu.cn/users/auth/cas?url=xsxkapp",
+            ""
+        ));
+        assert!(!gateway_response(reqwest::StatusCode::UNAUTHORIZED, "", "xsxkapp"));
+    }
+    #[test]
+    fn gateway_cookies_require_all_vpn_names() {
+        assert_eq!(
+            gateway_cookies("").unwrap_err().kind,
+            Failure::Needs2fa
+        );
+        let jar = jar("").unwrap();
+        let url: reqwest::Url = SELECTION_TARGET.parse().unwrap();
+        {
+            let mut guard = jar.lock().unwrap();
+            for name in VPN_NAMES {
+                let raw = RawCookie::parse(format!("{name}=value; Path=/; Secure"))
+                    .unwrap()
+                    .into_owned();
+                guard.insert_raw(&raw, &url).unwrap();
+            }
+        }
+        assert!(gateway_cookies(&serialize(&jar).unwrap()).is_ok());
+    }
+    #[test]
+    fn gateway_validated_rejects_login_page_and_accepts_selection_page() {
+        let client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for body in [
+                "<html>xsxkapp 选课首页</html>",
+                "<html>loginPwd vtoken xsxkapp</html>",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                use std::io::{Read as _, Write as _};
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let url: reqwest::Url = format!("http://{addr}/").parse().unwrap();
+        assert_eq!(
+            gateway_validated(gateway_request(&client, url.clone())).unwrap(),
+            true
+        );
+        assert_eq!(
+            gateway_validated(gateway_request(&client, url)).unwrap(),
+            false
+        );
+        server.join().unwrap();
+    }
 }
 

@@ -38,6 +38,52 @@ use std::{
 };
 use tauri::{Emitter, Listener, Manager};
 
+const EXAMS_CACHE_TTL_MS: i64 = 30 * 60 * 1000;
+const PENDING_TIMEOUT_MS: i64 = 60_000;
+const ACADEMIC_RECALCULATION_TIMEOUT_MS: i64 = 180_000;
+
+fn academic_recalculation_stale(at: i64, now: i64) -> bool {
+    now.saturating_sub(at) >= ACADEMIC_RECALCULATION_TIMEOUT_MS
+}
+
+fn pending_expired(pending: &PendingWrite, now: i64) -> bool {
+    pending.sent_at > 0 && now.saturating_sub(pending.sent_at) >= PENDING_TIMEOUT_MS
+}
+
+fn task_index(s: &Snapshot, id: &str) -> Option<usize> {
+    s.tasks.iter().position(|t| t.id == id)
+}
+
+fn task_by_id<'a>(s: &'a Snapshot, id: &str) -> Option<&'a Task> {
+    task_index(s, id).map(|index| &s.tasks[index])
+}
+
+fn write_ready(
+    s: &Snapshot,
+    student: &str,
+    mode: Mode,
+    shared_generation: u64,
+    client_generation: u64,
+    task_id: &str,
+) -> Option<usize> {
+    if !s.running
+        || s.context.student != student
+        || s.mode != mode
+        || shared_generation != client_generation
+        || s.context.batch.is_empty()
+    {
+        return None;
+    }
+    let index = task_index(s, task_id)?;
+    let task = &s.tasks[index];
+    (task.active() && task.pending.is_none() && task.started_at.is_none_or(|at| at <= now_ms()))
+        .then_some(index)
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
 pub struct Store(pub Arc<Service>);
 pub struct Service {
     app: tauri::AppHandle,
@@ -318,6 +364,13 @@ impl Service {
             szu_core::notification::notify(&self.app, payload);
         }
     }
+    fn set_recalculation(&self, at: Option<i64>) -> Result<()> {
+        self.state.lock().unwrap().academic_recalculation = at;
+        self.persist()?;
+        self.publish();
+        Ok(())
+    }
+
     fn persist(&self) -> Result<()> {
         self.save_shared_cookies()?;
         let s = self.snapshot();
@@ -337,61 +390,67 @@ impl Service {
             .map_err(Error::from)?
             .ok_or_else(|| Error::new(Failure::Session, "请先登录应用账户"))?;
         if self.state.lock().unwrap().context.student != profile.student_id {
-            self.generation.fetch_add(1, Ordering::SeqCst);
-            let mut state: Snapshot = self
-                .cache
-                .lock()
-                .unwrap()
-                .get(&profile.student_id, "workspace", "latest")
-                .map_err(Error::from)?
-                .unwrap_or_default();
-            state.context.student = profile.student_id.clone();
-            state.running = false;
-            state.logged_in = false;
-            state.authentication = Authentication::Unknown;
-            state.admission = Admission::Unchecked;
-            state.admission_message.clear();
-            for label in self
-                .official_windows
-                .lock()
-                .unwrap()
-                .drain()
-                .map(|(_, v)| v)
-            {
-                if let Some(w) = self.app.get_webview_window(&label) {
-                    let _ = w.destroy();
-                }
-            }
-            self.shared_sessions.lock().unwrap().clear();
-            self.session_serial.fetch_add(1, Ordering::SeqCst);
-            let mut secrets: session::Secrets = self
-                .credentials
-                .load_academic_sessions()
-                .map_err(Error::from)?
-                .map(|s| {
-                    serde_json::from_str(&s)
-                        .map_err(|_| Error::new(Failure::Protocol, "保存的认证数据损坏"))
-                })
-                .transpose()?
-                .unwrap_or_default();
-            secrets.validate_cookie_snapshots().map_err(Error::from)?;
-            if secrets.student != profile.student_id {
-                secrets = session::Secrets {
-                    student: profile.student_id.clone(),
-                    ..Default::default()
-                };
-            }
-            *self.secrets.lock().unwrap() = secrets;
-            let current_exams = state.exams.clone().filter(|report| {
-                state.context.term.is_empty() || report.term_id == state.context.term
-            });
-            *self.state.lock().unwrap() = state;
-            *self.current_exams.lock().unwrap() = current_exams;
-            *self.challenge.lock().unwrap() = None;
-            self.exams_failed.store(false, Ordering::Release);
-            let _ = platform::running(0, self.generation.load(Ordering::SeqCst));
+            self.switch_account(&profile.student_id)?;
         }
         Ok(profile)
+    }
+
+    fn switch_account(&self, student: &str) -> Result<()> {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        portal::cancel_for_account(self, student);
+        let mut state: Snapshot = self
+            .cache
+            .lock()
+            .unwrap()
+            .get(student, "workspace", "latest")
+            .map_err(Error::from)?
+            .unwrap_or_default();
+        state.context.student = student.to_owned();
+        state.running = false;
+        state.logged_in = false;
+        state.authentication = Authentication::Unknown;
+        state.admission = Admission::Unchecked;
+        state.admission_message.clear();
+        for label in self
+            .official_windows
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, v)| v)
+        {
+            if let Some(w) = self.app.get_webview_window(&label) {
+                let _ = w.destroy();
+            }
+        }
+        self.shared_sessions.lock().unwrap().clear();
+        self.session_serial.fetch_add(1, Ordering::SeqCst);
+        let mut secrets: session::Secrets = self
+            .credentials
+            .load_academic_sessions()
+            .map_err(Error::from)?
+            .map(|s| {
+                serde_json::from_str(&s)
+                    .map_err(|_| Error::new(Failure::Protocol, "保存的认证数据损坏"))
+            })
+            .transpose()?
+            .unwrap_or_default();
+        secrets.validate_cookie_snapshots().map_err(Error::from)?;
+        if secrets.student != student {
+            secrets = session::Secrets {
+                student: student.to_owned(),
+                ..Default::default()
+            };
+        }
+        *self.secrets.lock().unwrap() = secrets;
+        let current_exams = state.exams.clone().filter(|report| {
+            state.context.term.is_empty() || report.term_id == state.context.term
+        });
+        *self.state.lock().unwrap() = state;
+        *self.current_exams.lock().unwrap() = current_exams;
+        *self.challenge.lock().unwrap() = None;
+        self.exams_failed.store(false, Ordering::Release);
+        let _ = platform::running(0, self.generation.load(Ordering::SeqCst));
+        Ok(())
     }
     fn save_client(&self, c: &client::Client) -> Result<()> {
         if self
@@ -604,7 +663,6 @@ impl Service {
     }
 
     fn load_exams(&self, term: Option<&str>, force: bool) -> Result<model::ExamReport> {
-        const EXAMS_CACHE_TTL_MS: i64 = 30 * 60 * 1000;
         let requested = term
             .map(str::trim)
             .filter(|term| !term.is_empty())
@@ -612,11 +670,7 @@ impl Service {
         let _guard = self.exams_operation.lock().unwrap();
         let profile = self.identity()?;
         let context_term = self.snapshot().context.term;
-        let age = |report: &model::ExamReport| {
-            chrono::Utc::now()
-                .timestamp_millis()
-                .saturating_sub(report.updated_at)
-        };
+        let age = |report: &model::ExamReport| now_ms().saturating_sub(report.updated_at);
 
         if let Some(term) = requested.as_deref() {
             if !force {
@@ -628,10 +682,15 @@ impl Service {
             let report = exams::Exams::from_app(&self.app)?
                 .load(&profile.student_id, Some(term))?;
             let is_current = context_term.is_empty() || context_term == report.term_id;
-            self.state.lock().unwrap().exams = Some(report.clone());
-            if is_current {
-                *self.current_exams.lock().unwrap() = Some(report.clone());
-                self.exams_failed.store(false, Ordering::Release);
+            {
+                let mut state = self.state.lock().unwrap();
+                if is_current {
+                    *self.current_exams.lock().unwrap() = Some(report.clone());
+                    self.exams_failed.store(false, Ordering::Release);
+                    state.exams = Some(report.clone());
+                } else if state.exams.as_ref().is_none_or(|current| current.term_id == term) {
+                    state.exams = Some(report.clone());
+                }
             }
             return Ok(report);
         }
@@ -857,10 +916,12 @@ impl Service {
             reconcile_membership(task, &selected);
         }
         if let Some(e) = process {
-            if matches!(
-                e.kind,
-                Failure::Full | Failure::Business | Failure::Permanent
-            ) {
+            if e.kind != Failure::Protocol
+                && matches!(
+                    e.kind,
+                    Failure::Full | Failure::Business | Failure::Permanent
+                )
+            {
                 for t in &mut s.tasks {
                     if t.pending.as_ref().is_some_and(|p| p.accepted) {
                         t.rejected(
@@ -898,7 +959,7 @@ impl Service {
         if !self.snapshot().running {
             return Ok(());
         }
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = now_ms();
         if now < self.next_tick.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -914,7 +975,13 @@ impl Service {
                 return Err(e);
             }
         };
-        let s = self.snapshot();
+        let c = self.client(false)?;
+        self.check_admission(&c, &profile.student_id)?;
+        if c.token.is_empty() {
+            self.pause("请先登录选课系统");
+            return Ok(());
+        }
+        let mut s = self.snapshot();
         if !s.running {
             return Ok(());
         }
@@ -922,7 +989,41 @@ impl Service {
             self.pause("本轮任务已结束，请查看各课程结果");
             return Ok(());
         }
-        let now = chrono::Utc::now().timestamp_millis();
+        if s.context.batch.is_empty() {
+            self.refresh_context(&c, &profile.student_id)?;
+            return Ok(());
+        }
+        let now = now_ms();
+        if s.tasks.iter().any(|t| t.pending.is_some()) {
+            self.next_tick.store(now + 1000, Ordering::SeqCst);
+            let outcome = self.reconcile(&c);
+            s = self.snapshot();
+            let mut expired = false;
+            for t in &mut s.tasks {
+                if let Some(p) = t.pending.as_ref() {
+                    if pending_expired(p, now) {
+                        t.enabled = false;
+                        t.phase = Phase::Uncertain;
+                        t.message = "选退课结果超时未确认，请核对已选列表；未重复提交".into();
+                        expired = true;
+                    } else {
+                        t.next_at = now + 1000;
+                        t.message = "等待学校确认选退课结果；未重复提交".into();
+                    }
+                }
+            }
+            self.state.lock().unwrap().tasks = s.tasks.clone();
+            if expired {
+                self.persist()?;
+                self.publish();
+                self.pause("未决选退课超时，请核对已选列表；未重复提交");
+            }
+            return outcome;
+        }
+        if self.official_windows.lock().unwrap().contains_key(&s.mode) {
+            self.reconcile(&c)?;
+            s = self.snapshot();
+        }
         let mut candidates: Vec<_> = s
             .tasks
             .iter()
@@ -956,39 +1057,32 @@ impl Service {
         let Some((index, _)) = candidates.first() else {
             return Ok(());
         };
-        let index = *index;
-        let c = self.client(false)?;
-        self.check_admission(&c, &profile.student_id)?;
-        if c.token.is_empty() {
-            self.pause("请先登录选课系统");
+        let task_id = s.tasks[*index].id.clone();
+        let current = self
+            .credentials
+            .load_profile()
+            .map_err(Error::from)?
+            .ok_or_else(|| Error::new(Failure::Session, "请先登录应用账户"))?;
+        if current.student_id != profile.student_id {
+            self.switch_account(&current.student_id)?;
+            self.pause("账户已切换，停止选退课");
             return Ok(());
         }
-        if s.context.batch.is_empty() {
-            self.refresh_context(&c, &profile.student_id)?;
+        let shared = self.shared_client(s.mode)?;
+        if shared.generation != c.generation {
             return Ok(());
         }
-        if s.tasks.iter().any(|t| t.pending.is_some()) {
-            self.next_tick.store(now + 1000, Ordering::SeqCst);
-            let outcome = self.reconcile(&c);
-            // A successful read that still disagrees with a write is not proof of
-            // rejection: the school may still be processing it. Never resubmit.
-            let mut state = self.state.lock().unwrap();
-            for t in &mut state.tasks {
-                if t.pending.is_some() {
-                    t.next_at = now + 1000;
-                    t.message = "等待学校确认选退课结果；未重复提交".into();
-                }
-            }
-            drop(state);
-            return outcome;
-        }
-        if self.official_windows.lock().unwrap().contains_key(&s.mode) {
-            self.reconcile(&c)?;
-            if !self.snapshot().tasks[index].active() {
-                return Ok(());
-            }
-        }
-        let mut task = self.snapshot().tasks[index].clone();
+        let Some(index) = write_ready(
+            &s,
+            &profile.student_id,
+            c.mode,
+            shared.generation,
+            c.generation,
+            &task_id,
+        ) else {
+            return Ok(());
+        };
+        let mut task = s.tasks[index].clone();
         if task.phase == Phase::Monitoring {
             match c.capacity(&s.context, &task.course) {
                 Ok(n) if n >= task.threshold as i64 => {
@@ -1053,21 +1147,6 @@ impl Service {
             self.pause("缓存写入失败，未发送选退课请求");
             return Err(e);
         } // durable intent before network write
-        self.next_tick.store(
-            now + s.tasks[index].gear.interval() as i64,
-            Ordering::SeqCst,
-        );
-        if self
-            .credentials
-            .load_profile()
-            .map_err(Error::from)?
-            .as_ref()
-            .is_none_or(|p| p.student_id != profile.student_id)
-        {
-            self.state.lock().unwrap().tasks[index].pending = None;
-            self.pause("账户已切换，停止选退课");
-            return Ok(());
-        }
         let outcome = c.submit(&s.context, &course, dropping);
         let outcome = match outcome {
             Err(e) if e.kind == Failure::Forbidden => match c.context(&profile.student_id) {
@@ -1081,16 +1160,16 @@ impl Service {
         };
         match outcome {
             Ok(_) => {
-                if let Some(p) = self.state.lock().unwrap().tasks[index].pending.as_mut() {
-                    p.accepted = true;
+                if let Some(index) = task_index(&self.snapshot(), &task_id) {
+                    if let Some(p) = self.state.lock().unwrap().tasks[index].pending.as_mut() {
+                        p.accepted = true;
+                    }
                 }
                 self.persist()?;
                 self.reconcile(&c)?;
-                if matches!(
-                    self.snapshot().tasks[index].phase,
-                    Phase::Selecting | Phase::Restoring
-                ) && self.snapshot().tasks[index].pending.is_none()
-                {
+                if task_by_id(&self.snapshot(), &task_id).is_some_and(|t| {
+                    matches!(t.phase, Phase::Selecting | Phase::Restoring) && t.pending.is_none()
+                }) {
                     self.next_tick.store(now + 250, Ordering::SeqCst);
                 }
             }
@@ -1142,9 +1221,9 @@ impl Service {
                 drop(s);
                 self.persist()?;
                 self.publish();
-                if self.snapshot().tasks[index].phase == Phase::Restoring
-                    && self.snapshot().tasks[index].pending.is_none()
-                {
+                if task_by_id(&self.snapshot(), &task_id).is_some_and(|t| {
+                    t.phase == Phase::Restoring && t.pending.is_none()
+                }) {
                     self.next_tick.store(now + 250, Ordering::SeqCst);
                 }
                 return Err(e);
@@ -1711,20 +1790,17 @@ impl Service {
             Action::Academic { recalculate } => {
                 let c = self.academic_client()?;
                 if recalculate {
-                    if self.snapshot().academic_recalculation.is_some() {
+                    let now = now_ms();
+                    if self
+                        .snapshot()
+                        .academic_recalculation
+                        .is_some_and(|at| !academic_recalculation_stale(at, now))
+                    {
                         return Ok(json!({"calculating":true}));
                     }
-                    self.state.lock().unwrap().academic_recalculation =
-                        Some(chrono::Utc::now().timestamp_millis());
-                    self.persist()?;
+                    self.set_recalculation(Some(now))?;
                     if let Err(e) = c.recalculate(&profile.student_id) {
-                        if matches!(
-                            e.kind,
-                            Failure::Business | Failure::Permanent | Failure::Session
-                        ) {
-                            self.state.lock().unwrap().academic_recalculation = None;
-                            self.persist()?;
-                        }
+                        self.set_recalculation(None)?;
                         return Err(e);
                     }
                     return Ok(json!({"calculating":true}));
@@ -1762,8 +1838,7 @@ impl Service {
                     let total = protocol::text(&row["ZS"]).parse::<u64>().unwrap_or(0);
                     let done = protocol::text(&row["YWCS"]).parse::<u64>().unwrap_or(0);
                     if total > 0 && done >= total {
-                        self.state.lock().unwrap().academic_recalculation = None;
-                        self.persist()?;
+                        self.set_recalculation(None)?;
                         self.publish();
                     }
                 }
@@ -1813,6 +1888,7 @@ fn probe(mode: Mode, vpn: &str) -> Probe {
         },
         Err(e) => Probe {
             mode,
+            needs_2fa: mode == Mode::Webvpn && e.kind == Failure::Needs2fa,
             message: e.message,
             ..Default::default()
         },

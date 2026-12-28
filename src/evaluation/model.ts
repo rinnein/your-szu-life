@@ -71,6 +71,7 @@ export interface RunFailure {
 export interface EvaluationRunSummary {
   submittedTargets: number;
   submittedRecords: number;
+  skippedTargets: number;
   failures: RunFailure[];
 }
 

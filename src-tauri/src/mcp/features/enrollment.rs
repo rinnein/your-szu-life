@@ -1,4 +1,4 @@
-use szu_enrollment::enrollment::model::Query;
+use szu_enrollment::enrollment::model::{GradeItem, GradeReport, GradeTerm, Query};
 use szu_enrollment::enrollment::{Action, Store};
 use crate::mcp::service::UnifiedSzuMcpService;
 use rmcp::handler::server::wrapper::Parameters;
@@ -10,12 +10,14 @@ use tauri::Manager;
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
 pub struct SearchCoursesParams {
-    /// 检索关键词（如课程名称、教师姓名、课程代码）
+    /// 检索关键词（如课程名称、教师姓名、课程代码；留空查询当前批次全部课程）
     pub keyword: String,
     /// 分类（默认 TJKC：推荐课程，或 FANKC：方案课程等）
     pub category: Option<String>,
-    /// 分页页码，从 0 开始
+    /// 分页页码，从 0 开始，每页 10 个教学班
     pub page: Option<u32>,
+    /// 仅检索本地已缓存的页面，不访问学校选课接口；默认 false，联网查询并写入本地缓存
+    pub cache_only: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
@@ -76,7 +78,7 @@ impl UnifiedSzuMcpService {
 
     #[tool(
         name = "enrollment_search_courses",
-        description = "检索全校可选开课信息（包括课程名称、课程代码、授课教师、校区、容量与余量）"
+        description = "检索全校可选开课信息（课程名称、课程代码、授课教师、校区、容量与余量）。默认访问学校选课接口并缓存结果；cache_only=true 时仅检索本地缓存，coverage=partial 表示缓存不完整。"
     )]
     pub async fn enrollment_search_courses(
         &self,
@@ -89,10 +91,13 @@ impl UnifiedSzuMcpService {
             keyword: params.keyword,
             page: params.page.unwrap_or(0),
         };
+        let action = if params.cache_only.unwrap_or(false) {
+            Action::Cache { query }
+        } else {
+            Action::Refresh { query }
+        };
         let value = tokio::task::spawn_blocking(move || {
-            service
-                .execute(Action::Cache { query })
-                .map_err(|e| e.message)
+            service.execute(action).map_err(|e| e.message)
         })
         .await
         .map_err(|_| "任务执行失败".to_string())??;
@@ -134,7 +139,7 @@ impl UnifiedSzuMcpService {
         let service = store.0.clone();
         let refresh = params.refresh.unwrap_or(false);
         let cached = if refresh { None } else { service.grades() };
-        let mut report = match cached {
+        let report = match cached {
             Some(report) => report,
             None => {
                 let value = tokio::task::spawn_blocking(move || {
@@ -150,9 +155,7 @@ impl UnifiedSzuMcpService {
                     .map_err(|e| format!("成绩数据解析失败: {e}"))?
             }
         };
-        if let Some(term) = params.term.filter(|term| !term.trim().is_empty()) {
-            report.items.retain(|item| item.term_id == term);
-        }
+        let report = filter_report_by_term(report, params.term.as_deref());
         serde_json::to_string_pretty(&report).map_err(|e| format!("序列化失败: {e}"))
     }
 
@@ -190,5 +193,178 @@ impl UnifiedSzuMcpService {
         .map_err(|_| "任务执行失败".to_string())??;
 
         serde_json::to_string_pretty(&value).map_err(|e| format!("序列化失败: {e}"))
+    }
+}
+
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+fn weighted(items: &[GradeItem]) -> (f64, f64) {
+    let mut points = 0.0;
+    let mut credits = 0.0;
+    for item in items {
+        if !item.valid {
+            continue;
+        }
+        let (Some(credit), Some(point)) = (item.credit, item.grade_point) else {
+            continue;
+        };
+        if credit <= 0.0 {
+            continue;
+        }
+        points += credit * point;
+        credits += credit;
+    }
+    (points, credits)
+}
+
+fn gpa(points: f64, credits: f64) -> Option<f64> {
+    (credits > 0.0).then(|| round2(points / credits))
+}
+
+fn filter_report_by_term(report: GradeReport, term: Option<&str>) -> GradeReport {
+    let Some(term) = term.map(str::trim).filter(|term| !term.is_empty()) else {
+        return report;
+    };
+    let items: Vec<GradeItem> = report
+        .items
+        .into_iter()
+        .filter(|item| item.term_id == term)
+        .collect();
+    let selected: f64 = items.iter().filter_map(|item| item.credit).sum();
+    let earned: f64 = items.iter().filter_map(|item| item.earned_credit).sum();
+    let (points, credits) = weighted(&items);
+    let term_name = items
+        .iter()
+        .map(|item| item.term_name.as_str())
+        .find(|name| !name.is_empty() && *name != term)
+        .unwrap_or(term)
+        .to_string();
+    let terms = if items.is_empty() {
+        Vec::new()
+    } else {
+        vec![GradeTerm {
+            term_id: term.to_string(),
+            term_name,
+            selected_credits: round2(selected),
+            earned_credits: round2(earned),
+            average_grade_point: gpa(points, credits),
+            percent: (selected > 0.0).then(|| round2(earned / selected * 100.0)),
+            item_count: items.len(),
+        }]
+    };
+    GradeReport {
+        item_count: items.len(),
+        terms,
+        items,
+        gpa: gpa(points, credits),
+        selected_credits: round2(selected),
+        earned_credits: round2(earned),
+        updated_at: report.updated_at,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{filter_report_by_term, SearchCoursesParams};
+    use szu_enrollment::enrollment::model::{GradeItem, GradeReport, GradeTerm};
+
+    fn report() -> GradeReport {
+        let item = |term_id: &str, term_name: &str, credit: f64, point: f64| GradeItem {
+            term_id: term_id.into(),
+            term_name: term_name.into(),
+            course_code: "C1".into(),
+            course_name: "课程".into(),
+            credit: Some(credit),
+            earned_credit: Some(credit),
+            grade_point: Some(point),
+            valid: true,
+            ..Default::default()
+        };
+        GradeReport {
+            items: vec![
+                item("2025-2026-1", "2025-2026学年第一学期", 4.0, 4.0),
+                item("2025-2026-1", "2025-2026学年第一学期", 2.0, 3.0),
+                item("2024-2025-2", "2024-2025学年第二学期", 3.0, 4.5),
+            ],
+            terms: vec![
+                GradeTerm {
+                    term_id: "2025-2026-1".into(),
+                    term_name: "2025-2026学年第一学期".into(),
+                    selected_credits: 6.0,
+                    earned_credits: 6.0,
+                    average_grade_point: Some(3.67),
+                    percent: Some(100.0),
+                    item_count: 2,
+                },
+                GradeTerm {
+                    term_id: "2024-2025-2".into(),
+                    term_name: "2024-2025学年第二学期".into(),
+                    selected_credits: 3.0,
+                    earned_credits: 3.0,
+                    average_grade_point: Some(4.5),
+                    percent: Some(100.0),
+                    item_count: 1,
+                },
+            ],
+            gpa: Some(3.94),
+            selected_credits: 9.0,
+            earned_credits: 9.0,
+            item_count: 3,
+            updated_at: 123,
+        }
+    }
+
+    #[test]
+    fn term_filter_recomputes_terms_gpa_and_credits() {
+        let filtered = filter_report_by_term(report(), Some(" 2025-2026-1 "));
+        assert_eq!(filtered.items.len(), 2);
+        assert_eq!(filtered.item_count, 2);
+        assert_eq!(filtered.terms.len(), 1);
+        assert_eq!(filtered.terms[0].term_id, "2025-2026-1");
+        assert_eq!(filtered.terms[0].term_name, "2025-2026学年第一学期");
+        assert_eq!(filtered.terms[0].selected_credits, 6.0);
+        assert_eq!(filtered.terms[0].earned_credits, 6.0);
+        assert_eq!(filtered.terms[0].average_grade_point, Some(3.67));
+        assert_eq!(filtered.terms[0].item_count, 2);
+        assert_eq!(filtered.gpa, Some(3.67));
+        assert_eq!(filtered.selected_credits, 6.0);
+        assert_eq!(filtered.earned_credits, 6.0);
+        assert_eq!(filtered.updated_at, 123);
+    }
+
+    #[test]
+    fn unknown_term_yields_empty_report_without_leaking_totals() {
+        let filtered = filter_report_by_term(report(), Some("1999-2000-1"));
+        assert!(filtered.items.is_empty());
+        assert!(filtered.terms.is_empty());
+        assert_eq!(filtered.item_count, 0);
+        assert_eq!(filtered.gpa, None);
+        assert_eq!(filtered.selected_credits, 0.0);
+        assert_eq!(filtered.earned_credits, 0.0);
+    }
+
+    #[test]
+    fn omitted_or_blank_term_keeps_full_report() {
+        let full = report();
+        assert_eq!(filter_report_by_term(full.clone(), None), full);
+        assert_eq!(filter_report_by_term(full.clone(), Some("  ")), full);
+        assert!(full.terms.len() == 2);
+    }
+
+    #[test]
+    fn search_courses_params_schema_documents_cache_only() {
+        let schema = schemars::schema_for!(SearchCoursesParams);
+        let value = serde_json::to_value(&schema).unwrap();
+        let props = &value["properties"];
+        assert!(props["keyword"]["description"]
+            .as_str()
+            .is_some_and(|s| s.contains("课程")));
+        assert!(props["category"]["description"].is_string());
+        assert!(props["page"]["description"].is_string());
+        assert!(props["cache_only"]["description"]
+            .as_str()
+            .is_some_and(|s| s.contains("缓存")));
     }
 }

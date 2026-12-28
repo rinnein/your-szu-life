@@ -33,6 +33,7 @@ pub struct JxpjClient {
 pub struct Account {
     pub term_id: i64,
     pub term_name: String,
+    pub login_name: String,
 }
 
 /// `studentEval/query` 的一行。
@@ -191,6 +192,7 @@ impl JxpjClient {
         Ok(Account {
             term_id: i64_of(&data["termId"]),
             term_name: text(&data["termName"]),
+            login_name: text(&data["loginName"]),
         })
     }
 

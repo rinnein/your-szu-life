@@ -42,6 +42,11 @@ export default function CatalogPage() {
       void run<NonNullable<typeof cached>>({ type: "cache", query }).then((v) => v && setCached(v));
     else void run({ type: "refresh", query });
   };
+  const resetFilters = () => {
+    setTeacher("");
+    setTime("");
+    refresh();
+  };
   useEffect(() => {
     if (!s) return;
     const query = { category, keyword, page: 0 };
@@ -81,7 +86,10 @@ export default function CatalogPage() {
           <Choice
             label="课程目录"
             value={category}
-            onChange={setCategory}
+            onChange={(v) => {
+              setCategory(v);
+              refresh();
+            }}
             items={Object.entries(categories).map(([id, label]) => ({ id, label }))}
           />
           <TextField
@@ -96,7 +104,7 @@ export default function CatalogPage() {
           <Button
             className="self-end"
             disabled={!!(pending.refresh || pending.cache)}
-            onClick={() => refresh()}
+            onClick={resetFilters}
           >
             <LuSearch />
             {cacheOnly ? "检索缓存" : "查找课程"}

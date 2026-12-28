@@ -25,7 +25,7 @@ pub fn list_available_resources() -> Vec<Resource> {
             "enrollment_timetable",
         )
         .with_title("本学期个人课表数据")
-        .with_description("返回教务系统本学期已选课程明细与排课作息表")
+        .with_description("返回已缓存的本学期已选课程明细；读取不访问学校接口，也不触发选课状态同步或持久化写入")
         .with_mime_type("application/json"),
         Resource::new(
             "your-szu-life://data/enrollment/grades",
@@ -249,13 +249,14 @@ pub async fn read_resource_by_uri(
         }
         "your-szu-life://data/enrollment/timetable" => {
             if let Some(store) = app.try_state::<szu_enrollment::enrollment::Store>() {
-                let service = store.0.clone();
-                let selected = service
-                    .execute(szu_enrollment::enrollment::commands::Action::Selected)
-                    .ok();
-                serde_json::to_string_pretty(&selected).unwrap_or_else(|_| "{}".to_string())
+                let selected = store
+                    .0
+                    .execute(szu_enrollment::enrollment::commands::Action::CacheSnapshot)
+                    .ok()
+                    .and_then(|snapshot| snapshot.get("selected").cloned());
+                serde_json::to_string_pretty(&selected).unwrap_or_else(|_| "null".to_string())
             } else {
-                "{}".to_string()
+                "null".to_string()
             }
         }
         "your-szu-life://data/enrollment/grades" => {

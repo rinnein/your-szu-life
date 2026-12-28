@@ -142,10 +142,10 @@ export default function CourseActionDialog({
                   course: { ...dialog.course, testIds: Object.values(labIds) },
                   oldCourse: null,
                   threshold: 2,
-                  group: null,
-                  priority: 0,
-                  gear: "medium",
-                  startAt: null,
+                  group: group || null,
+                  priority: Number(priority),
+                  gear,
+                  startAt: start ? new Date(start).getTime() : null,
                   riskConfirmed: false,
                   oneShot: true,
                 },
@@ -167,7 +167,7 @@ export default function CourseActionDialog({
           onClick={() => {
             if (!dialog) return;
             const action = dialog.drop
-              ? { type: "drop" as const, course: dialog.course }
+              ? { type: "drop" as const, course: dialog.course, confirmed: true }
               : {
                   type: "add" as const,
                   input: {

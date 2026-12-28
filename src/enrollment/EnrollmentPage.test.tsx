@@ -8,10 +8,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { routeTree } from "../routeTree.gen";
 import { initialLogicalEntries } from "../logical-navigation";
 import { snapshotFixture } from "./testing/fixtures";
+import { hostOf, typeInto } from "../ui/testing";
 import type { Snapshot } from "./model";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 Element.prototype.getAnimations = () => [];
+const actions: { type: string; [key: string]: unknown }[] = [];
 let snapshot: Snapshot;
 let auth = "ready";
 function mount(path = "/study/enrollment") {
@@ -26,6 +28,7 @@ function mount(path = "/study/enrollment") {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  actions.length = 0;
   auth = "ready";
   snapshot = structuredClone(snapshotFixture);
   vi.stubGlobal(
@@ -46,6 +49,7 @@ beforeEach(() => {
       type: string;
       mode?: "campus" | "webvpn";
     };
+    actions.push(a);
     if (a.type === "cacheSnapshot") return { ...snapshot, loggedIn: auth === "ready" };
     if (a.type === "cache")
       return {
@@ -146,7 +150,7 @@ it("renders a separate timetable with a week control", async () => {
   mount("/study/enrollment/timetable");
   await screen.findByRole("grid", { name: "选课期间课表" });
   expect(screen.getAllByRole("columnheader")).toHaveLength(8);
-  expect(screen.getByText("显示周次")).toBeInTheDocument();
+  expect(hostOf(screen.getByRole("combobox", { name: "显示周次" }))).toBeInTheDocument();
   expect(screen.queryByText("搜索课程")).toBeNull();
 });
 it("pins without modifying the execution queue", async () => {
@@ -341,4 +345,52 @@ it("does not prompt for WebVPN authentication when the session does not need 2FA
     ).toHaveLength(0),
   );
   expect(screen.queryByRole("heading", { name: "需要 WebVPN 认证" })).not.toBeInTheDocument();
+});
+
+it("sends confirmed when dropping a selected course", async () => {
+  mount("/study/enrollment/selected");
+  fireEvent.click(await screen.findByRole("button", { name: "退课" }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认退课" }));
+  await waitFor(() =>
+    expect(actions).toContainEqual({
+      type: "drop",
+      course: snapshot.selected[0],
+      confirmed: true,
+    }),
+  );
+});
+
+it("applies dialog gear and priority to immediate one-shot enrollment", async () => {
+  mount();
+  fireEvent.click((await screen.findAllByRole("button", { name: "选课 / 加入待抢" }))[0]);
+  const priority = await screen.findByRole("spinbutton", { name: "执行优先级" });
+  typeInto(priority, "7");
+  fireEvent.click(screen.getByRole("button", { name: "ultra · 0.25秒" }));
+  fireEvent.click(screen.getByRole("button", { name: "立即选课一次" }));
+  await waitFor(() =>
+    expect(actions).toContainEqual({
+      type: "add",
+      input: expect.objectContaining({
+        course: { ...snapshot.courses[0], testIds: [] },
+        group: null,
+        priority: 7,
+        gear: "ultra",
+        startAt: null,
+        oneShot: true,
+      }),
+    }),
+  );
+});
+
+it("resets catalog page to the first page when search filters change", async () => {
+  mount();
+  await screen.findByText("中国历史与文化");
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  await waitFor(() =>
+    expect(actions.some((a) => a.type === "refresh" && (a.query as any)?.page === 1)).toBe(true),
+  );
+  fireEvent.click(screen.getAllByRole("button", { name: "查找课程" })[0]);
+  await waitFor(() =>
+    expect(actions.some((a) => a.type === "refresh" && (a.query as any)?.page === 0)).toBe(true),
+  );
 });

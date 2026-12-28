@@ -200,6 +200,176 @@ fn unsupported_question_type_is_flagged() {
 }
 
 #[test]
+fn unsupported_target_is_skipped_without_wait_or_save() {
+    let unsupported = EvaluationTarget {
+        id: "unsupported".into(),
+        target_id: 1187,
+        target_name: "含填空指标".into(),
+        term_name: "学期".into(),
+        expired_date: Some("2099-01-01".into()),
+        status: TargetStatus::Unsupported,
+        message: Some("包含暂不支持自动作答的题型，已跳过".into()),
+        score_type: 4,
+        comment_required: 0,
+        stay_seconds: 30,
+        records: vec![EvaluationRecord {
+            sc_id: 1,
+            course_name: "课程".into(),
+            course_no: "1".into(),
+            employee_name: "教师".into(),
+            class_name: "班级".into(),
+            current_times: 0,
+            limited_times: 1,
+            expired_date: Some("2099-01-01".into()),
+            participate: true,
+        }],
+        questions: vec![EvaluationQuestion {
+            sub_id: 2,
+            sub_name: "填空".into(),
+            kind: "text".into(),
+            choices: Vec::new(),
+        }],
+    };
+    let pending = EvaluationTarget {
+        id: "pending".into(),
+        target_id: 1188,
+        target_name: "可评指标".into(),
+        status: TargetStatus::Pending,
+        stay_seconds: 0,
+        records: unsupported.records.clone(),
+        questions: vec![EvaluationQuestion {
+            sub_id: 3,
+            sub_name: "选择题".into(),
+            kind: "options".into(),
+            choices: four_choices(),
+        }],
+        ..unsupported.clone()
+    };
+    let overview = EvaluationOverview {
+        fetched_at: 0,
+        term: None,
+        comment: "无".into(),
+        pending_targets: 2,
+        pending_records: 2,
+        expired_records: 0,
+        targets: vec![unsupported.clone(), pending],
+    };
+
+    let slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let saves = Arc::new(Mutex::new(Vec::new()));
+    let server_slot = slot.clone();
+    let saves_log = saves.clone();
+    let server = Server::start("127.0.0.1", move |base| {
+        *server_slot.lock().expect("slot") = Some(base.to_string());
+        let saves_log = saves_log.clone();
+        move |method: &str, path: &str, body: &str| {
+            if method == "POST" && path.starts_with("/studentEval/saveScore/") {
+                saves_log.lock().expect("saves").push((path.to_string(), body.to_string()));
+            }
+            (
+                200,
+                vec![(
+                    "Content-Type".to_string(),
+                    "application/json;charset=UTF-8".to_string(),
+                )],
+                r#"{"code":200,"message":"操作成功","payload":{"data":true}}"#.to_string(),
+            )
+        }
+    });
+    let client = JxpjClient::new(&server.base, "https://authserver.szu.edu.cn", empty_jar())
+        .expect("client");
+
+    let mut events = Vec::new();
+    let started = std::time::Instant::now();
+    let outcome = run_with(&client, &overview, None, false, &mut |event| events.push(event))
+        .expect("run");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(outcome.summary.skipped_targets, 1);
+    assert_eq!(outcome.summary.submitted_targets, 1);
+    assert!(outcome.summary.failures.is_empty());
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|event| match event {
+                EvaluationRunEvent::Waiting { seconds } => Some(*seconds),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        Vec::<i64>::new()
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        EvaluationRunEvent::Target(TargetProgress {
+            state: TargetState::Skipped,
+            message: Some(_),
+            ..
+        })
+    )));
+    let saves = saves.lock().expect("saves");
+    assert_eq!(saves.len(), 1);
+    assert_eq!(saves[0].0, "/studentEval/saveScore/1188");
+}
+
+#[test]
+fn cache_invalidation_is_serialized_and_bumps_auth_generation() {
+    let store = EvaluationStore::default();
+    let overview = EvaluationOverview {
+        fetched_at: 0,
+        term: None,
+        comment: "无".into(),
+        pending_targets: 0,
+        pending_records: 0,
+        expired_records: 0,
+        targets: Vec::new(),
+    };
+    store.store(&overview, 0, "student-a");
+    assert!(store.cache.lock().expect("cache").is_some());
+    assert_eq!(
+        store.current_login.lock().expect("login").as_str(),
+        "student-a"
+    );
+
+    let _guard = store.operation.lock().expect("operation");
+    let generation = store.invalidate();
+    assert_eq!(generation, 1);
+    assert!(store.cache.lock().expect("cache").is_none());
+    assert!(store.current_login.lock().expect("login").is_empty());
+    assert_eq!(store.auth_generation.load(Ordering::SeqCst), 1);
+    // 失效不会释放 operation 锁：并发读取与写入会被挡在门外，直到本次操作收尾。
+    assert!(store.operation.try_lock().is_err());
+    drop(_guard);
+    assert!(store.operation.try_lock().is_ok());
+}
+
+#[test]
+fn cache_requires_matching_generation_and_account() {
+    let store = EvaluationStore::default();
+    let overview = EvaluationOverview {
+        fetched_at: 0,
+        term: None,
+        comment: "无".into(),
+        pending_targets: 3,
+        pending_records: 3,
+        expired_records: 0,
+        targets: Vec::new(),
+    };
+    let entry = (overview, Instant::now(), 0u64, "student-a".to_string());
+    store.store(&entry.0, entry.2, &entry.3);
+    assert!(generation_matches(&store, entry.2, &entry.3));
+    assert!(!generation_matches(&store, entry.2, "student-b"));
+
+    let generation = store.invalidate();
+    assert_eq!(generation, 1);
+    assert!(!generation_matches(&store, entry.2, &entry.3));
+    assert!(!generation_matches(&store, 0, &entry.3));
+    assert!(!generation_matches(&store, generation, &entry.3));
+
+    store.store(&entry.0, generation, "student-b");
+    assert!(generation_matches(&store, generation, "student-b"));
+    assert!(!generation_matches(&store, generation, &entry.3));
+}
+
+#[test]
 fn empty_comment_falls_back_to_default() {
     assert_eq!(resolve_comment(Some("   ")), "无");
     assert_eq!(resolve_comment(Some(" 好课 ")), "好课");
@@ -498,7 +668,8 @@ fn end_to_end_login_overview_and_submit() {
     *slot.lock().expect("slot") = Some(web.base.clone());
 
     let client = JxpjClient::new(&web.base, &auth.base, empty_jar()).expect("client");
-    let overview = fetch_with(&client).expect("overview");
+    let (overview, login_name) = fetch_with(&client).expect("overview");
+    assert_eq!(login_name, "2025150041");
     assert_eq!(overview.pending_targets, 1);
     assert_eq!(overview.pending_records, 1);
     assert_eq!(overview.term.as_ref().map(|term| term.id), Some(47));

@@ -27,6 +27,14 @@ fn test_resources_uris_and_metadata() {
     assert!(uris.contains(&"your-szu-life://data/network/status"));
     assert!(uris.contains(&"your-szu-life://data/electricity/status"));
     assert!(uris.contains(&"your-szu-life://data/enrollment/timetable"));
+    let timetable = resources
+        .iter()
+        .find(|r| r.uri == "your-szu-life://data/enrollment/timetable")
+        .unwrap();
+    assert!(timetable
+        .description
+        .as_deref()
+        .is_some_and(|d| d.contains("不访问学校接口") && d.contains("不触发选课状态同步或持久化写入")));
     assert!(uris.contains(&"your-szu-life://data/enrollment/grades"));
     assert!(uris.contains(&"your-szu-life://data/enrollment/exams"));
     assert!(uris.contains(&"your-szu-life://data/evaluation/pending"));
@@ -77,11 +85,31 @@ fn test_all_tools_registered() {
     assert!(tool_names.contains(&"enrollment_get_snapshot"));
     assert!(tool_names.contains(&"enrollment_get_selected_courses"));
     assert!(tool_names.contains(&"enrollment_search_courses"));
+    assert!(tool_names.contains(&"enrollment_get_grades"));
     assert!(tool_names.contains(&"enrollment_get_academic_record"));
     assert!(tool_names.contains(&"enrollment_get_academic_progress"));
     assert!(tool_names.contains(&"enrollment_get_exams"));
     assert!(tool_names.contains(&"evaluation_list_pending"));
     assert!(tool_names.contains(&"evaluation_run"));
+
+    let search_courses = tools
+        .iter()
+        .find(|tool| tool.name == "enrollment_search_courses")
+        .unwrap();
+    assert!(search_courses
+        .description
+        .as_deref()
+        .is_some_and(|d| d.contains("访问学校选课接口") && d.contains("cache_only")));
+    assert!(search_courses.input_schema["properties"]["cache_only"]["description"]
+        .as_str()
+        .is_some_and(|d| d.contains("缓存")));
+    let get_grades = tools
+        .iter()
+        .find(|tool| tool.name == "enrollment_get_grades")
+        .unwrap();
+    assert!(get_grades.input_schema["properties"]["term"]["description"]
+        .as_str()
+        .is_some_and(|d| d.contains("学期")));
 
     // 5. UOOC 模块工具
     assert!(tool_names.contains(&"uooc_get_courses"));

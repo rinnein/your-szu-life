@@ -15,7 +15,7 @@ use self::jxpj::{Detail, JxpjClient, TargetRow};
 pub use self::model::*;
 use super::protocol::{Error, Failure, Result};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Mutex,
 };
 use std::time::{Duration, Instant};
@@ -31,6 +31,9 @@ const MAX_STAY_SECONDS: i64 = 60;
 struct CachedOverview {
     overview: EvaluationOverview,
     at: Instant,
+    /// 生成缓存时的统一认证代次与账号，二者均匹配才可信。
+    generation: u64,
+    login_name: String,
 }
 
 /// 评教缓存与串行化门闩（全部字段仅内存，不落库）。
@@ -39,24 +42,38 @@ pub struct EvaluationStore {
     cache: Mutex<Option<CachedOverview>>,
     /// 最近一次拉取是否失败；失败时待办保留但不可清理提醒记录。
     failed: AtomicBool,
+    /// 统一认证代次，账号切换与认证状态变化时递增。
+    auth_generation: AtomicU64,
+    /// 最近一次成功拉取时的评教账号；与当前账号不符的缓存不可信。
+    current_login: Mutex<String>,
     /// 同一时刻只允许一次评教网络操作（页面刷新、待办刷新、提交）。
     operation: Mutex<()>,
 }
 
 impl EvaluationStore {
-    fn invalidate(&self) {
+    fn invalidate(&self) -> u64 {
+        let generation = self.auth_generation.fetch_add(1, Ordering::SeqCst) + 1;
         if let Ok(mut cache) = self.cache.lock() {
             *cache = None;
         }
+        if let Ok(mut login) = self.current_login.lock() {
+            login.clear();
+        }
         self.failed.store(false, Ordering::Release);
+        generation
     }
 
-    fn store(&self, overview: &EvaluationOverview) {
+    fn store(&self, overview: &EvaluationOverview, generation: u64, login_name: &str) {
         if let Ok(mut cache) = self.cache.lock() {
             *cache = Some(CachedOverview {
                 overview: overview.clone(),
                 at: Instant::now(),
+                generation,
+                login_name: login_name.to_string(),
             });
+        }
+        if let Ok(mut login) = self.current_login.lock() {
+            *login = login_name.to_string();
         }
         self.failed.store(false, Ordering::Release);
     }
@@ -73,6 +90,7 @@ pub fn initialize(app: &AppHandle) {
     let handle = app.clone();
     app.listen("auth-state-changed", move |_| {
         if let Some(store) = handle.try_state::<EvaluationStore>() {
+            let _guard = store.operation.lock();
             store.invalidate();
         }
         let handle = handle.clone();
@@ -91,18 +109,34 @@ fn is_fresh(app: &AppHandle) -> bool {
     let Some(store) = app.try_state::<EvaluationStore>() else {
         return false;
     };
-    let Ok(cache) = store.cache.lock() else {
+    let Some((_, at, generation, login_name)) = cached_entry(app) else {
         return false;
     };
-    cache
-        .as_ref()
-        .is_some_and(|cached| cached.at.elapsed() < CACHE_TTL)
+    generation_matches(&store, generation, &login_name) && at.elapsed() < CACHE_TTL
 }
 
 fn cached_overview(app: &AppHandle) -> Option<EvaluationOverview> {
     let store = app.try_state::<EvaluationStore>()?;
+    let (overview, _, generation, login_name) = cached_entry(app)?;
+    generation_matches(&store, generation, &login_name).then_some(overview)
+}
+
+fn cached_entry(app: &AppHandle) -> Option<(EvaluationOverview, Instant, u64, String)> {
+    let store = app.try_state::<EvaluationStore>()?;
     let cache = store.cache.lock().ok()?;
-    cache.as_ref().map(|cached| cached.overview.clone())
+    let cached = cache.as_ref()?;
+    (
+        cached.overview.clone(),
+        cached.at,
+        cached.generation,
+        cached.login_name.clone(),
+    )
+        .into()
+}
+
+fn generation_matches(store: &EvaluationStore, cached_generation: u64, login_name: &str) -> bool {
+    cached_generation == store.auth_generation.load(Ordering::SeqCst)
+        && store.current_login.lock().is_ok_and(|current| *current == login_name)
 }
 
 /// 拉取（或复用缓存）待评清单。
@@ -119,6 +153,7 @@ pub fn overview(app: &AppHandle, force: bool) -> Result<EvaluationOverview> {
         .operation
         .lock()
         .map_err(|_| Error::new(Failure::Protocol, "评教服务状态异常"))?;
+    let generation = store.auth_generation.load(Ordering::SeqCst);
     // 等锁期间可能已有线程刷新完成。
     if !force {
         if let Some(overview) = cached_overview(app) {
@@ -128,8 +163,10 @@ pub fn overview(app: &AppHandle, force: bool) -> Result<EvaluationOverview> {
         }
     }
     match fetch(app) {
-        Ok(overview) => {
-            store.store(&overview);
+        Ok((overview, login_name)) => {
+            if generation == store.auth_generation.load(Ordering::SeqCst) {
+                store.store(&overview, generation, &login_name);
+            }
             Ok(overview)
         }
         Err(error) => {
@@ -139,15 +176,23 @@ pub fn overview(app: &AppHandle, force: bool) -> Result<EvaluationOverview> {
     }
 }
 
-fn fetch(app: &AppHandle) -> Result<EvaluationOverview> {
+fn fetch(app: &AppHandle) -> Result<(EvaluationOverview, String)> {
     let sso = szu_core::auth::reusable_sso_jar(app)
         .map_err(|message| Error::new(Failure::Session, message))?;
     let client = JxpjClient::new(jxpj::JXPJ_BASE, jxpj::AUTH_BASE, sso)?;
-    fetch_with(&client)
+    let account = client.bootstrap()?;
+    let overview = fetch_account(&client, account.clone())?;
+    Ok((overview, account.login_name))
 }
 
-fn fetch_with(client: &JxpjClient) -> Result<EvaluationOverview> {
+#[cfg(test)]
+fn fetch_with(client: &JxpjClient) -> Result<(EvaluationOverview, String)> {
     let account = client.bootstrap()?;
+    let overview = fetch_account(client, account.clone())?;
+    Ok((overview, account.login_name))
+}
+
+fn fetch_account(client: &JxpjClient, account: jxpj::Account) -> Result<EvaluationOverview> {
     let rows = client.list_targets(account.term_id)?;
     let mut targets = Vec::with_capacity(rows.len());
     let mut pending_targets = 0usize;
@@ -411,22 +456,32 @@ pub fn run(
         .operation
         .lock()
         .map_err(|_| Error::new(Failure::Protocol, "评教服务状态异常"))?;
+    let generation = store.auth_generation.load(Ordering::SeqCst);
     let sso = szu_core::auth::reusable_sso_jar(app)
         .map_err(|message| Error::new(Failure::Session, message))?;
     let client = JxpjClient::new(jxpj::JXPJ_BASE, jxpj::AUTH_BASE, sso)?;
-    let overview = match fetch_with(&client) {
+    let account = match client.bootstrap() {
+        Ok(account) => account,
+        Err(error) => {
+            store.failed.store(true, Ordering::Release);
+            return Err(error);
+        }
+    };
+    let overview = match fetch_account(&client, account.clone()) {
         Ok(overview) => overview,
         Err(error) => {
             store.failed.store(true, Ordering::Release);
             return Err(error);
         }
     };
-    store.store(&overview);
+    store.store(&overview, generation, &account.login_name);
     let outcome = run_with(&client, &overview, comment, dry_run, emit)?;
     // 真实提交后立刻回读一次，待办与 MCP 资源不必等下一个 30 分钟周期。
     if !dry_run && outcome.summary.submitted_targets > 0 {
-        if let Ok(fresh) = fetch_with(&client) {
-            store.store(&fresh);
+        if generation == store.auth_generation.load(Ordering::SeqCst) {
+            if let Ok(fresh) = fetch_account(&client, account.clone()) {
+                store.store(&fresh, generation, &account.login_name);
+            }
         }
     }
     Ok(outcome)
@@ -461,6 +516,17 @@ fn run_with(
             state: TargetState::Started,
             message: None,
         }));
+        if target.status == TargetStatus::Unsupported {
+            summary.skipped_targets += 1;
+            emit(EvaluationRunEvent::Target(TargetProgress {
+                index: index + 1,
+                total,
+                target_name: target.target_name.clone(),
+                state: TargetState::Skipped,
+                message: target.message.clone(),
+            }));
+            continue;
+        }
         if target.stay_seconds > 0 {
             wait(target.stay_seconds.min(MAX_STAY_SECONDS), emit);
         }

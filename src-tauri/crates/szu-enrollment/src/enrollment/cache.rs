@@ -37,10 +37,7 @@ impl Cache {
         value: &impl Serialize,
     ) -> Result<(), String> {
         let raw = serde_json::to_string(value).map_err(|_| "选课缓存序列化失败")?;
-        for key in ["latest", scope] {
-            self.put_raw(account, "workspace", key, &raw)?;
-        }
-        Ok(())
+        self.write(account, "workspace", &["latest", scope], &raw)
     }
 
     pub fn get<T: DeserializeOwned>(
@@ -129,6 +126,29 @@ impl Cache {
         )
     }
 
+    fn write(
+        &self,
+        account: &str,
+        kind: &str,
+        scopes: &[&str],
+        raw: &str,
+    ) -> Result<(), String> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut db = self.db.clone();
+        szu_core::migrations::db::run_sync(async {
+            let mut tx = db
+                .transaction()
+                .await
+                .map_err(|e| format!("无法开启选课缓存事务: {e}"))?;
+            for scope in scopes {
+                put_in(&mut tx, account, kind, scope, raw, now).await?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| format!("无法提交选课缓存事务: {e}"))
+        })
+    }
+
     fn put_raw(
         &self,
         account: &str,
@@ -136,39 +156,7 @@ impl Cache {
         scope: &str,
         raw: &str,
     ) -> Result<(), String> {
-        let key = format!("{account}:{kind}:{scope}");
-        let now = chrono::Utc::now().timestamp_millis();
-        let mut db = self.db.clone();
-        szu_core::migrations::db::run_sync(async {
-            match EnrollmentSnapshot::get_by_id(&mut db, &key).await {
-                Ok(mut existing) => {
-                    toasty::update!(existing {
-                        payload: raw.to_string(),
-                        updated: now,
-                    })
-                    .exec(&mut db)
-                    .await
-                    .map_err(|e| format!("无法保存选课缓存: {e}"))?;
-                }
-                Err(error) if error.is_record_not_found() => {
-                    toasty::create!(EnrollmentSnapshot {
-                        id: key,
-                        account: account.to_string(),
-                        kind: kind.to_string(),
-                        scope: scope.to_string(),
-                        payload: raw.to_string(),
-                        updated: now,
-                    })
-                    .exec(&mut db)
-                    .await
-                    .map_err(|e| format!("无法保存选课缓存: {e}"))?;
-                }
-                Err(error) => {
-                    return Err(format!("读取选课缓存失败，本次未写入: {error}"));
-                }
-            }
-            Ok(())
-        })
+        self.write(account, kind, &[scope], raw)
     }
 
     pub fn put(
@@ -180,5 +168,169 @@ impl Cache {
     ) -> Result<(), String> {
         let raw = serde_json::to_string(value).map_err(|_| "选课缓存序列化失败")?;
         self.put_raw(account, kind, scope, &raw)
+    }
+}
+
+async fn put_in(
+    tx: &mut toasty::Transaction<'_>,
+    account: &str,
+    kind: &str,
+    scope: &str,
+    raw: &str,
+    now: i64,
+) -> Result<(), String> {
+    let key = format!("{account}:{kind}:{scope}");
+    match EnrollmentSnapshot::get_by_id(tx, &key).await {
+        Ok(mut existing) => {
+            toasty::update!(existing {
+                payload: raw.to_string(),
+                updated: now,
+            })
+            .exec(tx)
+            .await
+            .map_err(|e| format!("无法保存选课缓存: {e}"))?;
+        }
+        Err(error) if error.is_record_not_found() => {
+            toasty::create!(EnrollmentSnapshot {
+                id: key,
+                account: account.to_string(),
+                kind: kind.to_string(),
+                scope: scope.to_string(),
+                payload: raw.to_string(),
+                updated: now,
+            })
+            .exec(tx)
+            .await
+            .map_err(|e| format!("无法保存选课缓存: {e}"))?;
+        }
+        Err(error) => {
+            return Err(format!("读取选课缓存失败，本次未写入: {error}"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use szu_core::migrations::db::run_sync;
+    use toasty::stmt::Value;
+
+    fn count_rows(db: &mut toasty::Db, account: &str) -> i64 {
+        run_sync(async {
+            let rows = toasty::sql::query(
+                "SELECT COUNT(*) AS count FROM enrollment_snapshots WHERE account = ?1",
+            )
+            .bind(account.to_string())
+            .exec(db)
+            .await
+            .unwrap();
+            let Value::Record(record) = &rows[0] else {
+                panic!("unexpected count row: {:?}", rows[0]);
+            };
+            let Value::I64(count) = record.fields[0] else {
+                panic!("unexpected count value: {:?}", record.fields[0]);
+            };
+            count
+        })
+    }
+
+    async fn fail_second_scope(
+        tx: &mut toasty::Transaction<'_>,
+        account: &str,
+        kind: &str,
+        scope: &str,
+    ) -> Result<(), String> {
+        let key = format!("{account}:{kind}:{scope}");
+        toasty::sql::statement(
+            "INSERT INTO enrollment_snapshots (id, account, kind, scope, payload, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .bind(key.clone())
+        .bind(account.to_string())
+        .bind(kind.to_string())
+        .bind(scope.to_string())
+        .bind("x".to_string())
+        .bind(0_i64)
+        .exec(tx)
+        .await
+        .map_err(|e| format!("无法保存选课缓存: {e}"))?;
+        Err("模拟写入失败，整个事务应回滚".into())
+    }
+
+    #[test]
+    fn workspace_writes_latest_and_scope_in_one_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(&dir.path().join("cache.sqlite")).unwrap();
+        let scope = r#"{"student":"a"}"#;
+        let snapshot = json!({"updated": 1});
+        cache.workspace("a", scope, &snapshot).unwrap();
+        assert_eq!(
+            cache
+                .get::<serde_json::Value>("a", "workspace", "latest")
+                .unwrap(),
+            Some(snapshot.clone())
+        );
+        assert_eq!(
+            cache
+                .get::<serde_json::Value>("a", "workspace", scope)
+                .unwrap(),
+            Some(snapshot.clone())
+        );
+
+        let updated = json!({"updated": 2});
+        cache.workspace("a", scope, &updated).unwrap();
+        assert_eq!(
+            cache
+                .get::<serde_json::Value>("a", "workspace", "latest")
+                .unwrap(),
+            Some(updated.clone())
+        );
+        assert_eq!(
+            cache
+                .get::<serde_json::Value>("a", "workspace", scope)
+                .unwrap(),
+            Some(updated)
+        );
+        assert_eq!(count_rows(&mut cache.db.clone(), "a"), 2);
+    }
+
+    #[test]
+    fn workspace_rolls_back_all_scopes_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(&dir.path().join("cache.sqlite")).unwrap();
+        let scope = r#"{"student":"a"}"#;
+        cache
+            .put("a", "workspace", "latest", &json!({"updated": 0}))
+            .unwrap();
+        assert_eq!(count_rows(&mut cache.db.clone(), "a"), 1);
+
+        let mut db = cache.db.clone();
+        let error = run_sync(async {
+            let mut tx = db
+                .transaction()
+                .await
+                .map_err(|e| format!("无法开启选课缓存事务: {e}"))?;
+            put_in(&mut tx, "a", "workspace", "latest", r#"{"updated":1}"#, 1)
+                .await?;
+            fail_second_scope(&mut tx, "a", "workspace", scope).await?;
+            tx.commit()
+                .await
+                .map_err(|e| format!("无法提交选课缓存事务: {e}"))
+        })
+        .unwrap_err();
+        assert!(error.contains("模拟写入失败"));
+
+        assert_eq!(
+            cache
+                .get::<serde_json::Value>("a", "workspace", "latest")
+                .unwrap(),
+            Some(json!({"updated": 0}))
+        );
+        assert!(cache
+            .get::<serde_json::Value>("a", "workspace", scope)
+            .unwrap()
+            .is_none());
+        assert_eq!(count_rows(&mut cache.db.clone(), "a"), 1);
     }
 }

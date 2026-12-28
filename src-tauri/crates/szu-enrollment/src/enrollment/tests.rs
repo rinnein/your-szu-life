@@ -35,6 +35,7 @@ fn task() -> Task {
 }
 fn pending(t: &mut Task, phase: Phase, dropping: bool) {
     t.phase = phase;
+    let sent_at = super::now_ms();
     t.pending = Some(PendingWrite {
         class_id: if phase == Phase::Selecting {
             "new"
@@ -44,7 +45,7 @@ fn pending(t: &mut Task, phase: Phase, dropping: bool) {
         .into(),
         dropping,
         phase,
-        sent_at: 1,
+        sent_at,
         accepted: true,
     });
 }
@@ -393,6 +394,131 @@ fn official_selection_satisfies_swap_without_an_additional_drop() {
     assert_eq!(t.phase, Phase::Completed);
     assert!(t.pending.is_none());
     assert!(!t.enabled);
+}
+#[test]
+fn write_ready_requires_current_account_session_and_task() {
+    use super::{client::Client, session, Mode};
+    let task = task();
+    let s = Snapshot {
+        running: true,
+        context: Context {
+            student: "stu".into(),
+            batch: "batch".into(),
+            ..Default::default()
+        },
+        tasks: vec![task.clone()],
+        ..Default::default()
+    };
+    let mut client = Client::from_jar(
+        Mode::Campus,
+        "token".into(),
+        session::jar("").unwrap(),
+        "stu".into(),
+    )
+    .unwrap();
+    client.generation = 7;
+    let assert_ready = |s: &Snapshot, client: &Client, shared_gen: u64, expected: Option<usize>| {
+        assert_eq!(
+            super::write_ready(
+                s,
+                "stu",
+                client.mode,
+                shared_gen,
+                client.generation,
+                &task.id,
+            ),
+            expected
+        );
+    };
+    assert_ready(&s, &client, 7, Some(0));
+    assert_ready(&s, &client, 8, None);
+    let mut stale = s.clone();
+    stale.context.batch.clear();
+    assert_ready(&stale, &client, 7, None);
+    let mut switched = s.clone();
+    switched.context.student = "other".into();
+    assert_ready(&switched, &client, 7, None);
+    let mut stopped = s.clone();
+    stopped.running = false;
+    assert_ready(&stopped, &client, 7, None);
+    let mut resolved = s.clone();
+    resolved.tasks[0].phase = Phase::Completed;
+    assert_ready(&resolved, &client, 7, None);
+    let mut missing = s.clone();
+    missing.tasks[0].id = "another".into();
+    assert_ready(&missing, &client, 7, None);
+    let mut with_pending = s.clone();
+    pending(&mut with_pending.tasks[0], Phase::Selecting, false);
+    assert_ready(&with_pending, &client, 7, None);
+    let mut mode_changed = s.clone();
+    mode_changed.mode = Mode::Webvpn;
+    assert_ready(&mode_changed, &client, 7, None);
+    assert!(super::task_by_id(&s, "missing").is_none());
+    assert_eq!(super::task_by_id(&s, &task.id).map(|t| t.id.as_str()), Some(task.id.as_str()));
+}
+#[test]
+fn pending_timeout_preserves_pending_and_stops_retry() {
+    let mut t = task();
+    pending(&mut t, Phase::Selecting, false);
+    let sent_at = t.pending.as_ref().unwrap().sent_at;
+    assert!(!super::pending_expired(t.pending.as_ref().unwrap(), sent_at + 59_999));
+    assert!(super::pending_expired(t.pending.as_ref().unwrap(), sent_at + 60_000));
+    assert_eq!(super::PENDING_TIMEOUT_MS, 60_000);
+    let mut zero = task();
+    zero.pending = Some(PendingWrite {
+        class_id: "new".into(),
+        dropping: false,
+        phase: Phase::Selecting,
+        sent_at: 0,
+        accepted: false,
+    });
+    assert!(!super::pending_expired(zero.pending.as_ref().unwrap(), sent_at + 60_000));
+}
+
+#[test]
+fn exam_report_tracks_requested_term_and_current_exams_separately() {
+    use super::model::{ExamReport, ExamTerm};
+    fn report(term: &str) -> ExamReport {
+        ExamReport {
+            term_id: term.into(),
+            term_name: term.into(),
+            terms: vec![ExamTerm {
+                id: term.into(),
+                name: term.into(),
+            }],
+            ..Default::default()
+        }
+    }
+    let mut s = Snapshot {
+        context: Context {
+            term: "2025-2026-2".into(),
+            ..Default::default()
+        },
+        exams: Some(report("2025-2026-2")),
+        ..Default::default()
+    };
+    let requested = "2026-2027-1";
+    let current = report(requested);
+    let is_current = s.context.term.is_empty() || s.context.term == requested;
+    assert!(!is_current);
+    {
+        let state = &mut s;
+        if is_current {
+            state.exams = Some(current.clone());
+        } else if state.exams.as_ref().is_none_or(|c| c.term_id == requested)
+            && state.exams.as_ref() != Some(&current)
+        {
+            state.exams = Some(current.clone());
+        }
+    }
+    assert_eq!(s.exams.as_ref().unwrap().term_id, "2025-2026-2");
+    let stored_current = Some(current);
+    assert_eq!(stored_current.as_ref().unwrap().term_id, requested);
+}
+#[test]
+fn academic_recalculation_stale_marker_allows_retry() {
+    assert!(!super::academic_recalculation_stale(1000, 1000 + 179_999));
+    assert!(super::academic_recalculation_stale(1000, 1000 + 180_000));
 }
 #[test]
 fn official_changes_pause_only_the_affected_swap_and_pending_results_stay_pending() {
