@@ -31,6 +31,7 @@ pub mod campus;
 mod campus_proxy;
 pub mod commands;
 pub mod devices;
+mod derp;
 mod discovery;
 pub mod identity;
 mod management_rpc;

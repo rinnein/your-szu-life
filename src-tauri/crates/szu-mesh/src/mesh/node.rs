@@ -15,14 +15,17 @@
 //! 这里是全应用**唯一**一处组装 EasyTier 配置的地方：网络身份、peer 列表、
 //! 监听端口、中继白名单与各项 flag 都在 [`build_config_named`] 里确定。
 
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use easytier::instance::factory::{native_instance_manager, NativeInstanceManager};
-use easytier_core::config::toml::TomlConfig;
+use easytier_core::config::runtime::CoreInstanceRuntimeConfig;
+use easytier_core::config::toml::{ConfigLoader as _, PeerConfig, TomlConfig};
 use easytier_core::gateway::{DataPlaneTcpListener, DataPlaneTcpStream};
 use easytier_core::instance::manager::ConfigFileControl;
+use easytier_core::instance::{CoreConnectivityMode, CoreInstanceConfig, CoreInstanceHostConfig};
 
 use super::identity::MeshIdentity;
 use szu_core::ports;
@@ -126,6 +129,7 @@ impl Node {
         instance_name: &str,
         dhcp_cidr: &'static str,
     ) -> Result<Self, String> {
+        super::derp::ensure_started();
         let relay = super::public_node::ensure()
             .await
             .map_err(|error| format!("公共初始化节点未运行: {error}"))?;
@@ -142,7 +146,8 @@ impl Node {
                 dhcp_cidr,
             },
         );
-        Self::launch(instance_name, &toml).await
+        let selected_derp = super::derp::selected_peers();
+        Self::launch_managed(instance_name, &toml, &selected_derp).await
     }
 
     /// 启动常驻公共中继实例（见 [`super::public_node`]）。两组协议监听端口由端口
@@ -152,32 +157,64 @@ impl Node {
         hostname: &str,
         instance_name: &str,
     ) -> Result<Self, String> {
-        Self::start_relay(identity, hostname, instance_name, resolved_relay_peers().await).await
-    }
-
-    /// 公共中继的实际装配；`peers` 由调用方给（生产是已展开的 rendezvous 端点，
-    /// 避免测试访问真实网络）。
-    async fn start_relay(
-        identity: &MeshIdentity,
-        hostname: &str,
-        instance_name: &str,
-        peers: Vec<String>,
-    ) -> Result<Self, String> {
+        super::derp::ensure_started();
         let listeners = allocate_listener_ports()?;
         let toml = build_config_named(
             instance_name,
             identity,
             hostname,
-            MeshRole::Public { listeners, peers },
+            MeshRole::Public {
+                listeners,
+                peers: resolved_relay_peers().await,
+            },
         );
-        Self::launch(instance_name, &toml).await
+        let selected_derp = super::derp::selected_peers();
+        Self::launch_managed(instance_name, &toml, &selected_derp).await
     }
 
-    /// 用已经组装好的 TOML 启动实例并等待虚拟 IP。失败时显式删除实例，避免它
-    /// 留在 manager 的实例表里（`create` 会登记，drop 不会移除）。
+    /// 用已经组装好的 TOML 启动实例并等待虚拟 IP（测试辅助，不参与 DERP 热更新）。
+    #[cfg(test)]
     async fn launch(instance_name: &str, toml: &str) -> Result<Self, String> {
+        Self::launch_inner(instance_name, toml, None).await
+    }
+
+    /// 启动受管实例：在基准 peers 之上追加当前选出的最低延迟 DERP 节点，并登记模板
+    /// 供后续选点变化时热更新。
+    async fn launch_managed(
+        instance_name: &str,
+        toml: &str,
+        selected_derp: &[String],
+    ) -> Result<Self, String> {
+        Self::launch_inner(instance_name, toml, Some(selected_derp)).await
+    }
+
+    async fn launch_inner(
+        instance_name: &str,
+        toml: &str,
+        selected_derp: Option<&[String]>,
+    ) -> Result<Self, String> {
         let config = TomlConfig::new_from_str(toml)
             .map_err(|error| format!("组网实例「{instance_name}」配置无效: {error:#}"))?;
+        let template = match selected_derp {
+            Some(selected) => {
+                let template = CoreInstanceConfig::from_toml_with_host(&config, &native_host_config())
+                    .map_err(|error| format!("组网实例「{instance_name}」配置归一化失败: {error:#}"))?;
+                if !selected.is_empty() {
+                    let mut peers = config.get_peers();
+                    for peer in selected {
+                        if let Ok(uri) = reqwest::Url::parse(peer) {
+                            peers.push(PeerConfig {
+                                uri,
+                                peer_public_key: None,
+                            });
+                        }
+                    }
+                    config.set_peers(peers);
+                }
+                Some(template)
+            }
+            None => None,
+        };
         let manager = instance_manager();
         let instance_id = manager
             .run_network_instance(config, ConfigFileControl::STATIC_CONFIG)
@@ -191,6 +228,13 @@ impl Node {
         if let Err(error) = node.wait_ready().await {
             node.stop().await;
             return Err(error);
+        }
+        if let Some(template) = template {
+            register_node_template(instance_id, template);
+            let current = super::derp::selected_peers();
+            if selected_derp.is_some_and(|used| used != current.as_slice()) {
+                apply_derp_peers_to_instance(instance_id, &current).await;
+            }
         }
         Ok(node)
     }
@@ -294,10 +338,131 @@ impl Node {
     }
 
     pub async fn stop(&self) {
+        unregister_node_template(self.instance_id);
         let _ = self
             .manager
             .delete_network_instances([self.instance_id])
             .await;
+    }
+}
+
+/// 与 EasyTier 原生实例工厂（`NativeInstanceFactory`）一致的宿主能力配置，用于归一化
+/// 运行时配置模板；否则热更新会用默认宿主配置覆盖掉平台相关字段（如 smoltcp、ICMP
+/// 失败策略等）。
+fn native_host_config() -> CoreInstanceHostConfig {
+    CoreInstanceHostConfig {
+        hostname_fallback: None,
+        host_routing: Default::default(),
+        force_exit_node: cfg!(target_env = "ohos"),
+        allow_interface_bind: !cfg!(any(
+            target_os = "android",
+            target_os = "ios",
+            target_env = "ohos"
+        )),
+        // workspace 的 easytier 通过 ffi-dataplane -> socks5 -> smoltcp 启用该能力。
+        smoltcp_available: true,
+        requires_smoltcp: cfg!(any(target_os = "android", target_os = "ios")),
+        icmp_failure_is_fatal: cfg!(not(any(
+            target_os = "android",
+            target_os = "ios",
+            target_env = "ohos"
+        ))),
+        public_ipv6_provider_supported: false,
+        gateway_enabled: true,
+        proxy_enabled: true,
+        vpn_portal_enabled: false,
+        magic_dns_enabled: false,
+        kcp_enabled: false,
+        quic_enabled: true,
+        udp_broadcast_enabled: false,
+        upnp_enabled: false,
+        tcp_hole_punching_enabled: false,
+        ignore_unsupported_config: false,
+        connectivity: CoreConnectivityMode::Full,
+        easytier_version: easytier::VERSION.to_owned(),
+        endpoint_protocols: CoreInstanceHostConfig::default().endpoint_protocols,
+    }
+}
+
+static NODE_TEMPLATES: OnceLock<Mutex<HashMap<uuid::Uuid, CoreInstanceConfig>>> = OnceLock::new();
+
+fn node_templates() -> &'static Mutex<HashMap<uuid::Uuid, CoreInstanceConfig>> {
+    NODE_TEMPLATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_node_template(instance_id: uuid::Uuid, template: CoreInstanceConfig) {
+    if let Ok(mut templates) = node_templates().lock() {
+        templates.insert(instance_id, template);
+    }
+}
+
+fn unregister_node_template(instance_id: uuid::Uuid) {
+    if let Ok(mut templates) = node_templates().lock() {
+        templates.remove(&instance_id);
+    }
+}
+
+/// 以基准配置为底，追加当前选出的 DERP 节点生成运行时配置（保留网络身份、密钥、
+/// 服务配置与基准 peers，不含上一次选点遗留的节点）。
+fn runtime_config_with_derp_peers(
+    base: &CoreInstanceConfig,
+    derp_peers: &[String],
+) -> CoreInstanceRuntimeConfig {
+    let mut config = base.clone();
+    let mut pinned = config.peer.snapshot.pinned_peers;
+    for peer in derp_peers {
+        if let Ok(url) = reqwest::Url::parse(peer) {
+            if !pinned.iter().any(|(existing, _)| existing == &url) {
+                pinned.push((url, None));
+            }
+        }
+    }
+    config.peer.snapshot.pinned_peers = pinned;
+    CoreInstanceRuntimeConfig {
+        services: config.connectivity.runtime,
+        peer: Arc::new(config.peer.snapshot),
+    }
+}
+
+/// DERP 选点变化后热更新所有运行中实例；已消失的实例顺手清理模板登记。
+pub(crate) async fn apply_derp_peers_to_all(derp_peers: &[String]) {
+    let entries: Vec<(uuid::Uuid, CoreInstanceConfig)> = match node_templates().lock() {
+        Ok(templates) => templates
+            .iter()
+            .map(|(id, template)| (*id, template.clone()))
+            .collect(),
+        Err(_) => return,
+    };
+    if entries.is_empty() {
+        return;
+    }
+    let manager = instance_manager();
+    for (instance_id, template) in entries {
+        let Some(instance) = manager.instance(instance_id) else {
+            unregister_node_template(instance_id);
+            continue;
+        };
+        let runtime = runtime_config_with_derp_peers(&template, derp_peers);
+        if let Err(error) = instance.update_runtime_config(runtime).await {
+            log::warn!("更新实例 {instance_id} 的 DERP peers 失败: {error:#}");
+        }
+    }
+}
+
+async fn apply_derp_peers_to_instance(instance_id: uuid::Uuid, derp_peers: &[String]) {
+    let template = match node_templates().lock() {
+        Ok(templates) => templates.get(&instance_id).cloned(),
+        Err(_) => None,
+    };
+    let Some(template) = template else {
+        return;
+    };
+    let Some(instance) = instance_manager().instance(instance_id) else {
+        return;
+    };
+    let runtime = runtime_config_with_derp_peers(&template, derp_peers);
+    if let Err(error) = instance.update_runtime_config(runtime).await {
+        log::warn!("更新实例 {instance_id} 的 DERP peers 失败: {error:#}");
     }
 }
 
@@ -439,25 +604,33 @@ fn escape_toml(value: &str) -> String {
         .collect()
 }
 
+/// 根目录 `easytier-peers.json` 的结构：预置 rendezvous 节点与额外的 DERP map
+/// 连接组（URL 数组；每组独立展开全部节点，由 [`super::derp`] 测速选出最低延迟的
+/// 若干节点加入 peers）。
+#[derive(serde::Deserialize, Default)]
+struct PeersFile {
+    #[serde(default)]
+    peers: Vec<String>,
+    #[serde(default, rename = "derpMapGroups")]
+    derp_map_groups: Vec<String>,
+}
+
+fn load_peers_file() -> PeersFile {
+    match serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../easytier-peers.json"))) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            log::warn!("easytier-peers.json 无法解析，按空列表处理: {error}");
+            PeersFile::default()
+        }
+    }
+}
+
 /// 读取根目录预置的 rendezvous 节点。
 ///
 /// 列表为空或全部不可达时节点仍能启动，只是无法发现跨网设备；这里只做格式校验，
 /// 不因为单个坏条目放弃整份列表。
 fn preset_peers() -> Vec<String> {
-    #[derive(serde::Deserialize)]
-    struct PeersFile {
-        #[serde(default)]
-        peers: Vec<String>,
-    }
-
-    let parsed: PeersFile = match serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../easytier-peers.json"))) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            log::warn!("easytier-peers.json 无法解析，按空列表处理: {error}");
-            return Vec::new();
-        }
-    };
-    parsed
+    load_peers_file()
         .peers
         .into_iter()
         .filter_map(|raw| match validate_peer_uri(&raw) {
@@ -470,9 +643,20 @@ fn preset_peers() -> Vec<String> {
         .collect()
 }
 
+/// 预置 DERP map 连接组 URL 列表（每个 URL 是一组）。
+pub(crate) fn preset_derp_map_groups() -> Vec<String> {
+    load_peers_file()
+        .derp_map_groups
+        .into_iter()
+        .map(|source| source.trim().to_owned())
+        .filter(|source| !source.is_empty())
+        .collect()
+}
+
 /// 进程级「预热的 rendezvous 端点」：首次使用时把预置发现协议（txt/srv/http）展开
 /// 成具体端点并缓存。公共中继启动时先预热，功能实例直连 rendezvous 时复用同一份
-/// 结果——临时功能实例（配对、签到房间）无需各自再冷解析一遍。
+/// 结果——临时功能实例（配对、签到房间）无需各自再冷解析一遍。DERP map 连接组不
+/// 在这里展开，见 [`super::derp`]。
 async fn resolved_relay_peers() -> Vec<String> {
     static RESOLVED: tokio::sync::OnceCell<Vec<String>> = tokio::sync::OnceCell::const_new();
     RESOLVED
@@ -498,18 +682,20 @@ fn allocate_listener_ports() -> Result<ListenerPorts, String> {
 }
 
 /// 只接受 `tcp://` / `udp://` / `ws://` / `wss://` / `quic://`
-/// 形式的 `host:port` 与无端口的 `txt://` 发现域（端点由 DNS TXT/SRV 解析），
-/// 拒绝带凭据、路径或查询串的地址。`faketcp://` 不在白名单里：该 feature 未编译
-/// 进本应用（见 workspace `Cargo.toml` 的说明），连它只会在运行时失败。
+/// 形式的 `host:port`、无端口的 `txt://` 发现域（端点由 DNS TXT/SRV 解析）与
+/// `derp://host[:port]` 中继（省略端口时默认 443），拒绝带凭据、路径或查询串的
+/// 地址。`faketcp://` 不在白名单里：该 feature 未编译进本应用（见 workspace
+/// `Cargo.toml` 的说明），连它只会在运行时失败。
 pub(crate) fn validate_peer_uri(raw: &str) -> Option<String> {
     let raw = raw.trim();
     let url = reqwest::Url::parse(raw).ok()?;
     let scheme = url.scheme();
     let is_discovery = scheme == "txt";
-    if !matches!(scheme, "tcp" | "udp" | "ws" | "wss" | "quic") && !is_discovery {
+    let port_optional = is_discovery || scheme == "derp";
+    if !matches!(scheme, "tcp" | "udp" | "ws" | "wss" | "quic" | "derp") && !is_discovery {
         return None;
     }
-    if url.host_str().is_none() || (url.port().is_none() && !is_discovery) {
+    if url.host_str().is_none() || (url.port().is_none() && !port_optional) {
         return None;
     }
     if !url.username().is_empty()
@@ -689,6 +875,108 @@ mod tests {
         assert!(validate_peer_uri("tcp://example.com:11010/path").is_none());
         // 该 feature 未编译进产物，配置里出现也只会到运行时才失败，直接拒掉。
         assert!(validate_peer_uri("faketcp://example.com:11010").is_none());
+    }
+
+    #[test]
+    fn preset_derp_map_groups_include_tailscale_default() {
+        assert_eq!(
+            preset_derp_map_groups(),
+            vec!["https://controlplane.tailscale.com/derpmap/default".to_string()]
+        );
+    }
+
+    #[test]
+    fn config_with_derp_peer_passes_easytier_capability_validation() {
+        let identity = MeshIdentity {
+            network_name: "your-szu-life:self:0011223344556677".into(),
+            network_secret: "a1".repeat(32),
+            student_id: "0000".into(),
+        };
+        let toml = build_config_named(
+            DEFAULT_INSTANCE_NAME,
+            &identity,
+            "设备 A",
+            MeshRole::Client {
+                listeners: test_listener_ports(),
+                peers: vec![
+                    "ring://00000000-0000-0000-0000-000000000001".into(),
+                    "derp://derp1f.tailscale.com:443".into(),
+                ],
+                dhcp_cidr: MESH_DHCP_CIDR,
+            },
+        );
+        assert!(toml.contains("uri = \"derp://derp1f.tailscale.com:443\""));
+        assert_capability_valid(&toml);
+    }
+
+    #[test]
+    fn runtime_config_update_keeps_keys_and_replaces_selected_derp_peers() {
+        let identity = MeshIdentity {
+            network_name: "your-szu-life:self:0011223344556677".into(),
+            network_secret: "a1".repeat(32),
+            student_id: "0000".into(),
+        };
+        let toml = build_config_named(
+            DEFAULT_INSTANCE_NAME,
+            &identity,
+            "设备 A",
+            MeshRole::Client {
+                listeners: test_listener_ports(),
+                peers: vec![
+                    "ring://00000000-0000-0000-0000-000000000001".into(),
+                    "tcp://relay.example:11010".into(),
+                ],
+                dhcp_cidr: MESH_DHCP_CIDR,
+            },
+        );
+        let toml_config = TomlConfig::new_from_str(&toml).expect("配置应能解析");
+        let base = CoreInstanceConfig::from_toml(&toml_config).expect("配置应能归一化");
+        let first = runtime_config_with_derp_peers(&base, &["derp://a.example:443".into()]);
+        let second = runtime_config_with_derp_peers(&base, &["derp://b.example:443".into()]);
+        let first_key = first
+            .peer
+            .runtime
+            .secure_mode
+            .as_ref()
+            .and_then(|mode| mode.local_private_key.clone());
+        let second_key = second
+            .peer
+            .runtime
+            .secure_mode
+            .as_ref()
+            .and_then(|mode| mode.local_private_key.clone());
+        assert!(first_key.is_some());
+        assert_eq!(first_key, second_key);
+        let has_derp = |config: &CoreInstanceRuntimeConfig, host: &str| {
+            config
+                .peer
+                .pinned_peers
+                .iter()
+                .any(|(url, _)| url.scheme() == "derp" && url.host_str() == Some(host))
+        };
+        assert!(has_derp(&first, "a.example"));
+        assert!(!has_derp(&first, "b.example"));
+        assert!(has_derp(&second, "b.example"));
+        assert!(!has_derp(&second, "a.example"));
+        assert!(second
+            .peer
+            .pinned_peers
+            .iter()
+            .any(|(url, _)| url.scheme() == "ring"));
+    }
+
+    #[test]
+    fn derp_peer_uri_allows_optional_port() {
+        assert_eq!(
+            validate_peer_uri("derp://relay.example.com").as_deref(),
+            Some("derp://relay.example.com")
+        );
+        assert_eq!(
+            validate_peer_uri("derp://relay.example.com:8443").as_deref(),
+            Some("derp://relay.example.com:8443")
+        );
+        assert!(validate_peer_uri("derp://user:pw@relay.example.com").is_none());
+        assert!(validate_peer_uri("derp://relay.example.com/path").is_none());
     }
 
     #[test]

@@ -106,8 +106,8 @@ futures-util = "0.3"
 netdev = "0.48"
 # 设备自组网：进程内链接 EasyTier 核心，no-tun 模式不创建 TUN 设备、不依赖
 # Android VpnService；对等设备之间的 TCP 走 `ffi-dataplane` 的用户态数据面。
-# 固定在 2.7.1 的 tag 上，升级时需要重新核对 `mesh` 模块用到的 API。
-easytier = { git = "https://github.com/EasyTier/EasyTier", rev = "0d9c52b169dc2112687ddefcf571cd01d383193c", default-features = false, features = [
+# 固定在 2.7.2 的 tag 上，升级时需要重新核对 `mesh` 模块用到的 API。
+easytier = { git = "https://github.com/EasyTier/EasyTier", rev = "2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c", default-features = false, features = [
   "management-rpc",
   "ffi-dataplane",
   "aes-gcm",
@@ -129,10 +129,11 @@ easytier = { git = "https://github.com/EasyTier/EasyTier", rev = "0d9c52b169dc21
   "icmp-proxy",
   # 节点发现协议：TXT / SRV（dns-resolver）与 HTTP(S) endpoint 发现。默认 STUN
   # 服务器是 `txt:stun*.easytier.cn` 形式，缺这个 feature 时解析会失败并刷日志。
+  # 2.7.2 起它还连带启用 `easytier-core/derp`，使 `derp://` 中继对端可用。
   "endpoint-discovery",
 ] }
 # 数据面类型（DataPlaneTcpStream/Listener）与 ConfigFileControl 只在这里导出。
-easytier-core = { git = "https://github.com/EasyTier/EasyTier", rev = "0d9c52b169dc2112687ddefcf571cd01d383193c", default-features = false, features = [
+easytier-core = { git = "https://github.com/EasyTier/EasyTier", rev = "2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c", default-features = false, features = [
   "management-rpc",
   "proxy-smoltcp-stack",
   "aes-gcm",

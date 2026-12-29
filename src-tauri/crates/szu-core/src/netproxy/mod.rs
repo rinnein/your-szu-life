@@ -123,6 +123,13 @@ pub fn blocking_client_builder() -> reqwest::blocking::ClientBuilder {
         .dns_resolver(std::sync::Arc::new(dns::CampusResolver))
 }
 
+/// 直连探测客户端：强制不走任何代理（系统、环境变量与手动代理），也不套用校内
+/// DNS 覆盖。用于需要与「绕过应用代理的真实直连路径」保持一致的探测，例如
+/// EasyTier DERP 中继延迟测速（EasyTier 自己拨号 DERP 不经过应用代理）。
+pub fn direct_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().no_proxy()
+}
+
 /// 虚拟网内部（127.0.0.1 桥接端口）专用客户端。
 ///
 /// 这条出口只服务设备同步与校园网出口代理：目标固定是回环地址，不能套用系统
