@@ -27,11 +27,7 @@ For most components, use `AnimatePresence` with the `exit` prop as usual:
   {open && (
     <Menu.Trigger
       render={
-        <motion.button
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-        />
+        <motion.button initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
       }
     />
   )}
@@ -43,6 +39,7 @@ For most components, use `AnimatePresence` with the `exit` prop as usual:
 Some Base UI components (e.g. `ContextMenu`, `Popover`) control their own conditional rendering. For exit animations on these:
 
 1. **Hoist their open state** with `useState`:
+
    ```jsx
    const [open, setOpen] = useState(false)
 
@@ -51,6 +48,7 @@ Some Base UI components (e.g. `ContextMenu`, `Popover`) control their own condit
    ```
 
 2. **Add `keepMounted` to `Portal`** and wrap with `AnimatePresence`:
+
    ```jsx
    <AnimatePresence>
      {open && (
@@ -74,7 +72,7 @@ Some Base UI components (e.g. `ContextMenu`, `Popover`) control their own condit
 
 ```jsx
 function App() {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(false);
 
   return (
     <ContextMenu.Root open={open} onOpenChange={setOpen}>
@@ -99,7 +97,7 @@ function App() {
         )}
       </AnimatePresence>
     </ContextMenu.Root>
-  )
+  );
 }
 ```
 

@@ -22,7 +22,8 @@ const GH_TOKEN = process.env.GITHUB_SYNC_TOKEN || "";
 const SOURCE_BRANCH = (process.env.source_branch || process.env.CNB_BRANCH || "").trim();
 const BASE_BRANCH = (process.env.base_branch || "main").trim();
 const PR_TITLE = (process.env.pr_title || "").trim();
-const DRY_RUN = process.argv.includes("--dry-run") || /^(1|true|yes)$/i.test(process.env.DRY_RUN || "");
+const DRY_RUN =
+  process.argv.includes("--dry-run") || /^(1|true|yes)$/i.test(process.env.DRY_RUN || "");
 
 // 自动生成的标题前缀：用来判断现有 PR 的标题是否被人工改过。
 const AUTO_TITLE_PREFIX = "chore: sync ";
@@ -101,11 +102,13 @@ async function findPull(headBranch) {
   const response = await ghJson(
     `/repos/${GH_REPO}/pulls?state=all&head=${head}&base=${BASE_BRANCH}&sort=created&direction=desc`,
   );
-  if (!response.ok) throw new Error(`查询 PR 失败（head=${headBranch}）: ${JSON.stringify(response.data)}`);
+  if (!response.ok)
+    throw new Error(`查询 PR 失败（head=${headBranch}）: ${JSON.stringify(response.data)}`);
   const pulls = Array.isArray(response.data) ? response.data : [];
   if (pulls.length === 0) return null;
   const open = pulls.filter((pull) => pull.state === "open");
-  if (open.length > 1) log(`注意：${headBranch} 上有 ${open.length} 个未关闭 PR，只更新最新的 #${open[0].number}`);
+  if (open.length > 1)
+    log(`注意：${headBranch} 上有 ${open.length} 个未关闭 PR，只更新最新的 #${open[0].number}`);
   return open[0] ?? pulls[0];
 }
 
@@ -126,10 +129,16 @@ async function main() {
 
   log(`源分支 ${SOURCE_BRANCH} → GitHub ${headBranch} → PR 到 ${BASE_BRANCH}`);
 
-  git(["fetch", "--no-tags", "origin", `+refs/heads/${SOURCE_BRANCH}:refs/remotes/origin/${SOURCE_BRANCH}`]);
+  git([
+    "fetch",
+    "--no-tags",
+    "origin",
+    `+refs/heads/${SOURCE_BRANCH}:refs/remotes/origin/${SOURCE_BRANCH}`,
+  ]);
   const sha = git(["rev-parse", `origin/${SOURCE_BRANCH}`]);
 
-  if (git(["remote"]).split("\n").includes("github")) git(["remote", "set-url", "github", remoteUrl]);
+  if (git(["remote"]).split("\n").includes("github"))
+    git(["remote", "set-url", "github", remoteUrl]);
   else git(["remote", "add", "github", remoteUrl]);
   // 有 token 就走 credential helper；没有时退化为匿名拉取（公开仓库可用）。
   const fetchBase = (helperPrefix = []) =>
@@ -150,13 +159,19 @@ async function main() {
     return;
   }
 
-  const commitLines = git(["log", "--format=%h %s", "--max-count=50", `refs/remotes/github/${BASE_BRANCH}..${sha}`])
+  const commitLines = git([
+    "log",
+    "--format=%h %s",
+    "--max-count=50",
+    `refs/remotes/github/${BASE_BRANCH}..${sha}`,
+  ])
     .split("\n")
     .filter(Boolean);
 
   const existing = GH_TOKEN ? await findPull(headBranch) : null;
   const reuseExisting = existing?.state === "open";
-  if (reuseExisting) log(`检测到已存在 PR #${existing.number}（${existing.html_url}），本次将更新它`);
+  if (reuseExisting)
+    log(`检测到已存在 PR #${existing.number}（${existing.html_url}），本次将更新它`);
 
   if (DRY_RUN) {
     log(`dry-run：将 force push ${sha} → ${headBranch}，然后${reuseExisting ? "更新" : "创建"} PR`);
@@ -172,14 +187,17 @@ async function main() {
   log(`已推送 ${sha} → ${headBranch}`);
 
   // 人工改过的标题不要被自动标题覆盖；描述是我们自己的（含提交列表与构建链接），每次重建。
-  const keepEditedTitle = reuseExisting && Boolean(existing.title) && !existing.title.startsWith(AUTO_TITLE_PREFIX);
+  const keepEditedTitle =
+    reuseExisting && Boolean(existing.title) && !existing.title.startsWith(AUTO_TITLE_PREFIX);
   const title = PR_TITLE || (keepEditedTitle ? existing.title : autoTitle());
   const body = buildBody(commitLines, ahead, headBranch);
 
   if (reuseExisting) {
     // 标题/描述每次重建：正文里带本次提交列表和本次构建链接，重复运行是有意义的刷新。
     const previousSha = (existing.head?.sha || "").slice(0, 8);
-    log(`更新 PR #${existing.number} 的标题/描述${previousSha ? `（分支 ${previousSha} → ${sha.slice(0, 8)}）` : ""}`);
+    log(
+      `更新 PR #${existing.number} 的标题/描述${previousSha ? `（分支 ${previousSha} → ${sha.slice(0, 8)}）` : ""}`,
+    );
     const updated = await patchPull(existing.number, { title, body });
     log(`已更新 PR #${existing.number}: ${updated.html_url}`);
     console.log(`##[set-output pr_url=${updated.html_url}]`);
@@ -192,7 +210,13 @@ async function main() {
 
   const created = await ghJson(`/repos/${GH_REPO}/pulls`, {
     method: "POST",
-    body: JSON.stringify({ title, body, head: headBranch, base: BASE_BRANCH, maintainer_can_modify: true }),
+    body: JSON.stringify({
+      title,
+      body,
+      head: headBranch,
+      base: BASE_BRANCH,
+      maintainer_can_modify: true,
+    }),
   });
   if (!created.ok) {
     // 422 "A pull request already exists"：并发的另一次运行刚好建好了，回查后改成更新。

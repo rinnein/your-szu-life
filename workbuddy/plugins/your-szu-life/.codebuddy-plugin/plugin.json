@@ -8,19 +8,9 @@
   },
   "homepage": "https://github.com/rinnein/your-szu-life",
   "license": "MIT",
-  "keywords": [
-    "shenzhen-university",
-    "campus",
-    "timetable",
-    "electricity",
-    "mcp"
-  ],
-  "agents": [
-    "./agents/szu-life-assistant.md"
-  ],
-  "skills": [
-    "./skills/your-szu-life"
-  ],
+  "keywords": ["shenzhen-university", "campus", "timetable", "electricity", "mcp"],
+  "agents": ["./agents/szu-life-assistant.md"],
+  "skills": ["./skills/your-szu-life"],
   "expertType": "agent",
   "agentName": "szu-life-assistant",
   "displayName": {

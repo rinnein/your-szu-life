@@ -139,4 +139,3 @@ gh-pr:
       stages:
         - name: npc go
           type: npc:go
-

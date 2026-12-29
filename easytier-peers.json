@@ -5,7 +5,5 @@
     "tcp://225284.xyz:11010",
     "tcp://us01.225284.xyz:11010"
   ],
-  "derpMapGroups": [
-    "https://controlplane.tailscale.com/derpmap/default"
-  ]
+  "derpMapGroups": ["https://controlplane.tailscale.com/derpmap/default"]
 }

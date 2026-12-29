@@ -3,10 +3,7 @@
     "your-szu-life": {
       "type": "stdio",
       "command": "node",
-      "args": [
-        "${CODEBUDDY_PLUGIN_ROOT}/bin/szu-life.mjs",
-        "mcp"
-      ],
+      "args": ["${CODEBUDDY_PLUGIN_ROOT}/bin/szu-life.mjs", "mcp"],
       "cwd": "${CODEBUDDY_PLUGIN_ROOT}",
       "x-workbuddy": {
         "displayName": {

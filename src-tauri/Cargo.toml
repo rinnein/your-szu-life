@@ -175,7 +175,12 @@ soup3 = "0.9"
 gtk = "0.19"
 # 系统代理探测直接在进程内读注册表（netproxy/windows.rs）。起 `reg query`
 # 子进程会在 GUI 子系统下闪控制台窗口，因此这里只要注册表 API 的 feature。
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_UI_Shell"] }
+windows-sys = { version = "0.101", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Registry",
+  "Win32_UI_Shell",
+] }
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 # 开机自启：插件内部按平台写 XDG autostart / 用户 Run 注册表；Linux 下优先读取
 # `$APPIMAGE`，AppImage 挂载点变化后重启仍能指向真实镜像。

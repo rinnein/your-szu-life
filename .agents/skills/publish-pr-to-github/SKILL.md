@@ -1,9 +1,9 @@
 ---
 name: publish-pr-to-github
 description: >
-    把 CNB 上已经 review 完成的合并请求（或指定 CNB 分支）发布成 GitHub 上的 PR。
-    GitHub 的 main 受保护，因此永远推 cnb/<源分支> 再由 API 建 PR。使用场景：
-    「把这个 PR 发到 GitHub」「同步到 GitHub 开个 PR」「push this branch to GitHub and open a PR」。
+  把 CNB 上已经 review 完成的合并请求（或指定 CNB 分支）发布成 GitHub 上的 PR。
+  GitHub 的 main 受保护，因此永远推 cnb/<源分支> 再由 API 建 PR。使用场景：
+  「把这个 PR 发到 GitHub」「同步到 GitHub 开个 PR」「push this branch to GitHub and open a PR」。
 argument-hint: "[源分支，可选，默认取当前 PR 的源分支]"
 ---
 
@@ -80,10 +80,10 @@ curl -sS -X POST \
 
 ## 6. 常见失败
 
-| 现象 | 原因 / 处理 |
-|---|---|
-| `创建 PR 失败: 422 No commits between …` | 源分支与目标分支没有差异，或目标分支名写错 |
-| `创建 PR 失败: 403` | PAT 缺 `Pull requests: RW`，或账号对该仓库没有写权限 |
-| `refusing to allow a Personal Access Token to create or update workflow` | PAT 缺 `Workflows: RW`，见仓库配置说明 |
-| `没有需要同步的提交` | 正常跳过，不是错误 |
-| `无法确定源分支` | 没传 `source_branch`，且当前不是 PR 上下文 |
+| 现象                                                                     | 原因 / 处理                                          |
+| ------------------------------------------------------------------------ | ---------------------------------------------------- |
+| `创建 PR 失败: 422 No commits between …`                                 | 源分支与目标分支没有差异，或目标分支名写错           |
+| `创建 PR 失败: 403`                                                      | PAT 缺 `Pull requests: RW`，或账号对该仓库没有写权限 |
+| `refusing to allow a Personal Access Token to create or update workflow` | PAT 缺 `Workflows: RW`，见仓库配置说明               |
+| `没有需要同步的提交`                                                     | 正常跳过，不是错误                                   |
+| `无法确定源分支`                                                         | 没传 `source_branch`，且当前不是 PR 上下文           |
