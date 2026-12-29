@@ -1,0 +1,57 @@
+# Rust workspace、构建与测试契约
+
+> 本文件是 AGENTS.md 的强制专项规范。阅读 [INDEX.md](INDEX.md) 定位相关源码；修改相应实现时同步维护本文。
+
+后端实现过程中，所有数据处理如果有成熟的处理库与框架的，最好向我询问是否安装这些库来简化实现。
+
+## 平台与构建
+
+使用cargo/tauri指令进行任何测试或构建时，除非手动明确之处执行，否则必须遵循以下关于架构选择的注意事项：
+
+- 桌面端构建仅对当前平台进行构建
+- Android构建仅对 aarch64 架构进行apk构建，不要构建universe包
+- 进行测试时，需要考虑对 桌面端(Linux/Windows)/Android 的平台指定代码，保证CI中需要构建的平台能够全部通过cargo test的基本构建
+- 不要 allow(dead_code) 或 allow(unused) 来绕过检查，需要明确确定是真的没用(直接删掉)或是特定平台测试专用(配置好cfg)
+
+## Rust workspace 结构
+
+`src-tauri` 是 workspace 根，同时仍是 app 包自己的目录：`Cargo.lock` 在
+`src-tauri/Cargo.lock`、`target/` 在 `src-tauri/target`，因此 Android 的
+`gen/android/buildSrc`（按 `rootDirRel` 找 `libyour_szu_life_lib.so`）、Gradle 读取的
+`../../Cargo.lock`、CI 缓存与打包路径都不需要改。成员 crate 在 `src-tauri/crates/`，
+完整地图与约定见 `src-tauri/crates/README.md`。
+
+- 依赖必须保持单向无环；新增功能优先归入现有 crate。当前 crate 职责和依赖关系见 [INDEX.md](INDEX.md)；具体依赖以各 Cargo.toml 为准。
+- 测试与检查用 `--workspace`：`cargo test --workspace --manifest-path src-tauri/Cargo.toml`。
+  不带 `--workspace` 只跑 app 包自己的测试，功能模块的测试在各自 crate 里。
+- 日常增量验证只需 `cargo check -p <crate>` / `cargo test -p <crate>`。
+- `szu-*` 的 `pub` 只为跨 crate 编译服务，不是对外公共 API；不要在 crate 之外新增
+  对内部类型的直接依赖。
+- 用到 `cfg(desktop)` / `cfg(mobile)` / `cfg(dev)` 的 crate 必须有自己的 `build.rs`
+  调用 `szu_build_support::emit_platform_cfgs()`——`tauri-build` 只给它自己那个 crate
+  打印这些 cfg。`.env` 的编译期注入同理走 `emit_embedded_env()`。
+- 数据库迁移跟随模块（`<crate>/src/<module>/migrations.rs`），通用 SQLite 句柄工厂在
+  `szu_core::migrations::db`。
+- 应用版本唯一来源是仓库根的 `package.json`（`tauri.conf.json` 的 `version` 指向它，
+  因此运行时 `package_info().version`、Android 的 `versionName/versionCode`、发布资产名
+  都跟着它走）。Cargo 的 `[workspace.package].version` 必须与它一致，app 的 `build.rs`
+  会在构建期直接报错；运行时不要再读 `CARGO_PKG_VERSION`，需要版本时用
+  `package_info().version`。
+- 命令注册：`#[tauri::command]` 跟随模块留在各自 crate，`src-tauri/build.rs` 的
+  `AppManifest` 命令表、`permissions/default.toml` 与各 `commands.rs` 仍由
+  `src/tests.rs` 的命令名守卫测试交叉校验。
+- `build.yml` 的 `on.push.paths` 是 canary 构建触发的 allowlist，只列真正进入产物的
+  输入。根目录新增通过 `include_str!` / `emit_embedded_env()` 编进二进制的静态资产
+  （如 `campus-network.json`、`easytier-peers.json`、`periods.json`）时，必须同步把该
+  文件加进这份列表，否则改了资产却不会触发重新打包。tag push 不评估路径过滤器，
+  正式版不受影响。
+
+## 长耗时测试的处置顺序
+
+写测试/执行测试时，如果发现有耗时极长的情况：
+
+1. 先检查测试逻辑是否正确，是否有死循环或无限等待的情况，如果是测试逻辑问题，先修复测试逻辑再执行测试。
+2. 如果测试逻辑没有问题，检查是否是因为测试中使用了网络请求或其他外部依赖导致的耗时过长，如果是这种情况，考虑使用mock或stub来替代真实的网络请求或外部依赖。
+3. 如果测试逻辑和外部依赖都没有问题，检查是否是因为测试数据量过大导致的耗时过长，如果是这种情况，考虑使用更小的数据集或优化测试数据的生成方式。
+4. 如果以上都没有问题，考虑使用异步测试或并行测试来提高测试效率，或者将耗时的测试拆分成多个小的测试用例。
+5. 如果还是有超时，但测试本身具有不可代替的必要性，则默认允许在测试中使用 `#[ignore]` 来跳过该测试，但必须在测试函数上添加明确的注释说明为什么需要忽略该测试，以及在什么情况下可以取消忽略。
