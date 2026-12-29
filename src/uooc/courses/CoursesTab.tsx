@@ -404,7 +404,7 @@ function CourseCard({
         )}
         {isReview && (
           <p className="text-xs text-muted">
-            该课程处于复习模式（未结课），无法看视频或做测验/作业；考试请在「考核」标签中查看。
+            该课程处于复习模式，无法看视频或做测验/作业；考试请在「考核」标签中查看。
           </p>
         )}
         {task?.message && (

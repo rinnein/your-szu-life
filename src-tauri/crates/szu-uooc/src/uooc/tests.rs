@@ -3511,3 +3511,23 @@ async fn ensure_task_bank_does_not_retry_no_answer_group_within_session() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+
+#[test]
+fn status_34_review_window_includes_clamped_calendar_month_end() {
+    let (courses, _) = model::learned_courses_page(&json!({"page":{"pages":1},"data":[
+        {"id":1,"status":"34","end_time":"2028/01/31"}
+    ]})).unwrap();
+    let mut course = courses[0].clone();
+    assert!(model::is_review_status(&course.status));
+    let active = |c: &Course, month, day| {
+        model::is_active_course_on(c, chrono::NaiveDate::from_ymd_opt(2028, month, day).unwrap())
+    };
+    assert!(active(&course, 1, 30));
+    assert!(active(&course, 2, 29));
+    assert!(!active(&course, 3, 1));
+    course.end_date = "2028-02-10 23:59:59".into();
+    assert!(active(&course, 3, 10));
+    assert!(!active(&course, 3, 11));
+    course.end_date = "未知".into();
+    assert!(!active(&course, 3, 10));
+}

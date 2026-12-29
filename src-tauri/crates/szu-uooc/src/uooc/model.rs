@@ -59,21 +59,38 @@ fn parse_courses_page(value: &Value) -> Result<(Vec<Course>, u64), String> {
     Ok((courses, pages))
 }
 
-/// 开课中（31）与复习/考试阶段（32、33）的课程，也是当前学习任务与页面展示的课程集合。
+/// 常规在修状态。34 还需按结课日期判断。
 pub fn is_active_status(status: &str) -> bool {
     matches!(status, "31" | "32" | "33")
 }
 
+pub fn is_active_course(course: &Course) -> bool {
+    let today = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap()).date_naive();
+    is_active_course_on(course, today)
+}
+
+pub(super) fn is_active_course_on(course: &Course, today: chrono::NaiveDate) -> bool {
+    if course.status != "34" {
+        return is_active_status(&course.status);
+    }
+    // 部分课程永久停在 34，只保留至结课后一个自然月（含当日）。
+    let date = course.end_date.trim().split([' ', 'T']).next().unwrap_or_default();
+    chrono::NaiveDate::parse_from_str(&date.replace('/', "-"), "%Y-%m-%d")
+        .ok()
+        .and_then(|end| end.checked_add_months(chrono::Months::new(1)))
+        .is_some_and(|deadline| today <= deadline)
+}
+
 /// 复习/考试阶段：仍保留课程与考核入口，但不能再刷视频、做测验/作业或参与讨论。
 pub fn is_review_status(status: &str) -> bool {
-    matches!(status, "32" | "33")
+    matches!(status, "32" | "33" | "34")
 }
 
 pub fn courses_page(value: &Value) -> Result<(Vec<Course>, u64), String> {
     let (courses, pages) = parse_courses_page(value)?;
     let active = courses
         .into_iter()
-        .filter(|course| is_active_status(&course.status))
+        .filter(|course| is_active_course(course))
         .collect();
     Ok((active, pages))
 }

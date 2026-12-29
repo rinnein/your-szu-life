@@ -1615,7 +1615,7 @@ async fn fetch_task_group_content(
     if details.questions.is_empty() {
         if let Some(sub) = submitted {
             details.questions = sub.questions.clone();
-            details.answers = sub.answers.clone();
+            // 无官方判分依据时，提交快照仅用于展示个人作答。
             details.student_answers = sub.answers.clone();
             details.task_title = sub.task_title.clone();
         }
@@ -2097,7 +2097,7 @@ pub async fn build_local_bank(service: &Arc<Service>) -> Result<usize, String> {
     // 规范要求 2：AI 判题或内存中的未交卷草稿绝对不直接进入题库！
     // 题库构建严格只扫描官方 API 确定已完成/已判分试卷，通过 /exam/getTaskPaper 和 /exam/view 提取标准答案。
 
-    // 1. 开课中（31）与复习模式（32/33）课程：允许从服务端拉取题库并回传本地题目。
+    // 1. 开课中（31）与复习模式（含结课一个月内的 34）课程：允许从服务端拉取题库并回传本地题目。
     let (client, active_courses, qa_url, qa_key) = {
         let r = service.runtime.lock().unwrap();
         (
@@ -2117,6 +2117,7 @@ pub async fn build_local_bank(service: &Arc<Service>) -> Result<usize, String> {
     let mut work: Vec<(super::model::Course, BankSyncMode, Option<HashSet<String>>)> =
         active_courses
             .into_iter()
+            .filter(super::model::is_active_course)
             .map(|course| (course, BankSyncMode::Active, None))
             .collect();
     let active_ids: HashSet<String> = work.iter().map(|(c, _, _)| c.id.clone()).collect();

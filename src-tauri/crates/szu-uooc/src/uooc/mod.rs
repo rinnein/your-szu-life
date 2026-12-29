@@ -694,7 +694,7 @@ impl Service {
     }
 
     /// 已批改/已完成、但本地题库尚无对应题组的任务列表。
-    /// 只看开课中/复习模式课程（status 31/32/33），避免为历史课程制造无意义请求。
+    /// 只看开课中/复习模式课程（含结课一个月内的 34），避免为历史课程制造无意义请求。
     fn finished_but_unbanked(
         &self,
         pool: &Assessments,
@@ -705,7 +705,7 @@ impl Service {
             r.snapshot
                 .courses
                 .iter()
-                .filter(|c| is_active_status(&c.status))
+                .filter(|c| is_active_course(c))
                 .map(|c| c.id.clone())
                 .collect()
         };
@@ -1047,7 +1047,7 @@ impl Service {
                 .snapshot
                 .courses
                 .iter()
-                .filter(|c| is_active_status(&c.status))
+                .filter(|c| is_active_course(c))
                 .map(|c| c.id.clone())
                 .collect();
             let server_url = r.snapshot.settings.qa_server_url.clone();

@@ -987,28 +987,29 @@ it("isCourseTaskCompleted recognizes completed status, 100% video progress, or a
   ).toBe(true);
 });
 
-it("handles course in review mode (status 32): shows review chip and no start button", async () => {
-  snapshot.courses.push({
-    id: "3333333333",
-    title: "操作系统复习课",
-    organization: "深圳大学",
-    semester: "秋季",
-    weeks: "16/16",
-    status: "32",
-  });
-  mount("/study/uooc?tab=courses");
+it.each(["32", "33", "34"])(
+  "handles course in review mode (status %s): shows review chip and no start button",
+  async (status) => {
+    snapshot.courses.push({
+      id: "3333333333",
+      title: "操作系统复习课",
+      organization: "深圳大学",
+      semester: "秋季",
+      weeks: "16/16",
+      status,
+    });
+    mount("/study/uooc?tab=courses");
 
-  expect(await screen.findByText("操作系统复习课")).toBeInTheDocument();
-  const card = screen.getByText("操作系统复习课").closest("m-card") as HTMLElement;
-  expect(card.querySelector('.md-chip[data-color="warning"]')).toHaveTextContent("复习模式");
-  expect(
-    screen.getByText(
-      "该课程处于复习模式（未结课），无法看视频或做测验/作业；考试请在「考核」标签中查看。",
-    ),
-  ).toBeInTheDocument();
-  // 复习模式课程没有开始按钮，也没有答题模式选择。
-  expect(within(card).queryByRole("button", { name: "开始刷课" })).not.toBeInTheDocument();
-});
+    expect(await screen.findByText("操作系统复习课")).toBeInTheDocument();
+    const card = screen.getByText("操作系统复习课").closest("m-card") as HTMLElement;
+    expect(card.querySelector('.md-chip[data-color="warning"]')).toHaveTextContent("复习模式");
+    expect(
+      screen.getByText("该课程处于复习模式，无法看视频或做测验/作业；考试请在「考核」标签中查看。"),
+    ).toBeInTheDocument();
+    // 复习模式课程没有开始按钮，也没有答题模式选择。
+    expect(within(card).queryByRole("button", { name: "开始刷课" })).not.toBeInTheDocument();
+  },
+);
 
 it("移动端提供左上角功能目录抽屉并能切换 tab，移除原本的 Disclosure 折叠卡片", async () => {
   snapshot.courses = [];

@@ -72,6 +72,8 @@ Tauri 2 应用组合根（src-tauri/src/app.rs）
 | 设置、外观、权限、存储 | `src/SettingsPage.tsx`、`src/*Settings.tsx` | `szu-core/src/settings/`、`appearance/`、`permissions/`、`storage/`、`preferences/` | `settings.rs`、`appearance.rs` |
 | 公告、更新、贡献者 | `src/app-content/`、`src/AboutPage.tsx` | `szu-app-content/`、`szu-download/` | `app_content.rs` |
 
+UOOC 课程列表与题库同步共用 `szu-uooc/src/uooc/model.rs` 的 `is_active_course`。状态 34 保留至结课后一个自然月（北京时间，含截止日），按复习模式处理。
+
 ## 3. Rust workspace：crate 地图
 
 此表的内部运行依赖来自当前 `Cargo.toml`（省略纯构建依赖）；crate 名为进入对应的 `src-tauri/crates/<名称>/` 的路径。

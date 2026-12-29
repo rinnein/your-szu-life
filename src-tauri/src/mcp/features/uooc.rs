@@ -156,7 +156,7 @@ impl UnifiedSzuMcpService {
 
     #[tool(
         name = "uooc_list_quizzes_and_exams",
-        description = "查询指定课程或全部在修课程的测验（Quizzes）、平时课后作业（Homeworks）与期末考试列表"
+        description = "查询指定课程或全部在修和复习课程（含结课一个月内的状态 34 课程）的测验（Quizzes）、平时课后作业（Homeworks）与期末考试列表"
     )]
     pub async fn uooc_list_quizzes_and_exams(
         &self,

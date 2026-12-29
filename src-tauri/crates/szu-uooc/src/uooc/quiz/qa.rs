@@ -3095,6 +3095,7 @@ pub fn parse_exam_view_json_details_with_submitted(
     val: &serde_json::Value,
     submitted: Option<&SubmittedPaperRecord>,
 ) -> Option<ExamViewDetails> {
+    let empty = Vec::new();
     let list = val["data"]["questions"]
         .as_array()
         .or_else(|| val["questions"].as_array())
@@ -3102,7 +3103,8 @@ pub fn parse_exam_view_json_details_with_submitted(
         .or_else(|| val["data"]["paper"]["questions"].as_array())
         .or_else(|| val["data"]["paper"]["question_list"].as_array())
         .or_else(|| val["paper"]["questions"].as_array())
-        .or_else(|| val["data"].as_array())?;
+        .or_else(|| val["data"].as_array())
+        .unwrap_or(&empty);
 
     let mut questions = Vec::new();
     let mut answers = BTreeMap::new();
@@ -3169,6 +3171,19 @@ pub fn parse_exam_view_json_details_with_submitted(
         }
         _ => None,
     };
+    // 官网仅返回整卷成绩时，只有满分才能把最后一次交卷快照作为标准答案。
+    if list.is_empty() {
+        let sub = submitted.filter(|s| !s.questions.is_empty() && whole_paper_verdict == Some(true))?;
+        return Some(ExamViewDetails {
+            questions: sub.questions.clone(),
+            answers: extract_answers_content(&sub.answers, &sub.questions),
+            student_answers: sub.answers.clone(),
+            total_score: paper_full_score,
+            grade_score: task_earned_score,
+            task_title: sub.task_title.clone(),
+            ..Default::default()
+        });
+    }
     // 整卷得分与满分都已知、但既非满分也非零分：中间分，禁止据此判断逐题对错。
     let mid_score_paper = task_earned_score.is_some()
         && paper_full_score.is_some_and(|f| f > 0.0)
@@ -5869,8 +5884,24 @@ mod tests {
     }
 
     #[test]
+    fn score_without_questions_requires_full_marks_to_use_snapshot() {
+        let submitted = total_score_only_submitted();
+        let parse = |score| {
+            let data = serde_json::json!({"data":{"task":{"score":score,"total_score":20}}});
+            parse_exam_view_json_details_with_submitted(&data, Some(&submitted))
+        };
+        assert!(parse(15).is_none());
+        let details = parse(20).unwrap();
+        assert_eq!(details.answers["111"], ["甲"]);
+        assert_eq!(details.answers["222"], ["丁"]);
+    }
+
+    #[test]
     fn parse_exam_view_total_score_only_full_marks_all_submitted_answers_correct() {
-        let json_data = total_score_only_exam_view("20.00", serde_json::json!(20));
+        let mut json_data = total_score_only_exam_view("20.00", serde_json::json!(20));
+        for question in json_data["data"]["questions"].as_array_mut().unwrap() {
+            question["student_answer"] = serde_json::json!([]);
+        }
         let submitted = total_score_only_submitted();
 
         let details = parse_exam_view_json_details_with_submitted(&json_data, Some(&submitted))
