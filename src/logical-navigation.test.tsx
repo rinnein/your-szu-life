@@ -64,9 +64,10 @@ it("derives the parent chain from the nested route path", () => {
     "/study/uooc?tab=courses",
   ]);
   expect(initialLogicalEntries("https://tauri.localhost/life")).toEqual(["/", "/life"]);
-  expect(initialLogicalEntries("https://tauri.localhost/life/campus-payments/electricity")).toEqual(
-    ["/", "/life", "/life/campus-payments", "/life/campus-payments/electricity"],
-  );
+  for (const service of ["card", "network", "electricity", "recharge"]) {
+    const path = "/life/campus-payments/" + service;
+    expect(initialLogicalEntries("https://tauri.localhost" + path)).toEqual(["/", "/life", path]);
+  }
 });
 
 it("restores enrollment parents for nested, legacy and authentication return links", () => {

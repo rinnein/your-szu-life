@@ -123,3 +123,17 @@ export function hostOf(element: Element | null): Element | null {
   const root = element.getRootNode();
   return root instanceof ShadowRoot ? root.host : element;
 }
+
+/** Material 的 label 在宿主上，实际输入值由 shadow root 内的 input 持有。 */
+export function queryTextField(label: string): HTMLInputElement | null {
+  const host = Array.from(document.querySelectorAll("m-text-field")).find(
+    (field) => field.getAttribute("label") === label,
+  );
+  return host?.shadowRoot?.querySelector("input") ?? null;
+}
+
+export function textField(label: string): HTMLInputElement {
+  const input = queryTextField(label);
+  if (!input) throw new Error(`找不到文本框：${label}`);
+  return input;
+}

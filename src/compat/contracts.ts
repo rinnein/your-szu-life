@@ -31,6 +31,8 @@ export interface ContainerRule {
   attribute: string;
   min?: number;
   max?: number;
+  minExclusive?: boolean;
+  maxExclusive?: boolean;
 }
 export interface ContainerOwner {
   selector: string;

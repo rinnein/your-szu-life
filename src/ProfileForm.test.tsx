@@ -42,7 +42,9 @@ describe("ProfileForm toast error notifications", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
     expect(dangerSpy).not.toHaveBeenCalled();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent("校园卡号必须是 6 位数字");
     expect(field.shadowRoot!.querySelector(".mtrl-text-field__helper--error")?.textContent).toBe(
       "校园卡号必须是 6 位数字",
     );

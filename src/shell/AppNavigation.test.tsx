@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
+import { mockNavigationLayout } from "../test-layout";
 import { routeTree } from "../routeTree.gen";
 import { initialLogicalEntries } from "../logical-navigation";
 
@@ -34,6 +35,7 @@ function labelsOf(tag: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockNavigationLayout("bar");
   vi.mocked(listen).mockResolvedValue(() => undefined);
   vi.mocked(invoke).mockImplementation(async (command) => {
     if (command === "get_auth_state")
@@ -65,17 +67,7 @@ describe("AppNavigation", () => {
   });
 
   it("shows the same four destinations in the wide navigation rail", async () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn().mockImplementation((query: string) => ({
-        media: query,
-        matches: query.includes("min-width: 900px"),
-        addEventListener() {},
-        removeEventListener() {},
-        addListener() {},
-        removeListener() {},
-      })),
-    );
+    mockNavigationLayout("rail");
     renderAt("/");
     await screen.findByRole("heading", { name: "首页" });
 
@@ -146,17 +138,7 @@ describe("AppNavigation", () => {
 
   it("clears --app-nav-bar-height on wide screen rail navigation", async () => {
     document.documentElement.style.setProperty("--app-nav-bar-height", "65px");
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn().mockImplementation((query: string) => ({
-        media: query,
-        matches: query.includes("min-width: 900px"),
-        addEventListener() {},
-        removeEventListener() {},
-        addListener() {},
-        removeListener() {},
-      })),
-    );
+    mockNavigationLayout("rail");
     renderAt("/");
     await screen.findByRole("heading", { name: "首页" });
     expect(document.documentElement.style.getPropertyValue("--app-nav-bar-height")).toBe("");

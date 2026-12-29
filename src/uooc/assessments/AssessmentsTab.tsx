@@ -38,8 +38,12 @@ export function AssessmentsTab({
   const quizPending = quizzes.filter(
     (q) => q.stage !== "passed" && q.stage !== "disabled" && q.stage !== "idle",
   ).length;
-  const homeworkPending = homeworks.filter((hw) => hw.canDo && !(hw.submitCount >= hw.chance)).length;
-  const examPending = exams.filter((exam) => exam.canDo && !(exam.submitCount >= exam.chance)).length;
+  const homeworkPending = homeworks.filter(
+    (hw) => hw.canDo && !(hw.submitCount >= hw.chance),
+  ).length;
+  const examPending = exams.filter(
+    (exam) => exam.canDo && !(exam.submitCount >= exam.chance),
+  ).length;
 
   const items = useMemo(
     () => [

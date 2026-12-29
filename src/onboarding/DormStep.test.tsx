@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { invoke } from "@tauri-apps/api/core";
-import { typeInto } from "../ui/testing";
+import { textField, typeInto } from "../ui/testing";
 import type { StepNextAction } from "../step-next-action";
 import { DormStep } from "./DormStep";
 
@@ -103,7 +103,7 @@ function Harness({ onComplete }: { onComplete: () => void | Promise<void> }) {
 async function fillDorm() {
   const room = await waitFor(
     () => {
-      const field = screen.getByRole("textbox", { name: "宿舍号" });
+      const field = textField("宿舍号");
       expect(field).toBeEnabled();
       return field;
     },
@@ -172,7 +172,7 @@ it("keeps the dorm unsaved when the query returns no data", async () => {
 it("keeps typed characters when only the native input event fires", async () => {
   render(<Harness onComplete={vi.fn()} />);
   const room = await waitFor(() => {
-    const field = screen.getByRole("textbox", { name: "宿舍号" }) as HTMLInputElement;
+    const field = textField("宿舍号");
     expect(field).toBeEnabled();
     return field;
   });
@@ -189,5 +189,5 @@ it("keeps typed characters when only the native input event fires", async () => 
   await waitFor(() => expect(room).toHaveValue("60"));
   typeNative("601");
   await waitFor(() => expect(room).toHaveValue("601"));
-  expect(screen.getByRole("textbox", { name: "所在楼层" })).toHaveValue("6 层");
+  expect(textField("所在楼层")).toHaveValue("6 层");
 });

@@ -22,7 +22,7 @@ export function usePending() {
    * 失败的提示由调用方决定（通常 toast 一次），这里不做双重提示。
    */
   const run = useCallback(
-    async <T,>(key: string, operation: () => Promise<T>): Promise<PendingResult<T>> => {
+    async <T>(key: string, operation: () => Promise<T>): Promise<PendingResult<T>> => {
       if (live.current.has(key)) return { ok: false, skipped: true as const };
       live.current.add(key);
       setKeys((old) => new Set(old).add(key));

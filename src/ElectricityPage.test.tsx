@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { typeInto } from "./ui/testing";
+import { queryTextField, textField, typeInto } from "./ui/testing";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vite-plus/test";
 import { invoke } from "@tauri-apps/api/core";
@@ -86,6 +86,7 @@ const result: ElectricityResult = {
   recharges: [{ time: "2026-09-29", kwh: 10, yuan: 8.5, source: "微信", sourceKind: "channel" }],
   rechargeError: null,
 };
+
 function mock(extra: (command: string) => unknown = () => undefined) {
   vi.mocked(invoke).mockImplementation(async (command) => {
     const override = extra(command);
@@ -213,7 +214,7 @@ it("imports into the draft without saving, rejects invalid imports without repla
   await waitFor(() =>
     expect(successToast).toHaveBeenCalledWith("已填入宿舍配置，点击查询电费保存并查询"),
   );
-  await waitFor(() => expect(screen.getByRole("textbox", { name: "宿舍号" })).toHaveValue("602"));
+  await waitFor(() => expect(textField("宿舍号")).toHaveValue("602"));
   expect(
     vi.mocked(invoke).mock.calls.some(([command]) => command === "save_electricity_settings"),
   ).toBe(false);
@@ -229,7 +230,7 @@ it("imports into the draft without saving, rejects invalid imports without repla
       description: "配置码格式错误",
     }),
   );
-  expect(screen.getByRole("textbox", { name: "宿舍号" })).toHaveValue("602");
+  expect(textField("宿舍号")).toHaveValue("602");
 });
 it.each([
   ["yuehai", "粤海校区", "yuehai-main", "粤海校区宿舍", "sims"],
@@ -263,11 +264,11 @@ it.each([
     render(<CampusPaymentsElectricityPage />);
     // 宿舍号先填，楼层识别完成后才会放开位置选择。
     const room = await waitFor(() => {
-      const field = screen.getByRole("textbox", { name: "宿舍号" });
+      const field = textField("宿舍号");
       expect(field).toBeEnabled();
       return field;
     });
-    const floor = screen.getByRole("textbox", { name: "所在楼层" });
+    const floor = textField("所在楼层");
     const findCampus = () =>
       screen.queryByRole("button", { name: /校区/ }) ??
       screen.getByRole("combobox", { name: /校区/ });
@@ -346,7 +347,7 @@ it("filters campuses and buildings by the inferred floor and auto-selects single
   });
   render(<CampusPaymentsElectricityPage />);
   const room = await waitFor(() => {
-    const field = screen.getByRole("textbox", { name: "宿舍号" });
+    const field = textField("宿舍号");
     expect(field).toBeEnabled();
     return field;
   });
@@ -419,7 +420,7 @@ it("does not attach an old recharge retry to an imported room", async () => {
     expect(screen.getByRole("button", { name: "快捷导入宿舍配置" })).toBeEnabled(),
   );
   fireEvent.click(screen.getByRole("button", { name: "快捷导入宿舍配置" }));
-  await waitFor(() => expect(screen.getByRole("textbox", { name: "宿舍号" })).toHaveValue("602"));
+  await waitFor(() => expect(textField("宿舍号")).toHaveValue("602"));
   resolve(result.recharges);
   await waitFor(() =>
     expect(screen.queryByRole("grid", { name: "充值记录" })).not.toBeInTheDocument(),
@@ -494,7 +495,7 @@ it.each(["51", "50001", "5A01", "１２０１", "   "])(
     expect(
       await screen.findByText("已保存的宿舍号不符合当前格式，请重新填写后查询。"),
     ).toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "宿舍号" })).toHaveValue(roomName.trim());
+    expect(textField("宿舍号")).toHaveValue(roomName.trim());
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_electricity_options"));
     expect(screen.getByRole("button", { name: "查询电费" })).toBeDisabled();
     expect(
@@ -514,7 +515,7 @@ it("saves and queries a repaired legacy room in canonical form", async () => {
     command === "get_electricity_settings" ? { ...saved, roomName: "51" } : undefined,
   );
   render(<CampusPaymentsElectricityPage />);
-  const room = await screen.findByRole("textbox", { name: "宿舍号" });
+  const room = await waitFor(() => textField("宿舍号"));
   await waitFor(() => expect(room).toBeEnabled());
   typeInto(room, " 1201 ");
   fireEvent.click(screen.getByRole("button", { name: "查询电费" }));
@@ -535,7 +536,7 @@ it("keeps the dorm config unsaved when the query returns no data", async () => {
     return undefined;
   });
   render(<CampusPaymentsElectricityPage />);
-  const room = await screen.findByRole("textbox", { name: "宿舍号" });
+  const room = await waitFor(() => textField("宿舍号"));
   await waitFor(() => expect(room).toBeEnabled());
   typeInto(room, "1201");
   fireEvent.click(screen.getByRole("button", { name: "查询电费" }));
@@ -566,7 +567,7 @@ it("offers a retry when room options fail without a saved config", async () => {
   fail = false;
   fireEvent.click(screen.getByRole("button", { name: "重试" }));
   await waitFor(() => {
-    const field = screen.getByRole("textbox", { name: "宿舍号" });
+    const field = textField("宿舍号");
     expect(field).toBeEnabled();
   });
   expect(screen.queryByText("宿舍选项加载失败")).not.toBeInTheDocument();
@@ -590,7 +591,7 @@ it("keeps the last result visible while editing the draft", async () => {
   await screen.findByLabelText("当前电量");
   fireEvent.click(screen.getByRole("button", { name: "修改宿舍配置" }));
   const room = await waitFor(() => {
-    const field = screen.getByRole("textbox", { name: "宿舍号" });
+    const field = textField("宿舍号");
     expect(field).toBeEnabled();
     return field;
   });
@@ -604,13 +605,13 @@ it("restores the saved config when collapsing the editor", async () => {
   await screen.findByLabelText("当前电量");
   fireEvent.click(screen.getByRole("button", { name: "修改宿舍配置" }));
   const room = await waitFor(() => {
-    const field = screen.getByRole("textbox", { name: "宿舍号" });
+    const field = textField("宿舍号");
     expect(field).toBeEnabled();
     return field;
   });
   typeInto(room, "602");
   fireEvent.click(screen.getByRole("button", { name: "收起配置" }));
   expect(screen.getByText("山茶斋 601")).toBeInTheDocument();
-  expect(screen.queryByRole("textbox", { name: "宿舍号" })).not.toBeInTheDocument();
+  expect(queryTextField("宿舍号")).not.toBeInTheDocument();
   expect(screen.getByLabelText("当前电量")).toBeInTheDocument();
 });

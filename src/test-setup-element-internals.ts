@@ -93,10 +93,9 @@ if (attachInternals) {
   (HTMLElement.prototype as { attachInternals?: AttachInternals }).attachInternals =
     function patchedAttachInternals(this: Element): ElementInternals {
       const internals = attachInternals.call(this);
-      const host = this;
       Object.defineProperty(internals, "form", {
         configurable: true,
-        get: () => host.closest("form"),
+        get: () => this.closest("form"),
       });
       return internals;
     };

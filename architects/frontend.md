@@ -23,6 +23,10 @@
 - 日志插件的 `Webview` 目标是「每条 Rust 日志过一次 JNI 转发」，因此**不要**给它或 `Stdout` 放开 DEBUG/TRACE：`jni` crate 会为转发本身的 JNI 调用再记一条日志，两者互相放大，真机实测几秒内刷出每秒上万行并把主线程压到 ANR。现状是 `src-tauri/crates/szu-core/src/logging.rs` 的 `quiet_targets` 只放行 Info 及以上、并在 `app.rs` 里关掉 `jni`/`tao`/`wry` 等噪声库；逐条的 DEBUG/TRACE 应用日志仍然写进日志文件（由用户的保留级别控制）。
 - 测试里 material 控件的角色与可访问名称在 shadow root 内部：全局补丁 `src/test-setup-element-internals.ts` 让 `getByRole` 能穿透 open shadow root；输入请用 `src/ui/testing.ts` 的 `typeInto`，断言可见文案请用 `hostOf` 取宿主元素。
 
+### WebView 样式兼容
+
+`scripts/webview-compat.ts` 将 Material 的命名容器宽度条件写入 `src/compat/contracts.ts` 定义的元数据。旧 WebView 由 `src/compat/styles.ts` 按实际容器宽度匹配，区分包含和不包含端点的范围。升级 Material 时用 `vp test scripts/webview-compat.test.mjs src/compat/styles.test.ts` 验证组件样式和运行时边界。
+
 ## 逻辑页面与返回行为
 
 本项目的“返回”语义以**应用级逻辑导航栈**为准，不以 WebView 的 `window.history` 为准。实现或修改页面导航时遵循以下约定：
@@ -37,6 +41,8 @@
 - 功能模块内部通过 tab、筛选器或步骤切换内容，仍属于同一个逻辑页面；这些切换不应制造新的返回层级。
 - 功能模块内部再次打开的独立页面或外部门户（例如官方网费页面）才建立新的子逻辑页面或独立窗口。
 - OJ 只保留两级：`/study/oj` 是系统选择页，每个 OJ 系统内只有一个逻辑子页；班级选择、测验列表与答题页都是该子页里的 `replace` 状态，系统只有一个班级时自动进入该班级。答题页的返回先收回该班级的测验列表（顶栏返回与 Android 系统返回共用 `src/page-back.ts` 的页内返回处理器），再按一次才离开系统。
+
+生活区的校园卡、电费/查电量和网费分别直达 `/life/campus-payments/card`、`electricity`、`network`（后两项同前缀）。`campus-payments` 是共享布局，旧聚合链接仍按上次访问的服务跳转。三项服务及充电费深链接的直接父页都是 `/life`。仅电费页在查电量和充电费（`recharge`）之间用 `replace` 切换，并激活电量轮询。
 
 ### 导航实现规则
 

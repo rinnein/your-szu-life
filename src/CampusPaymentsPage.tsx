@@ -5,7 +5,7 @@ import { LoadingIndicator, Tab, Tabs } from "material/react";
 import { useAuth } from "./auth";
 import {
   CAMPUS_PAYMENTS_ROUTES,
-  CAMPUS_PAYMENTS_SERVICES,
+  ELECTRICITY_TABS,
   saveLastCampusPaymentsRoute,
 } from "./campus-payments";
 import { ModuleHeader, PageShell } from "./components";
@@ -38,34 +38,34 @@ export default function CampusPaymentsPage() {
     return null;
   }
 
-  const active =
-    CAMPUS_PAYMENTS_SERVICES.find((s) => s.path === location.pathname)?.path ??
-    CAMPUS_PAYMENTS_SERVICES[0].path;
+  const electricity = ELECTRICITY_TABS.some((tab) => tab.path === location.pathname);
+  const title = electricity
+    ? "电费/查电量"
+    : location.pathname.endsWith("/card")
+      ? "校园卡"
+      : "网费";
+  if (!CAMPUS_PAYMENTS_ROUTES.includes(location.pathname)) return <Outlet />;
 
   return (
     <PageShell maxWidth="xl">
-      <ModuleHeader
-        title="校园卡/电费/网费"
-        eyebrow="CAMPUS SERVICES"
-        description="官方服务入口与宿舍电费查询；不会自动充值、扣款或修改套餐"
-      />
-
+      <ModuleHeader title={title} />
       <div className="grid gap-8">
-        <Tabs
-          ref={(host) => nameTablist(host, "校园服务分类")}
-          value={active}
-          onChange={(event) => {
-            if (event.detail.value)
-              void navigation.replace(event.detail.value, { resetScroll: false });
-          }}
-        >
-          {CAMPUS_PAYMENTS_SERVICES.map((service) => (
-            <Tab key={service.path} value={service.path}>
-              {service.label}
-            </Tab>
-          ))}
-        </Tabs>
-
+        {electricity && (
+          <Tabs
+            ref={(host) => nameTablist(host, "宿舍电费服务")}
+            value={location.pathname}
+            onChange={(event) => {
+              const tab = ELECTRICITY_TABS.find((item) => item.path === event.detail.value);
+              if (tab) void navigation.replace(tab.path, { resetScroll: false });
+            }}
+          >
+            {ELECTRICITY_TABS.map((tab) => (
+              <Tab key={tab.path} value={tab.path}>
+                {tab.label}
+              </Tab>
+            ))}
+          </Tabs>
+        )}
         <Outlet />
       </div>
     </PageShell>

@@ -165,9 +165,9 @@ describe("official auth automatic recovery", () => {
     await flush();
     expect(p.field("password").value).toBe(CREDENTIALS.password);
     expect(p.official).toHaveBeenCalledTimes(1);
-    expect(
-      p.invoke.mock.calls.some(([command]) => command === "capture_auth_credentials"),
-    ).toBe(true);
+    expect(p.invoke.mock.calls.some(([command]) => command === "capture_auth_credentials")).toBe(
+      true,
+    );
   });
 
   it("repairs fields cleared by page setup before submitting", async () => {

@@ -7,7 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { routeTree } from "../routeTree.gen";
 import { initialLogicalEntries } from "../logical-navigation";
-import { mockElementRects } from "../test-layout";
+import { mockElementRects, mockNavigationLayout } from "../test-layout";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -48,7 +48,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("TopAppBar", () => {
   it("hides the back button on the home page but keeps it on child pages", async () => {
@@ -196,6 +199,7 @@ describe("页面转场", () => {
   });
 
   it("plays fade-through when the bottom navigation switches destinations", async () => {
+    mockNavigationLayout("bar");
     const router = renderAt("/");
 
     fireEvent(

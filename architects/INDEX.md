@@ -4,30 +4,30 @@
 
 ## 0. 按任务选择必读契约
 
-| 改动范围 | 必读文件 |
-|---|---|
-| Web UI、样式、状态、路由、返回、Android WebView/系统栏 | [frontend.md](frontend.md) |
-| Rust crate、Tauri 命令、存储、构建、测试、发布 | [backend.md](backend.md) |
-| EasyTier、同账号同步、校园网访问、配对授权 | [network.md](network.md)（涉及端口或 MCP 同时读 integration.md） |
-| MCP 工具/资源、端口、深链、WorkBuddy、外部集成 | [integration.md](integration.md) |
+| 改动范围                                               | 必读文件                                                         |
+| ------------------------------------------------------ | ---------------------------------------------------------------- |
+| Web UI、样式、状态、路由、返回、Android WebView/系统栏 | [frontend.md](frontend.md)                                       |
+| Rust crate、Tauri 命令、存储、构建、测试、发布         | [backend.md](backend.md)                                         |
+| EasyTier、同账号同步、校园网访问、配对授权             | [network.md](network.md)（涉及端口或 MCP 同时读 integration.md） |
+| MCP 工具/资源、端口、深链、WorkBuddy、外部集成         | [integration.md](integration.md)                                 |
 
 多层变更必须阅读所有相关契约，专项文件并非可选建议。提交前对照 Git diff 复核本索引；发生路径、模块、路由、依赖、跨层入口、契约或验证方式变化时，在同一次提交中更新相应索引及契约。没有索引影响的纯内部改动无需为了刷新日期制造空改动。
 
 ## 1. 先从这里开始
 
-| 问题 | 入口 |
-|---|---|
-| 产品目标、功能、安装 | [README.md](../README.md) |
-| 开发规范、跨平台限制、MCP 同步、UI 约定 | [AGENTS.md](../AGENTS.md) |
-| 前端构建与依赖 | [package.json](../package.json)、[vite.config.ts](../vite.config.ts)、[pnpm-workspace.yaml](../pnpm-workspace.yaml) |
-| Web 应用启动 | [src/main.tsx](../src/main.tsx) → [src/app.tsx](../src/app.tsx) → [src/router.tsx](../src/router.tsx) → [src/routes/__root.tsx](../src/routes/__root.tsx) |
-| 路由与导航 | [src/routes/](../src/routes/)、[src/logical-navigation.tsx](../src/logical-navigation.tsx)、[src/logical-history.ts](../src/logical-history.ts)、[src/deep-link.ts](../src/deep-link.ts)；`routeTree.gen.ts` 为生成物 |
-| Rust 入口和状态注册 | [src-tauri/src/main.rs](../src-tauri/src/main.rs) → [src-tauri/src/lib.rs](../src-tauri/src/lib.rs) → [src-tauri/src/app.rs](../src-tauri/src/app.rs) |
-| 后端 workspace 与 crate 依赖 | [src-tauri/Cargo.toml](../src-tauri/Cargo.toml)、[src-tauri/crates/](../src-tauri/crates/)、[crates/README.md](../src-tauri/crates/README.md) |
-| Tauri IPC 权限与构建注册 | [src-tauri/src/app.rs](../src-tauri/src/app.rs) 的 `generate_handler!`、[build.rs](../src-tauri/build.rs)、[permissions/default.toml](../src-tauri/permissions/default.toml)、[capabilities/](../src-tauri/capabilities/)、[src/tests.rs](../src-tauri/src/tests.rs) |
-| 外部 MCP 服务 | [src-tauri/src/mcp/](../src-tauri/src/mcp/)、[src/McpSettings.tsx](../src/McpSettings.tsx) |
-| 跨平台原生代码 | [src-tauri/src/desktop/](../src-tauri/src/desktop/)、[Android Kotlin](../src-tauri/gen/android/app/src/main/java/in/rinne/your_szu_life/)、[tauri.conf.json](../src-tauri/tauri.conf.json) |
-| 构建、发布、自动化 | [.github/workflows/](../.github/workflows/)、[.cnb.yml](../.cnb.yml)、[.ci/](../.ci/)、[scripts/](../scripts/) |
+| 问题                                    | 入口                                                                                                                                                                                                                                                                 |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 产品目标、功能、安装                    | [README.md](../README.md)                                                                                                                                                                                                                                            |
+| 开发规范、跨平台限制、MCP 同步、UI 约定 | [AGENTS.md](../AGENTS.md)                                                                                                                                                                                                                                            |
+| 前端构建与依赖                          | [package.json](../package.json)、[vite.config.ts](../vite.config.ts)、[pnpm-workspace.yaml](../pnpm-workspace.yaml)                                                                                                                                                  |
+| Web 应用启动                            | [src/main.tsx](../src/main.tsx) → [src/app.tsx](../src/app.tsx) → [src/router.tsx](../src/router.tsx) → [src/routes/__root.tsx](../src/routes/__root.tsx)                                                                                                            |
+| 路由与导航                              | [src/routes/](../src/routes/)、[src/logical-navigation.tsx](../src/logical-navigation.tsx)、[src/logical-history.ts](../src/logical-history.ts)、[src/deep-link.ts](../src/deep-link.ts)；`routeTree.gen.ts` 为生成物                                                |
+| Rust 入口和状态注册                     | [src-tauri/src/main.rs](../src-tauri/src/main.rs) → [src-tauri/src/lib.rs](../src-tauri/src/lib.rs) → [src-tauri/src/app.rs](../src-tauri/src/app.rs)                                                                                                                |
+| 后端 workspace 与 crate 依赖            | [src-tauri/Cargo.toml](../src-tauri/Cargo.toml)、[src-tauri/crates/](../src-tauri/crates/)、[crates/README.md](../src-tauri/crates/README.md)                                                                                                                        |
+| Tauri IPC 权限与构建注册                | [src-tauri/src/app.rs](../src-tauri/src/app.rs) 的 `generate_handler!`、[build.rs](../src-tauri/build.rs)、[permissions/default.toml](../src-tauri/permissions/default.toml)、[capabilities/](../src-tauri/capabilities/)、[src/tests.rs](../src-tauri/src/tests.rs) |
+| 外部 MCP 服务                           | [src-tauri/src/mcp/](../src-tauri/src/mcp/)、[src/McpSettings.tsx](../src/McpSettings.tsx)                                                                                                                                                                           |
+| 跨平台原生代码                          | [src-tauri/src/desktop/](../src-tauri/src/desktop/)、[Android Kotlin](../src-tauri/gen/android/app/src/main/java/in/rinne/your_szu_life/)、[tauri.conf.json](../src-tauri/tauri.conf.json)                                                                           |
+| 构建、发布、自动化                      | [.github/workflows/](../.github/workflows/)、[.cnb.yml](../.cnb.yml)、[.ci/](../.ci/)、[scripts/](../scripts/)                                                                                                                                                       |
 
 ### 架构概览
 
@@ -49,28 +49,28 @@ Tauri 2 应用组合根（src-tauri/src/app.rs）
 
 以下后端路径相对 `src-tauri/crates/`；MCP 功能适配相对 `src-tauri/src/mcp/features/`。表中没有单独路由的功能通常作为设置面板、组件或应用级服务存在。
 
-| 功能 | 前端入口/模块 | Rust 后端 | MCP 适配 |
-|---|---|---|---|
-| 首页、今日课表、待办日历 | `src/HomePage.tsx`、`src/home-schedule/` | `szu-timetable/`、`szu-todos/` | `timetable.rs`、`todos.rs` |
-| 课表、上课时间、课程详情 | `src/TimetablePage.tsx`、`src/timetable/` | `szu-timetable/` | `timetable.rs` |
-| 选课、学业完成、成绩、考试 | `src/enrollment/`、`src/routes/study/enrollment*.tsx`、`academic.tsx`、`grades.tsx`、`exams.tsx` | `szu-enrollment/` | `enrollment.rs` |
-| 教学评价 | `src/evaluation/` | `szu-enrollment/` | `evaluation.rs` |
-| OJ 题库与刷题伴侣 | `src/oj/` | `szu-oj/` | `oj.rs` |
-| 畅课 LMS | `src/lms/` | `szu-lms/` | `lms.rs` |
-| UOOC 课程、考核、题库、AI | `src/uooc/`（`courses/`、`assessments/`、`quiz/`、`bank/`、`settings/`、`state/`） | `szu-uooc/`（`uooc/quiz/`、`uooc/ai/`）、`szu-ai/` | `uooc.rs` |
-| 签到与打卡 | `src/signin/`、`src/qr-scan/` | `szu-signin/`、`szu-lms/`、`szu-mesh/` | `signin.rs` |
-| 监察巡课/直播/回放、下载 | `src/patrol/` | `szu-jxxk/`、`szu-download/` | `jxxk.rs`、`file_manager.rs` |
-| 校园网 | `src/CampusNetworkPage.tsx`、`src/StaffNetworkPanel.tsx` | `szu-core/src/campus_network/` | `campus_network.rs` |
-| 校园卡、电费、网费、充值 | `src/CampusPayments*Page.tsx`、`src/ElectricityDetails.tsx`、`src/electricity.ts`、`src/campus-payments.ts` | `szu-core/src/campus_payments/` | `campus_payments.rs` |
-| 账号与统一认证 | `src/auth.tsx`、`src/account-cache.ts`、`src/ProfileForm.tsx`、`src/onboarding/AuthStep.tsx` | `szu-core/src/auth/`、`storage/`、`webview_cookies/` | `auth.rs` |
-| 初始化向导 | `src/onboarding/`（`OnboardingGate.tsx`、`wizard-machine.ts`、`registry.tsx`、`api.ts`） | `szu-core/src/onboarding/` | `onboarding.rs` |
-| 同账号设备同步、设备网络 | `src/SettingsSync.tsx`、`src/CampusAccessSettings.tsx`、`src/NetworkSettings.tsx` | `szu-mesh/src/mesh/`、`settings_sync/`、`szu-core/src/netproxy/` | `mesh.rs`、`settings_sync.rs`、`netproxy.rs` |
-| 配对登录 | `src/pair-login/`、`src/routes/pair-login.tsx` | `szu-mesh/src/mesh/pair_login/` | 不对外暴露配对凭据 |
-| AI Provider、模型配置 | `src/ai/` | `szu-ai/src/` | 全局配置及 UOOC 功能工具见 MCP 源码 |
-| OCR、本地与嵌入模型 | `src/OcrModelSettings.tsx`、`src/EmbeddingModelSettings.tsx`、`src/LocalModelSettings.tsx` | `szu-runtime/src/`、`szu-download/` | `ocr.rs`、`embedding_model.rs` |
-| 通知中心 | `src/notifications/`、`src/NotificationSettings.tsx` | `szu-core/src/notification/` | `notification.rs` |
-| 设置、外观、权限、存储 | `src/SettingsPage.tsx`、`src/*Settings.tsx` | `szu-core/src/settings/`、`appearance/`、`permissions/`、`storage/`、`preferences/` | `settings.rs`、`appearance.rs` |
-| 公告、更新、贡献者 | `src/app-content/`、`src/AboutPage.tsx` | `szu-app-content/`、`szu-download/` | `app_content.rs` |
+| 功能                            | 前端入口/模块                                                                                                                                                       | Rust 后端                                                                           | MCP 适配                                     |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------- |
+| 首页、今日课表、待办日历        | `src/HomePage.tsx`、`src/home-schedule/`                                                                                                                            | `szu-timetable/`、`szu-todos/`                                                      | `timetable.rs`、`todos.rs`                   |
+| 课表、上课时间、课程详情        | `src/TimetablePage.tsx`、`src/timetable/`                                                                                                                           | `szu-timetable/`                                                                    | `timetable.rs`                               |
+| 选课、学业完成、成绩、考试      | `src/enrollment/`、`src/routes/study/enrollment*.tsx`、`academic.tsx`、`grades.tsx`、`exams.tsx`                                                                    | `szu-enrollment/`                                                                   | `enrollment.rs`                              |
+| 教学评价                        | `src/evaluation/`                                                                                                                                                   | `szu-enrollment/`                                                                   | `evaluation.rs`                              |
+| OJ 题库与刷题伴侣               | `src/oj/`                                                                                                                                                           | `szu-oj/`                                                                           | `oj.rs`                                      |
+| 畅课 LMS                        | `src/lms/`                                                                                                                                                          | `szu-lms/`                                                                          | `lms.rs`                                     |
+| UOOC 课程、考核、题库、AI       | `src/uooc/`（`courses/`、`assessments/`、`quiz/`、`bank/`、`settings/`、`state/`）                                                                                  | `szu-uooc/`（`uooc/quiz/`、`uooc/ai/`）、`szu-ai/`                                  | `uooc.rs`                                    |
+| 签到与打卡                      | `src/signin/`、`src/qr-scan/`                                                                                                                                       | `szu-signin/`、`szu-lms/`、`szu-mesh/`                                              | `signin.rs`                                  |
+| 监察巡课/直播/回放、下载        | `src/patrol/`                                                                                                                                                       | `szu-jxxk/`、`szu-download/`                                                        | `jxxk.rs`、`file_manager.rs`                 |
+| 校园网                          | `src/CampusNetworkPage.tsx`、`src/StaffNetworkPanel.tsx`                                                                                                            | `szu-core/src/campus_network/`                                                      | `campus_network.rs`                          |
+| 生活区校园卡、电费/查电量、网费 | `src/LifePage.tsx`、`src/routes/life/campus-payments/`、`src/CampusPayments*Page.tsx`、`src/ElectricityDetails.tsx`、`src/electricity.ts`、`src/campus-payments.ts` | `szu-core/src/campus_payments/`                                                     | `campus_payments.rs`                         |
+| 账号与统一认证                  | `src/auth.tsx`、`src/account-cache.ts`、`src/ProfileForm.tsx`、`src/onboarding/AuthStep.tsx`                                                                        | `szu-core/src/auth/`、`storage/`、`webview_cookies/`                                | `auth.rs`                                    |
+| 初始化向导                      | `src/onboarding/`（`OnboardingGate.tsx`、`wizard-machine.ts`、`registry.tsx`、`api.ts`）                                                                            | `szu-core/src/onboarding/`                                                          | `onboarding.rs`                              |
+| 同账号设备同步、设备网络        | `src/SettingsSync.tsx`、`src/CampusAccessSettings.tsx`、`src/NetworkSettings.tsx`                                                                                   | `szu-mesh/src/mesh/`、`settings_sync/`、`szu-core/src/netproxy/`                    | `mesh.rs`、`settings_sync.rs`、`netproxy.rs` |
+| 配对登录                        | `src/pair-login/`、`src/routes/pair-login.tsx`                                                                                                                      | `szu-mesh/src/mesh/pair_login/`                                                     | 不对外暴露配对凭据                           |
+| AI Provider、模型配置           | `src/ai/`                                                                                                                                                           | `szu-ai/src/`                                                                       | 全局配置及 UOOC 功能工具见 MCP 源码          |
+| OCR、本地与嵌入模型             | `src/OcrModelSettings.tsx`、`src/EmbeddingModelSettings.tsx`、`src/LocalModelSettings.tsx`                                                                          | `szu-runtime/src/`、`szu-download/`                                                 | `ocr.rs`、`embedding_model.rs`               |
+| 通知中心                        | `src/notifications/`、`src/NotificationSettings.tsx`                                                                                                                | `szu-core/src/notification/`                                                        | `notification.rs`                            |
+| 设置、外观、权限、存储          | `src/SettingsPage.tsx`、`src/*Settings.tsx`                                                                                                                         | `szu-core/src/settings/`、`appearance/`、`permissions/`、`storage/`、`preferences/` | `settings.rs`、`appearance.rs`               |
+| 公告、更新、贡献者              | `src/app-content/`、`src/AboutPage.tsx`                                                                                                                             | `szu-app-content/`、`szu-download/`                                                 | `app_content.rs`                             |
 
 UOOC 课程列表与题库同步共用 `szu-uooc/src/uooc/model.rs` 的 `is_active_course`。状态 34 保留至结课后一个自然月（北京时间，含截止日），按复习模式处理。独立官网窗口见同目录 `mod.rs` 的 `open_official_site`。
 
@@ -80,23 +80,23 @@ UOOC 课程列表与题库同步共用 `szu-uooc/src/uooc/model.rs` 的 `is_acti
 
 此表的内部运行依赖来自当前 `Cargo.toml`（省略纯构建依赖）；crate 名为进入对应的 `src-tauri/crates/<名称>/` 的路径。
 
-| Crate | 主要职责 | 内部运行依赖 |
-|---|---|---|
-| `szu-build-support` | 构建期平台 cfg、环境注入 | 无 |
-| `szu-core` | 公共平台能力、数据库、认证、网络、设置、通知、资源代理 | 无 |
-| `szu-ai` | 全局 AI Provider、协议检测、模型工厂 | core |
-| `szu-download` | aria2、统一文件管理和下载 | core |
-| `szu-runtime` | 本地模型、OCR、嵌入模型 | core, download |
-| `szu-app-content` | 公告、更新、贡献者 | core, download |
-| `szu-enrollment` | 选课、学业门户 | core, runtime |
-| `szu-jxxk` | 监察巡课、媒体拉流与下载 | core, download |
-| `szu-lms` | LMS 课程、待办、点名 | core |
-| `szu-oj` | OJ 与编程题 | core, runtime |
-| `szu-uooc` | UOOC 课程与考核、答题 | core, ai |
-| `szu-mesh` | EasyTier、配对、设置同步 | core, oj, uooc |
-| `szu-signin` | 签到、打卡、共享房间 | core, lms, mesh |
-| `szu-timetable` | 课表与上课节次 | core, enrollment, lms, signin |
-| `szu-todos` | 跨业务待办聚合 | core, enrollment, lms, oj, uooc |
+| Crate               | 主要职责                                               | 内部运行依赖                    |
+| ------------------- | ------------------------------------------------------ | ------------------------------- |
+| `szu-build-support` | 构建期平台 cfg、环境注入                               | 无                              |
+| `szu-core`          | 公共平台能力、数据库、认证、网络、设置、通知、资源代理 | 无                              |
+| `szu-ai`            | 全局 AI Provider、协议检测、模型工厂                   | core                            |
+| `szu-download`      | aria2、统一文件管理和下载                              | core                            |
+| `szu-runtime`       | 本地模型、OCR、嵌入模型                                | core, download                  |
+| `szu-app-content`   | 公告、更新、贡献者                                     | core, download                  |
+| `szu-enrollment`    | 选课、学业门户                                         | core, runtime                   |
+| `szu-jxxk`          | 监察巡课、媒体拉流与下载                               | core, download                  |
+| `szu-lms`           | LMS 课程、待办、点名                                   | core                            |
+| `szu-oj`            | OJ 与编程题                                            | core, runtime                   |
+| `szu-uooc`          | UOOC 课程与考核、答题                                  | core, ai                        |
+| `szu-mesh`          | EasyTier、配对、设置同步                               | core, oj, uooc                  |
+| `szu-signin`        | 签到、打卡、共享房间                                   | core, lms, mesh                 |
+| `szu-timetable`     | 课表与上课节次                                         | core, enrollment, lms, signin   |
+| `szu-todos`         | 跨业务待办聚合                                         | core, enrollment, lms, oj, uooc |
 
 ### `szu-core` 快速查找
 
@@ -108,16 +108,16 @@ UOOC 课程列表与题库同步共用 `szu-uooc/src/uooc/model.rs` 的 `is_acti
 
 ## 4. 前端横切层与重要边界
 
-| 关注点 | 文件/目录 |
-|---|---|
-| 全局 Provider、认证闸门和应用级桥接 | `src/routes/__root.tsx`、`src/AppBridges.tsx`、`src/auth.tsx`、`src/onboarding/OnboardingGate.tsx` |
-| 应用外壳、顶栏、导航、页面容器 | `src/shell/AppChrome.tsx`、`TopAppBar.tsx`、`AppNavigation.tsx`、`PageSurface.tsx`、`destinations.ts` |
-| 页面历史、返回、深链与转场 | `src/logical-navigation.tsx`、`src/logical-history.ts`、`src/page-back.ts`、`src/deep-link.ts`、`src/motion/`、`src/AndroidBackNavigation.tsx` |
-| Material 3 主题和全局样式 | `src/theme/`、`src/index.css`、`src/ui/`（MD3 缺口组件；现存 MD3 组件直接从 `material/react` 导入） |
-| 状态与并发交互 | `src/async-state.ts`、`src/use-pending.ts`、各业务目录自己的 state/hooks |
-| Tauri 桥、兼容层 | `src/tauri-channel.ts`、`src/compat/`、`src/shell/native-chrome.ts`、`src/DownloadSession.tsx` |
-| 搜索、资源、演示 | `src/command-palette/`、`src/resources/`、`src/demo/` |
-| 测试工具 | `src/test-setup-element-internals.ts`、`src/ui/testing.ts`，同目录的 `*.test.ts(x)` |
+| 关注点                              | 文件/目录                                                                                                                                      |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| 全局 Provider、认证闸门和应用级桥接 | `src/routes/__root.tsx`、`src/AppBridges.tsx`、`src/auth.tsx`、`src/onboarding/OnboardingGate.tsx`                                             |
+| 应用外壳、顶栏、导航、页面容器      | `src/shell/AppChrome.tsx`、`TopAppBar.tsx`、`AppNavigation.tsx`、`PageSurface.tsx`、`destinations.ts`                                          |
+| 页面历史、返回、深链与转场          | `src/logical-navigation.tsx`、`src/logical-history.ts`、`src/page-back.ts`、`src/deep-link.ts`、`src/motion/`、`src/AndroidBackNavigation.tsx` |
+| Material 3 主题和全局样式           | `src/theme/`、`src/index.css`、`src/ui/`（MD3 缺口组件；现存 MD3 组件直接从 `material/react` 导入）                                            |
+| 状态与并发交互                      | `src/async-state.ts`、`src/use-pending.ts`、各业务目录自己的 state/hooks                                                                       |
+| Tauri 桥、兼容层                    | `src/tauri-channel.ts`、`scripts/webview-compat.ts`、`src/compat/`、`src/shell/native-chrome.ts`、`src/DownloadSession.tsx`                    |
+| 搜索、资源、演示                    | `src/command-palette/`、`src/resources/`、`src/demo/`                                                                                          |
+| 测试工具                            | `src/test-setup-element-internals.ts`、`src/ui/testing.ts`，同目录的 `*.test.ts(x)`                                                            |
 
 ## 5. Tauri IPC、MCP 与平台联动
 

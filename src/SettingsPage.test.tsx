@@ -242,7 +242,12 @@ describe("SettingsPage multi-tab and unified local model card", () => {
   it("shows the permissions page on desktop", async () => {
     renderRouterApp("/settings?tab=permissions");
 
-    expect(await screen.findByRole("tab", { name: /权限/ })).toBeInTheDocument();
+    await waitFor(() => {
+      const tab = screen.queryByRole("tab", { name: /权限/ });
+      const dropdown = screen.queryByRole("button", { name: /设置分类：权限/ });
+      expect(tab ?? dropdown).toBeInTheDocument();
+      if (tab) expect(tab).toHaveAttribute("aria-selected", "true");
+    });
     expect(await screen.findByText("需要你授权的权限")).toBeInTheDocument();
     expect(screen.getByText("系统通知设置")).toBeInTheDocument();
     expect(screen.getByText("系统相机隐私设置")).toBeInTheDocument();
@@ -354,9 +359,10 @@ describe("SettingsPage multi-tab and unified local model card", () => {
     expect(screen.getByText("最近班级测验")).toBeInTheDocument();
     expect(screen.getByText("UOOC任务tab")).toBeInTheDocument();
     expect(screen.getByText("校园网登录页面")).toBeInTheDocument();
-    expect(screen.getByText("校园卡tab")).toBeInTheDocument();
-    expect(screen.getByText("查电量tab")).toBeInTheDocument();
-    expect(screen.getByText("充电费tab")).toBeInTheDocument();
+    expect(screen.getByText("网费")).toBeInTheDocument();
+    expect(screen.getByText("校园卡服务")).toBeInTheDocument();
+    expect(screen.getByText("查电量")).toBeInTheDocument();
+    expect(screen.getByText("充电费")).toBeInTheDocument();
   });
 
   it("direct navigation to /settings?focus=ocr opens the 本地模型 tab directly", async () => {

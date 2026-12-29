@@ -15,17 +15,14 @@
       if (!el) return null;
       var scope = window.angular.element(el).scope();
       return scope && scope.vm ? scope : null;
-    } catch (e) {
+    } catch {
       return null;
     }
   }
 
   function readOne(q, out) {
     var ans = (q.student_answer || []).map(String);
-    if (
-      (q.type == 10 || q.type == 20 || q.type == 11) &&
-      ans.length === 0
-    ) {
+    if ((q.type == 10 || q.type == 20 || q.type == 11) && ans.length === 0) {
       ans = (q.options || [])
         .filter(function (o) {
           return o.checked;
@@ -43,7 +40,7 @@
     var out = {};
     (scope.vm.questions || []).forEach(function (group) {
       (group.items || []).forEach(function (q) {
-        if (String(q.type) === '50') {
+        if (String(q.type) === "50") {
           (q.subList || []).forEach(function (sub) {
             readOne(sub, out);
           });
@@ -64,17 +61,17 @@
     if (!scope || !scope.vm || scope.vm.__szuSubmitHooked) return false;
     var vm = scope.vm;
     var original = vm.commitTask;
-    if (typeof original !== 'function') return false;
+    if (typeof original !== "function") return false;
     vm.commitTask = function () {
       try {
         // 先把页面当前的作答按官网顺序存为草稿，确保提交的答案与保存/题库一致。
-        if (typeof vm.saveTask === 'function') vm.saveTask();
-      } catch (e) {
+        if (typeof vm.saveTask === "function") vm.saveTask();
+      } catch {
         /* ignore */
       }
       try {
         syncPayload = read();
-      } catch (e) {
+      } catch {
         /* ignore */
       }
       return original.apply(vm, arguments);

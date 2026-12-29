@@ -42,3 +42,15 @@ export function mockViewportHeight(height: number) {
   });
   window.dispatchEvent(new Event("resize"));
 }
+
+/** 独立指定导航栏断点，避免测试依赖 jsdom 默认视口。 */
+export function mockNavigationLayout(layout: "bar" | "rail") {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    media: query,
+    matches: layout === "rail" && query.includes("min-width: 900px"),
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+  }));
+}

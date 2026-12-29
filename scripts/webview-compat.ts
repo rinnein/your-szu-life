@@ -4,12 +4,51 @@ import presetEnv from "postcss-preset-env";
 import selectorParser from "postcss-selector-parser";
 import { selectorSpecificity } from "@csstools/selector-specificity";
 import valueParser from "postcss-value-parser";
-import { compatId, mixProperty, SHEET_METADATA } from "../src/compat/contracts";
+import { compatId, mixProperty, SHEET_METADATA, type ContainerRule } from "../src/compat/contracts";
 
 const FALLBACK_EASING = "cubic-bezier(0.2, 0, 0, 1)";
 const transformProperties = new Set(["translate", "rotate", "scale", "transform"]);
 const compositeTransform =
   "var(--szu-translate, translate(0)) var(--szu-rotate, rotate(0deg)) var(--szu-scale, scale(1)) var(--szu-transform, translate(0))";
+
+type ContainerCondition = Omit<ContainerRule, "attribute">;
+
+function parseContainerCondition(params: string): ContainerCondition | undefined {
+  const match = /^(?<name>[\w-]+)\s+\((?<condition>[^)]+)\)$/.exec(params);
+  if (!match?.groups) return;
+  const { name, condition } = match.groups;
+  const legacy = /^(?<kind>min|max)-width\s*:\s*(?<value>\d+(?:\.\d+)?)px$/.exec(condition);
+  if (legacy?.groups)
+    return {
+      name,
+      [legacy.groups.kind]: Number(legacy.groups.value),
+    } as ContainerCondition;
+
+  const minimum = /^width\s*(?<op>>=|>)\s*(?<value>\d+(?:\.\d+)?)px$/.exec(condition);
+  if (minimum?.groups)
+    return {
+      name,
+      min: Number(minimum.groups.value),
+      minExclusive: minimum.groups.op === ">",
+    };
+
+  const range = condition
+    .trim()
+    .match(
+      /^(?:(?<lower>\d+(?:\.\d+)?)px\s*(?<lowerOp><=|<)\s*)?width(?:\s*(?<upperOp><=|<)\s*(?<upper>\d+(?:\.\d+)?)px)?$/,
+    );
+  if (!range?.groups) return;
+  const result: ContainerCondition = { name };
+  if (range.groups.lower !== undefined) {
+    result.min = Number(range.groups.lower);
+    result.minExclusive = range.groups.lowerOp === "<";
+  }
+  if (range.groups.upper !== undefined) {
+    result.max = Number(range.groups.upper);
+    result.maxExclusive = range.groups.upperOp === "<";
+  }
+  return result.min === undefined && result.max === undefined ? undefined : result;
+}
 
 function appendScoped(destination: any, clone: any, source: any) {
   let scoped = clone;
@@ -256,11 +295,11 @@ export function compatibilityCss() {
       });
       // @container 不可静态降为 @media：由真实容器宽度驱动属性。
       root.walkAtRules("container", (container: any) => {
-        const match = /^([\w-]+)\s+\((min|max)-width:\s*([\d.]+)px\)$/.exec(container.params);
-        if (!match)
+        const condition = parseContainerCondition(container.params);
+        if (!condition)
           throw container.error(`Unsupported compatibility container query: ${container.params}`);
         const attribute = `data-szu-container-${compatId(container.params)}`;
-        metadata.containers.push({ name: match[1], attribute, [match[2]]: Number(match[3]) });
+        metadata.containers.push({ ...condition, attribute });
         const clone = container.clone();
         clone.walkRules((rule: any) => {
           rule.selector = selectorParser()

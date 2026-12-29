@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { installStyleCompatibility, synchronizeHas } from "./styles";
-import type { HasRule } from "./contracts";
+import { SHEET_METADATA, type HasRule } from "./contracts";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -70,4 +70,39 @@ describe("scoped :has fallback", () => {
       controller.dispose();
     }
   });
+});
+
+it("matches container ranges at exact and fractional breakpoints", () => {
+  const marker = btoa(
+    JSON.stringify({
+      owners: [{ selector: ".paper", name: "paper" }],
+      containers: [
+        { name: "paper", attribute: "data-medium", min: 600, max: 840, maxExclusive: true },
+        { name: "paper", attribute: "data-small", max: 600 },
+        { name: "paper", attribute: "data-large", min: 840, minExclusive: true },
+      ],
+    }),
+  );
+  document.body.innerHTML = `<style>:root { ${SHEET_METADATA}: "${marker}" }</style>`;
+  const papers = [600, 839.5, 840, 841].map((width) => {
+    const paper = document.createElement("div");
+    paper.className = "paper";
+    paper.getBoundingClientRect = () => new DOMRect(0, 0, width, 100);
+    document.body.append(paper);
+    return paper;
+  });
+  const controller = installStyleCompatibility(document, {
+    has: false,
+    colorMix: false,
+    containers: true,
+    viewport: false,
+  });
+  try {
+    controller.flush();
+    expect(papers.map((p) => p.hasAttribute("data-medium"))).toEqual([true, true, false, false]);
+    expect(papers.map((p) => p.hasAttribute("data-small"))).toEqual([true, false, false, false]);
+    expect(papers.map((p) => p.hasAttribute("data-large"))).toEqual([false, false, false, true]);
+  } finally {
+    controller.dispose();
+  }
 });

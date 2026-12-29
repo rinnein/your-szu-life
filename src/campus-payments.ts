@@ -15,22 +15,17 @@ export const WECHAT_SERVICES = [
 
 export const CAMPUS_PAYMENTS_LAST_ROUTE_KEY = "your-szu-life.campus-payments.last-route";
 
-/**
- * 校园服务的四个入口（tab 顺序即路由的单一来源）。
- *
- * 它们是同一逻辑页面内的内容切换（各自只是不同的服务面板），因此用 tab 的
- * 语义表达，并用 `replace` 同步 URL——不制造新的返回层级。
- */
-export const CAMPUS_PAYMENTS_SERVICES = [
-  { path: "/life/campus-payments/card", label: "校园卡" },
-  { path: "/life/campus-payments/network", label: "网费" },
+export const ELECTRICITY_TABS = [
   { path: "/life/campus-payments/electricity", label: "查电量" },
   { path: "/life/campus-payments/recharge", label: "充电费" },
 ] as const;
 
-export const CAMPUS_PAYMENTS_ROUTES: readonly string[] = CAMPUS_PAYMENTS_SERVICES.map(
-  (service) => service.path,
-);
+// 旧版聚合入口仍可恢复上次访问的服务，生活页直接链接到各自的页面。
+export const CAMPUS_PAYMENTS_ROUTES: readonly string[] = [
+  "/life/campus-payments/card",
+  "/life/campus-payments/network",
+  ...ELECTRICITY_TABS.map((tab) => tab.path),
+];
 
 export function readLastCampusPaymentsRoute() {
   try {

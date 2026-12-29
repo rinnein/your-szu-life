@@ -21,8 +21,7 @@ export function isChildDocument(href = window.location.href) {
  *
  * 路径按归属部件嵌套（`/study/uooc`、`/life/campus-payments/electricity`），
  * 因此父链直接由 URL 层级推出：首页 → 部件页 → 中间布局页 → 当前页。
- * 只有两处中间层级需要在 URL 之外补出来：选课页（登录页的 returnTo 与
- * view=cache 都挂在选课页下）与校园卡页。
+ * 选课页额外处理登录回跳和缓存；campus-payments 仅为共享布局，不进入返回栈。
  */
 export function initialLogicalEntries(href: string) {
   const url = new URL(href, "http://localhost");
@@ -54,8 +53,6 @@ export function initialLogicalEntries(href: string) {
         "cache");
   if (enrollmentChildren.includes(pathname) || legacyTabChild || loginChild)
     return ["/", hubPath, cachedParent ? `${enrollmentPage}?view=cache` : enrollmentPage, path];
-  if (pathname.startsWith("/life/campus-payments/"))
-    return ["/", hubPath, "/life/campus-payments", path];
   if (pathname === hubPath) return ["/", path];
   return ["/", hubPath, path];
 }
@@ -309,8 +306,6 @@ export function LogicalNavigationProvider({ children }: { children: ReactNode })
       const targetPathname = path.split("?")[0].split("#")[0];
       const sameModule =
         currentPathname === targetPathname ||
-        (currentPathname.startsWith("/life/campus-payments") &&
-          targetPathname.startsWith("/life/campus-payments")) ||
         (currentPathname.startsWith("/study/enrollment") &&
           targetPathname.startsWith("/study/enrollment"));
       const shouldReset = options?.resetScroll ?? !sameModule;

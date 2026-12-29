@@ -12,7 +12,8 @@ const MODULE_PREFIXES: [string, string][] = [
   ["/study/academic", "enrollment"],
   ["/study/lms", "lms"],
   ["/life/campus-network", "campus-network"],
-  ["/life/campus-payments", "electricity"],
+  ["/life/campus-payments/electricity", "electricity"],
+  ["/life/campus-payments/recharge", "electricity"],
 ];
 
 export function moduleForPath(pathname: string): string | undefined {

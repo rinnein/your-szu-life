@@ -303,8 +303,8 @@ describe("network-fee main document login guard (offline)", () => {
       expect(title.hidden).toBe(false);
       expect(shadow.querySelector("section").getAttribute("aria-labelledby")).toBe(title.id);
       const back = shadow.querySelector("a");
-      expect(back.getAttribute("aria-label")).toBe("返回校园卡/电费/网费");
-      expect(back.title).toBe("返回校园卡/电费/网费");
+      expect(back.getAttribute("aria-label")).toBe("返回网费页面");
+      expect(back.title).toBe("返回网费页面");
       expect(back.href).toBe(RETURN);
       expect(back.querySelector("svg").getAttribute("aria-hidden")).toBe("true");
       expect(back.querySelector("path").getAttribute("d")).toBe("m12 19-7-7 7-7M5 12h14");
@@ -980,7 +980,7 @@ describe("network-fee main document login guard (offline)", () => {
     p.evaluate();
     expect(p.document.querySelectorAll("#szu-network-fee-toolbar")).toHaveLength(1);
     const link = p.document.querySelector("aside").shadowRoot.querySelector("a");
-    expect(link.getAttribute("aria-label")).toBe("返回校园卡/电费/网费");
+    expect(link.getAttribute("aria-label")).toBe("返回网费页面");
     expect(link.href).toBe(RETURN);
     expect(link.target).toBe("_self");
     link.addEventListener("click", (event) => event.preventDefault());

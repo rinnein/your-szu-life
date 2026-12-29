@@ -77,7 +77,13 @@ export function SettingsTab({ snapshot, ready, action, onMode }: SettingsTabProp
             {(
               [
                 { key: "concurrency", label: "视频并发数", min: 1, step: 1, max: undefined },
-                { key: "reportIntervalSec", label: "上报间隔（秒）", min: 1, step: 1, max: undefined },
+                {
+                  key: "reportIntervalSec",
+                  label: "上报间隔（秒）",
+                  min: 1,
+                  step: 1,
+                  max: undefined,
+                },
                 { key: "speedMultiplier", label: "目标倍率", min: 0.1, step: 0.1, max: undefined },
                 {
                   key: "discussionIntervalMin",
@@ -110,7 +116,7 @@ export function SettingsTab({ snapshot, ready, action, onMode }: SettingsTabProp
             onChange={(e: unknown) => {
               const checked = Boolean(
                 (e as { detail?: { checked?: boolean } })?.detail?.checked ??
-                  (e as { target?: { checked?: boolean } })?.target?.checked,
+                (e as { target?: { checked?: boolean } })?.target?.checked,
               );
               void commit("dryRun", checked);
             }}
@@ -127,7 +133,7 @@ export function SettingsTab({ snapshot, ready, action, onMode }: SettingsTabProp
               onChange={(e: unknown) => {
                 const checked = Boolean(
                   (e as { detail?: { checked?: boolean } })?.detail?.checked ??
-                    (e as { target?: { checked?: boolean } })?.target?.checked,
+                  (e as { target?: { checked?: boolean } })?.target?.checked,
                 );
                 void commit("discussionEnabled", checked);
               }}
@@ -135,7 +141,8 @@ export function SettingsTab({ snapshot, ready, action, onMode }: SettingsTabProp
               <span className="ml-2 flex flex-col gap-0.5">
                 <span className="text-sm font-medium">自动完成讨论</span>
                 <span className="text-xs text-muted">
-                  仅处理有讨论权重且完成率未达 100% 的课程，课程之间至少间隔 {draft.discussionIntervalMin ?? 30} 分钟。
+                  仅处理有讨论权重且完成率未达 100% 的课程，课程之间至少间隔{" "}
+                  {draft.discussionIntervalMin ?? 30} 分钟。
                 </span>
               </span>
             </Switch>

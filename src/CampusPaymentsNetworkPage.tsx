@@ -43,7 +43,7 @@ export default function CampusPaymentsNetworkPage() {
 
   return (
     <Card
-      title="网费"
+      title="网费办理"
       icon={<LuWifi />}
       description="在独立窗口打开官网，必要时使用已保存的校园卡号和统一认证密码辅助登录"
     >

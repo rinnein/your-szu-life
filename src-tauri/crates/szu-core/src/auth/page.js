@@ -517,8 +517,7 @@ export default function authLoginPage(options) {
         return;
       applySavedCredentials();
       if (options.automatic && blocked()) return;
-      if (!visible(button) || button.disabled || typeof window.startLogin !== "function")
-        return;
+      if (!visible(button) || button.disabled || typeof window.startLogin !== "function") return;
       if (automatic && !formReady) {
         const status = await control("formReady");
         if (disposed || manual) return;

@@ -89,7 +89,8 @@ class ToastQueue {
 
   /** 关闭当前并清空排队中的提示。 */
   clear(): void {
-    for (const host of [...this.live]) {
+    const pending = [...this.live];
+    for (const host of pending) {
       this.live.delete(host);
       try {
         host.hide();

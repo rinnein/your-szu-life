@@ -30,7 +30,7 @@ export function WeChatServiceCard({
         id={data.id + "-heading"}
       >
         {icon}
-        <span>{data.title}</span>
+        <span>{data.id === "campus-card" ? "校园卡微信服务" : "电费充值"}</span>
       </div>
       <div slot="subhead">{data.description}</div>
       <div className="payments-wechat-content">

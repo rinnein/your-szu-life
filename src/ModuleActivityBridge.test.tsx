@@ -27,6 +27,8 @@ describe("ModuleActivityBridge", () => {
     expect(moduleForPath("/study/academic")).toBe("enrollment");
     expect(moduleForPath("/study/lms")).toBe("lms");
     expect(moduleForPath("/life/campus-network")).toBe("campus-network");
+    expect(moduleForPath("/life/campus-payments/card")).toBeUndefined();
+    expect(moduleForPath("/life/campus-payments/network")).toBeUndefined();
     expect(moduleForPath("/life/campus-payments/recharge")).toBe("electricity");
     expect(moduleForPath("/")).toBeUndefined();
   });

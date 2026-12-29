@@ -3,6 +3,7 @@ import { PageSurface } from "./shell/PageSurface";
 import { TopAppBar } from "./shell/TopAppBar";
 import { AuthGate } from "./shell/AuthGate";
 import { FaWallet, FaWifi } from "react-icons/fa6";
+import { LuCreditCard, LuZap } from "react-icons/lu";
 
 const LIFE_FEATURES: readonly Feature[] = [
   {
@@ -12,10 +13,22 @@ const LIFE_FEATURES: readonly Feature[] = [
     to: "/life/campus-network",
   },
   {
-    label: "校园卡/电费/网费",
+    label: "校园卡",
+    icon: LuCreditCard,
+    description: "校园卡充值与查询",
+    to: "/life/campus-payments/card",
+  },
+  {
+    label: "电费/查电量",
+    icon: LuZap,
+    description: "剩余电量、用电记录与电费充值",
+    to: "/life/campus-payments/electricity",
+  },
+  {
+    label: "网费",
     icon: FaWallet,
-    description: "快速导航入口",
-    to: "/life/campus-payments",
+    description: "校园网套餐办理与续费",
+    to: "/life/campus-payments/network",
   },
 ];
 
@@ -23,7 +36,7 @@ export default function LifePage() {
   return (
     <AuthGate>
       <PageSurface maxWidth="2xl">
-        <TopAppBar title="生活" description="校园网与校园卡相关功能" showBack={false} />
+        <TopAppBar title="生活" description="校园网、校园卡与宿舍用电服务" showBack={false} />
         <FeatureGrid features={LIFE_FEATURES} />
       </PageSurface>
     </AuthGate>

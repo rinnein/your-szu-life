@@ -79,7 +79,11 @@ export function ActionMenu({
         // 只读说明行：禁用态且不给 value，select 不会外发。
         return createElement(MenuItem, { key: `note-${index}`, disabled: true }, item.label);
       }
-      return createElement(MenuItem, { key: item.value, value: item.value, disabled: item.disabled }, item.label);
+      return createElement(
+        MenuItem,
+        { key: item.value, value: item.value, disabled: item.disabled },
+        item.label,
+      );
     }),
   );
 }

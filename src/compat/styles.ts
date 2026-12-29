@@ -220,8 +220,14 @@ export function installStyleCompatibility(
           for (const condition of conditions) {
             if (owner.name !== condition.name) continue;
             const matches =
-              (condition.min === undefined || owner.width >= condition.min) &&
-              (condition.max === undefined || owner.width <= condition.max);
+              (condition.min === undefined ||
+                (condition.minExclusive
+                  ? owner.width > condition.min
+                  : owner.width >= condition.min)) &&
+              (condition.max === undefined ||
+                (condition.maxExclusive
+                  ? owner.width < condition.max
+                  : owner.width <= condition.max));
             if (element.hasAttribute(condition.attribute) !== matches)
               element.toggleAttribute(condition.attribute, matches);
           }

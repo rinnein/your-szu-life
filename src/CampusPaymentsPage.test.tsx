@@ -8,7 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { routeTree } from "./routeTree.gen";
 import { WECHAT_SERVICES, type NetworkFeePortalNotice } from "./campus-payments";
-import { hostOf } from "./ui/testing";
+import { hostOf, typeInto } from "./ui/testing";
 import { toast } from "./ui";
 
 const qrProps = vi.hoisted(() => vi.fn());
@@ -93,14 +93,16 @@ describe("campus payments route", () => {
     else Reflect.deleteProperty(document, "execCommand");
   });
 
-  it("replaces the workbench placeholder with the generated route and returns without changing authentication", async () => {
+  it.each([
+    ["校园卡", "card"],
+    ["网费", "network"],
+    ["电费/查电量", "electricity"],
+  ])("opens %s directly from life and returns in one step", async (title, segment) => {
     const router = renderAt("/life");
-    const entry = await screen.findByRole("button", { name: /校园卡\/电费\/网费/ });
-    expect(entry).not.toHaveTextContent("暂未实现");
-    expect(screen.queryByRole("button", { name: /网费与电费/ })).not.toBeInTheDocument();
-    fireEvent.click(entry);
-    expect(await screen.findByRole("heading", { name: "校园卡/电费/网费" })).toBeInTheDocument();
-    expect(router.state.location.pathname).toBe("/life/campus-payments/electricity");
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp("^" + title) }));
+    expect(await screen.findByRole("heading", { name: title })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/life/campus-payments/" + segment);
+    expect(document.querySelectorAll("m-tab")).toHaveLength(segment === "electricity" ? 2 : 0);
     const back = screen.getByRole("button", { name: "返回上一页" });
     // M3 顶栏的返回按钮是原生 button；data-webview-navigation 让 Android
     // 原生工具栏挂载时隐藏它，两处必须同时成立。
@@ -114,6 +116,25 @@ describe("campus payments route", () => {
     }
   });
 
+  it("keeps recharge inside electricity and returns straight to life", async () => {
+    const router = renderAt("/life");
+    fireEvent.click(await screen.findByRole("button", { name: /^电费/ }));
+    await screen.findByRole("heading", { name: "电费/查电量" });
+    const recharge = screen.getByText("充电费", { selector: "m-tab" });
+    fireEvent(
+      recharge.closest("m-tabs")!,
+      new CustomEvent("change", {
+        detail: { value: recharge.getAttribute("value") },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+    await screen.findByRole("img", { name: "电费微信二维码" });
+    expect(router.state.location.pathname).toBe("/life/campus-payments/recharge");
+    fireEvent.click(screen.getByRole("button", { name: "返回上一页" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/life"));
+  });
+
   it.each([
     "unauthenticated",
     "authenticating",
@@ -123,7 +144,7 @@ describe("campus payments route", () => {
     authState = state;
     const router = renderAt();
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    expect(screen.queryByRole("heading", { name: "校园卡/电费/网费" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "电费/查电量" })).not.toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalledWith("open_network_fee_portal");
     expect(invoke).not.toHaveBeenCalledWith("consume_network_fee_portal_notice");
     expect(qrProps).not.toHaveBeenCalled();
@@ -142,7 +163,7 @@ describe("campus payments route", () => {
 
   it("leaves the route when the app session expires", async () => {
     const router = renderAt();
-    await screen.findByRole("heading", { name: "校园卡/电费/网费" });
+    await screen.findByRole("heading", { name: "电费/查电量" });
     act(() => listeners.get("auth-state-changed")?.({ payload: "sessionExpired" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
     expect(await screen.findByRole("heading", { name: "统一认证已过期" })).toBeInTheDocument();
@@ -167,7 +188,9 @@ describe("campus payments route", () => {
     "locally renders the %s QR SVG with the entire official URL",
     async (service) => {
       renderAt(routeForService(service));
-      await screen.findByRole("heading", { name: "校园卡/电费/网费" });
+      await screen.findByRole("heading", {
+        name: service.id === "electricity" ? "电费/查电量" : "校园卡",
+      });
       const qr = await screen.findByRole("img", { name: service.title + "微信二维码" });
       expect(qr.tagName.toLowerCase()).toBe("svg");
       expect(qr.querySelector("path")).toBeInTheDocument();
@@ -201,7 +224,9 @@ describe("campus payments route", () => {
       fallback(execCommand);
       renderAt(routeForService(service));
       fireEvent.click(await screen.findByRole("button", { name: "复制" + service.title + "链接" }));
-      await waitFor(() => expect(successToast).toHaveBeenCalledWith("链接已复制，请在微信内粘贴打开"));
+      await waitFor(() =>
+        expect(successToast).toHaveBeenCalledWith("链接已复制，请在微信内粘贴打开"),
+      );
       expect(execCommand).toHaveBeenCalledWith("copy");
       expect(document.querySelector("textarea")).toBeNull();
     });
@@ -274,7 +299,7 @@ describe("campus payments route", () => {
       command === "consume_network_fee_portal_notice" ? notice : defaultCommand(command),
     );
     renderAt("/life/campus-payments/network", true);
-    await screen.findByRole("heading", { name: "校园卡/电费/网费" });
+    await screen.findByRole("heading", { name: "网费" });
     act(() => resolveNotice({ code: "loadTimeout", message: "官网加载超时，请重试。" }));
     expect(await screen.findByText("官网加载超时，请重试。")).toBeInTheDocument();
     expect(
@@ -343,22 +368,21 @@ describe("campus payments route", () => {
     });
 
     renderAt("/life/campus-payments/electricity");
-    await screen.findByRole("heading", { name: "查电量" });
+    await screen.findByRole("heading", { name: "电费/查电量" });
     await screen.findByText("北校区（粤海校区）");
-    const room = screen.getByRole("textbox", { name: "宿舍号" });
+    const room = document.querySelector<HTMLElement>('m-text-field[name="roomName"]')!;
     await waitFor(() => expect(room).toBeEnabled());
-    fireEvent.change(room, { target: { value: "601" } });
-    const campusSelect = screen.getByRole("combobox", { name: "校区" });
-    const select = (campusSelect.getRootNode() as ShadowRoot).host || campusSelect;
+    typeInto(room, "601");
+    const select = document.querySelector('m-select[label="校区"]')!;
     await waitFor(() => expect(select).not.toHaveAttribute("disabled"));
     fireEvent(select, new CustomEvent("change", { detail: { value: "yuehai" } }));
     fireEvent.click(screen.getByRole("button", { name: "查询电费" }));
 
     expect(await screen.findByRole("heading", { name: "用电记录" })).toBeInTheDocument();
     expect(screen.getByLabelText("当前电量")).toHaveTextContent("12.34 度");
-    expect(screen.queryByRole("combobox", { name: "校区" })).not.toBeInTheDocument();
+    expect(document.querySelector('m-select[label="校区"]')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "修改宿舍配置" }));
-    expect(screen.getByRole("combobox", { name: "校区" })).toBeInTheDocument();
+    expect(document.querySelector('m-select[label="校区"]')).toBeInTheDocument();
     expect(screen.getByRole("grid", { name: "用电记录" })).toHaveTextContent("2026-09-17");
     expect(screen.getByRole("grid", { name: "用电记录" })).toHaveTextContent("当日用电");
     expect(invoke).toHaveBeenCalledWith("query_electricity", {
@@ -452,7 +476,7 @@ describe("campus payments route", () => {
     });
 
     renderAt("/life/campus-payments/electricity", true);
-    expect(await screen.findByRole("heading", { name: "查电量" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "电费/查电量" })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "刷新数据" })).toBeDisabled());
     expect(screen.queryByLabelText("当前电量")).not.toBeInTheDocument();
     expect(
@@ -488,7 +512,7 @@ describe("campus payments route", () => {
     });
 
     renderAt("/life/campus-payments/electricity");
-    expect(await screen.findByRole("heading", { name: "查电量" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "电费/查电量" })).toBeInTheDocument();
     expect(screen.getByText("正在读取宿舍配置…")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "查询电费" })).toBeDisabled();
 

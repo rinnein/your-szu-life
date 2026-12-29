@@ -41,19 +41,25 @@ export const SHORTCUT_ENTRIES: ShortcutEntry[] = [
   },
   {
     shortcut: "card / xyk",
-    name: "校园卡tab",
+    name: "校园卡服务",
     description: "校园卡充值与服务",
     target: "/life/campus-payments/card",
   },
   {
+    shortcut: "wf",
+    name: "网费",
+    description: "校园网套餐办理与续费",
+    target: "/life/campus-payments/network",
+  },
+  {
     shortcut: "cdl",
-    name: "查电量tab",
+    name: "查电量",
     description: "宿舍电量剩余与用电明细",
     target: "/life/campus-payments/electricity",
   },
   {
     shortcut: "cdf",
-    name: "充电费tab",
+    name: "充电费",
     description: "官方微信服务宿舍电费充值",
     target: "/life/campus-payments/recharge",
   },

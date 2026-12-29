@@ -94,4 +94,41 @@ describe("compatibility CSS pipeline", () => {
     expect(output.css).toContain("not (container-type: inline-size)");
     expect(output.css).not.toContain("@media");
   });
+  it("supports modern range container query syntax and preserves exclusive bounds", async () => {
+    const output = await postcss([compatibilityCss()]).process(
+      ".paper{container:paper / inline-size}@container paper (600px <= width < 840px){.row{display:flex}}@container paper (width >= 840px){.wide{display:grid}}",
+      { from: undefined },
+    );
+    let sheet;
+    output.root.walkDecls(SHEET_METADATA, (declaration) => {
+      sheet = JSON.parse(Buffer.from(declaration.value.slice(1, -1), "base64").toString());
+    });
+    expect(sheet.containers).toEqual([
+      {
+        name: "paper",
+        attribute: expect.stringMatching(/^data-szu-container-/),
+        min: 600,
+        max: 840,
+        minExclusive: false,
+        maxExclusive: true,
+      },
+      {
+        name: "paper",
+        attribute: expect.stringMatching(/^data-szu-container-/),
+        min: 840,
+        minExclusive: false,
+      },
+    ]);
+    expect(output.css).toContain(":where([data-szu-container-");
+    expect(output.css).not.toContain("@media");
+  });
+  it("rejects unbounded or malformed width conditions", async () => {
+    for (const query of ["paper (width)", "paper (width >= 6.0.0px)"]) {
+      await expect(
+        postcss([compatibilityCss()]).process(`@container ${query}{.row{display:flex}}`, {
+          from: undefined,
+        }),
+      ).rejects.toThrow(`Unsupported compatibility container query: ${query}`);
+    }
+  });
 });

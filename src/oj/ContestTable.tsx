@@ -59,7 +59,9 @@ export function formatStamp(timestamp: number, now = Date.now()): string {
   const monthDay = `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(
     date.getMinutes(),
   )}`;
-  return date.getFullYear() === new Date(now).getFullYear() ? monthDay : `${date.getFullYear()}/${monthDay}`;
+  return date.getFullYear() === new Date(now).getFullYear()
+    ? monthDay
+    : `${date.getFullYear()}/${monthDay}`;
 }
 
 /**

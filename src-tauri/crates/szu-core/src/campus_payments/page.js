@@ -119,8 +119,8 @@ export default function networkFeePage(options) {
         hint.textContent =
           "自动处理期间暂时锁定页面，完成后自动解除。如需自行办理，请点击「手动操作」。";
         const back = document.createElement("a");
-        back.setAttribute("aria-label", "返回校园卡/电费/网费");
-        back.title = "返回校园卡/电费/网费";
+        back.setAttribute("aria-label", "返回网费页面");
+        back.title = "返回网费页面";
         back.href = options.returnUrl;
         back.target = "_self";
         // Match the app's top-left LuArrowLeft CloseButton without loading React

@@ -26,7 +26,11 @@ export function isPostponed(key: string, now: number = Date.now()): boolean {
   }
 }
 
-export function postpone(key: string, durationMs: number = ONE_DAY_MS, now: number = Date.now()): void {
+export function postpone(
+  key: string,
+  durationMs: number = ONE_DAY_MS,
+  now: number = Date.now(),
+): void {
   try {
     localStorage.setItem(storageKey(key), (now + durationMs).toString());
   } catch {

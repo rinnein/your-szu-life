@@ -319,10 +319,12 @@ describe("frontend smoke tests", () => {
 
     renderRouterApp("/life");
     expect(await screen.findByRole("heading", { name: "生活" })).toBeInTheDocument();
-    expect(document.querySelectorAll(".feature-icon svg")).toHaveLength(2);
+    expect(document.querySelectorAll(".feature-icon svg")).toHaveLength(4);
     for (const [label, description] of [
       ["校园网登录", "教工区 + 宿舍区 | 自动登录"],
-      ["校园卡/电费/网费", "快速导航入口"],
+      ["校园卡", "校园卡充值与查询"],
+      ["电费/查电量", "剩余电量、用电记录与电费充值"],
+      ["网费", "校园网套餐办理与续费"],
     ]) {
       expect(screen.getByRole("button", { name: new RegExp(`^${label}`) })).toHaveTextContent(
         description,
