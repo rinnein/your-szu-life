@@ -19,6 +19,9 @@ pub async fn request_permissions(
 
 /// 打开与某一项权限相关的系统设置页。
 #[tauri::command]
-pub fn open_permission_settings(target: PermissionSettingsTarget) -> Result<(), String> {
-    super::open_settings(target)
+pub fn open_permission_settings(
+    app: tauri::AppHandle,
+    target: PermissionSettingsTarget,
+) -> Result<(), String> {
+    super::open_settings(target, Some(&app))
 }

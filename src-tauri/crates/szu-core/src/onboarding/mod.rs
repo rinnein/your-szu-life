@@ -160,6 +160,24 @@ pub fn compute_state(
     demo_active: bool,
     campus_available: bool,
 ) -> OnboardingStateView {
+    compute_state_with_permissions(
+        definitions,
+        rows,
+        has_profile,
+        demo_active,
+        campus_available,
+        cfg!(target_os = "android"),
+    )
+}
+
+pub fn compute_state_with_permissions(
+    definitions: &[OnboardingDefinition],
+    rows: &BTreeMap<String, (String, u32)>,
+    has_profile: bool,
+    demo_active: bool,
+    campus_available: bool,
+    permissions_required: bool,
+) -> OnboardingStateView {
     let satisfied: Vec<bool> = definitions
         .iter()
         .map(|definition| {
@@ -188,8 +206,8 @@ pub fn compute_state(
                     .unwrap_or(OnboardingStatus::Configured)
             } else if definition.id == AUTH && has_profile {
                 OnboardingStatus::Configured
-            } else if definition.id == PERMISSIONS && !cfg!(target_os = "android") {
-                // 桌面端没有需要用户授予的运行时权限：步骤直接视为完成，且不写库。
+            } else if definition.id == PERMISSIONS && !permissions_required {
+                // 当前平台没有需要用户确认的通知/相机等权限：步骤直接视为完成，且不写库。
                 OnboardingStatus::Configured
             } else if definition.id == DORMITORY && !campus_available {
                 // 宿舍信息需要校园网（电费接口只在校内网或同账户校园网出口可达）；
@@ -237,12 +255,13 @@ fn campus_available() -> bool {
 fn state_view_with(campus_available: bool) -> Result<OnboardingStateView, String> {
     let has_profile = has_complete_profile();
     let rows = crate::preferences::load_onboarding_rows()?;
-    let state = compute_state(
+    let state = compute_state_with_permissions(
         &ONBOARDING_DEFINITION,
         &rows,
         has_profile,
         crate::demo::is_enabled(),
         campus_available,
+        crate::permissions::required(),
     );
     // 资料已完整时把 auth 的派生结果补写回 DB，避免桌面端登录后重载又把它当未完成。
     if has_profile {
@@ -388,15 +407,33 @@ mod tests {
                 )
             })
             .collect();
-        let state = compute_state(&ONBOARDING_DEFINITION, &rows, true, false, true);
-        let permissions = state
+        let required = compute_state_with_permissions(
+            &ONBOARDING_DEFINITION,
+            &rows,
+            true,
+            false,
+            true,
+            true,
+        );
+        let permissions = required
             .steps
             .iter()
             .find(|step| step.id == PERMISSIONS)
             .expect("permissions step must exist");
-        #[cfg(target_os = "android")]
         assert_eq!(permissions.status, OnboardingStatus::Pending);
-        #[cfg(not(target_os = "android"))]
+        let optional = compute_state_with_permissions(
+            &ONBOARDING_DEFINITION,
+            &rows,
+            true,
+            false,
+            true,
+            false,
+        );
+        let permissions = optional
+            .steps
+            .iter()
+            .find(|step| step.id == PERMISSIONS)
+            .expect("permissions step must exist");
         assert_eq!(permissions.status, OnboardingStatus::Configured);
     }
 

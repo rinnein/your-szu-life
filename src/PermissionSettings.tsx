@@ -123,6 +123,38 @@ const REQUESTABLE: CatalogEntry[] = [
   },
 ];
 
+/**
+ * 桌面端权限目录：与 Android 不同，桌面没有安装期普通权限，只有由系统设置
+ * 管理的通知、相机与位置隐私开关。
+ */
+const DESKTOP_REQUESTABLE: CatalogEntry[] = [
+  {
+    id: "notifications",
+    title: "通知",
+    description:
+      "课表上课与签到提醒、作业/考试截止、校园网异常和后台任务完成提示。关闭后所有提醒都会失效。",
+    permission: "系统通知设置",
+    icon: <LuBellRing />,
+    settingsTarget: "notifications",
+  },
+  {
+    id: "camera",
+    title: "相机",
+    description: "扫描签到二维码、加入共享房间，以及在网页内拍照上传。",
+    permission: "系统相机隐私设置",
+    icon: <LuCamera />,
+    settingsTarget: "camera",
+  },
+  {
+    id: "location",
+    title: "位置",
+    description: "签到页的「使用当前位置」需要读取本机位置。不用于定位追踪。",
+    permission: "系统位置隐私设置",
+    icon: <LuMapPin />,
+    settingsTarget: "location",
+  },
+];
+
 /** 安装时由系统直接授予、不需要单独确认的普通权限。 */
 const AUTOMATIC = [
   {
@@ -181,11 +213,16 @@ export function PermissionSettings({
   }, [apply]);
 
   useEffect(() => {
-    const onVisibilityChange = () => {
+    const refreshWhenVisible = () => {
       if (document.visibilityState === "visible") void refreshSilently();
     };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    // 桌面端从系统设置窗口切回应用时 visibility 仍可能是 visible，需要 focus 一起触发刷新。
+    window.addEventListener("focus", refreshWhenVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("focus", refreshWhenVisible);
+    };
   }, [refreshSilently]);
 
   const requestOne = async (entry: CatalogEntry) => {
@@ -218,11 +255,25 @@ export function PermissionSettings({
     }
   };
 
+  const androidCatalog =
+    state.status === "ready" && state.data.some((item) => item.id === "installPackages");
+  const catalog =
+    state.status === "ready"
+      ? androidCatalog
+        ? REQUESTABLE
+        : DESKTOP_REQUESTABLE.filter((entry) => byId.has(entry.id))
+      : REQUESTABLE;
   const requestable =
     state.status === "ready"
-      ? state.data.filter(
-          (item) => item.status !== "granted" && item.status !== "unsupported" && item.canRequest,
-        )
+      ? catalog
+          .map((entry) => byId.get(entry.id))
+          .filter(
+            (item): item is PermissionState =>
+              item !== undefined &&
+              item.status !== "granted" &&
+              item.status !== "unsupported" &&
+              item.canRequest,
+          )
       : [];
   const hasRequestable = requestable.length > 0;
 
@@ -303,16 +354,21 @@ export function PermissionSettings({
         </div>
       )}
 
-      {state.status === "ready" && (
+      {state.status === "ready" && catalog.length === 0 && (
+        <p className="status-line">当前平台没有需要确认的系统权限。</p>
+      )}
+
+      {state.status === "ready" && catalog.length > 0 && (
         <>
           <Card variant="outlined">
             <div slot="headline">需要你授权的权限</div>
             <div slot="subhead">
-              每一项只用于下面写明的功能；拒绝不会影响查看课表、查询电费等基础功能。
-              部分权限在较旧的系统上会由安装过程自动授予。
+              {androidCatalog
+                ? "每一项只用于下面写明的功能；拒绝不会影响查看课表、查询电费等基础功能。部分权限在较旧的系统上会由安装过程自动授予。"
+                : "通知、相机与位置由系统设置统一管理；点击「去设置」在对应设置页开启后返回即可。"}
             </div>
             <SettingList>
-              {REQUESTABLE.map((entry) => {
+              {catalog.map((entry) => {
                 const item = byId.get(entry.id);
                 return (
                   <SettingRow
@@ -338,31 +394,33 @@ export function PermissionSettings({
             </SettingList>
           </Card>
 
-          <Card variant="outlined">
-            <div slot="headline">安装时自动授予</div>
-            <div slot="subhead">
-              这些是普通权限，安装时由系统直接授予，不需要单独确认；列出来是为了说明应用会用到什么。
-            </div>
-            <SettingList>
-              {AUTOMATIC.map((entry) => (
-                <SettingRow
-                  key={entry.title}
-                  icon={entry.icon}
-                  title={entry.title}
-                  description={
-                    <>
-                      {entry.description}
-                      <span className="block break-all font-mono text-[11px] text-muted">
-                        {entry.permission}
-                      </span>
-                    </>
-                  }
-                >
-                  <Chip color="default">安装时授予</Chip>
-                </SettingRow>
-              ))}
-            </SettingList>
-          </Card>
+          {androidCatalog && (
+            <Card variant="outlined">
+              <div slot="headline">安装时自动授予</div>
+              <div slot="subhead">
+                这些是普通权限，安装时由系统直接授予，不需要单独确认；列出来是为了说明应用会用到什么。
+              </div>
+              <SettingList>
+                {AUTOMATIC.map((entry) => (
+                  <SettingRow
+                    key={entry.title}
+                    icon={entry.icon}
+                    title={entry.title}
+                    description={
+                      <>
+                        {entry.description}
+                        <span className="block break-all font-mono text-[11px] text-muted">
+                          {entry.permission}
+                        </span>
+                      </>
+                    }
+                  >
+                    <Chip color="default">安装时授予</Chip>
+                  </SettingRow>
+                ))}
+              </SettingList>
+            </Card>
+          )}
         </>
       )}
     </>

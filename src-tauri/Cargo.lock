@@ -9762,6 +9762,7 @@ dependencies = [
  "wallpaper",
  "webkit2gtk",
  "windows-sys 0.101.0",
+ "zbus 5.19.1",
 ]
 
 [[package]]

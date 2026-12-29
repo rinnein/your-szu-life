@@ -105,6 +105,7 @@ pub struct PermissionStateView {
 pub enum PermissionSettingsTarget {
     App,
     Notifications,
+    Camera,
     Location,
     InstallPackages,
     ExactAlarm,
@@ -118,6 +119,7 @@ impl PermissionSettingsTarget {
         match self {
             PermissionSettingsTarget::App => "app",
             PermissionSettingsTarget::Notifications => "notifications",
+            PermissionSettingsTarget::Camera => "camera",
             PermissionSettingsTarget::Location => "location",
             PermissionSettingsTarget::InstallPackages => "installPackages",
             PermissionSettingsTarget::ExactAlarm => "exactAlarm",
@@ -166,6 +168,18 @@ fn parse_native_states(payload: &str) -> Result<Vec<PermissionStateView>, String
         .collect())
 }
 
+/// 当前平台是否需要向用户展示系统权限步骤。
+pub fn required() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        true
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        desktop::supported()
+    }
+}
+
 pub fn states() -> Result<Vec<PermissionStateView>, String> {
     #[cfg(target_os = "android")]
     {
@@ -185,19 +199,22 @@ pub async fn request(keys: &[PermissionId]) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
     {
         let _ = keys;
-        Err("当前平台没有可申请的系统权限".to_string())
+        Err("桌面端没有可动态申请的权限，请在系统设置中开启".to_string())
     }
 }
 
-pub fn open_settings(target: PermissionSettingsTarget) -> Result<(), String> {
+pub fn open_settings(
+    target: PermissionSettingsTarget,
+    app: Option<&tauri::AppHandle>,
+) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
+        let _ = app;
         android::open_settings(target)
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = target;
-        Err("当前平台没有可打开的系统权限设置".to_string())
+        desktop::open_settings(target, app)
     }
 }
 
@@ -268,13 +285,36 @@ mod tests {
         assert_eq!(PermissionId::ALL[8], PermissionId::BatteryOptimization);
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "windows")]
     #[test]
-    fn desktop_reports_every_permission_as_unsupported() {
+    fn desktop_windows_reports_notification_camera_and_location() {
         let states = states().unwrap();
-        assert_eq!(states.len(), PermissionId::ALL.len());
+        let ids: Vec<_> = states.iter().map(|state| state.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                PermissionId::Notifications,
+                PermissionId::Camera,
+                PermissionId::Location
+            ]
+        );
+        assert!(states.iter().all(|state| !state.can_request));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_linux_only_reports_supported_entries() {
+        let states = states().unwrap();
         assert!(states
             .iter()
-            .all(|state| state.status == PermissionStatus::Unsupported));
+            .all(|state| matches!(state.id, PermissionId::Notifications | PermissionId::Camera)));
+        assert!(!states.iter().any(|state| state.can_request));
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "windows", target_os = "linux")))]
+    #[test]
+    fn desktop_other_platforms_have_no_permissions() {
+        assert!(states().unwrap().is_empty());
+        assert!(!required());
     }
 }

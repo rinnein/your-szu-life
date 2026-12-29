@@ -136,6 +136,37 @@ describe("PermissionSettings", () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
+  it("shows desktop permissions without the Android-only catalog", async () => {
+    currentStates = [
+      { id: "notifications", status: "denied", canRequest: false },
+      { id: "camera", status: "granted", canRequest: false },
+      { id: "location", status: "manual", canRequest: false, note: "在系统设置中开启" },
+    ];
+    render(<PermissionSettings />);
+
+    expect(await screen.findByText("系统通知设置")).toBeInTheDocument();
+    expect(screen.getByText("系统相机隐私设置")).toBeInTheDocument();
+    expect(screen.getByText("系统位置隐私设置")).toBeInTheDocument();
+    expect(screen.getByText("在系统设置中开启")).toBeInTheDocument();
+    expect(screen.queryByText("后台自启动")).not.toBeInTheDocument();
+    expect(screen.queryByText("安装时授予")).not.toBeInTheDocument();
+
+    const settingsButtons = screen.getAllByRole("button", { name: /^去设置/ });
+    expect(settingsButtons).toHaveLength(2);
+    fireEvent.click(settingsButtons[0]);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("open_permission_settings", {
+        target: "notifications",
+      }),
+    );
+    fireEvent.click(settingsButtons[1]);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("open_permission_settings", {
+        target: "location",
+      }),
+    );
+  });
+
   it("keeps the page usable and offers a retry when the status read fails", async () => {
     vi.mocked(invoke).mockRejectedValue(new Error("桥接不可用"));
     render(<PermissionSettings />);

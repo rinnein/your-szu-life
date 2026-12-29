@@ -35,6 +35,7 @@ export type PermissionState = {
 export type PermissionSettingsTarget =
   | "app"
   | "notifications"
+  | "camera"
   | "location"
   | "installPackages"
   | "exactAlarm"

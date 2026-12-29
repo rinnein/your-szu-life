@@ -7,6 +7,7 @@ import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/rea
 import { routeTree } from "./routeTree.gen";
 import { listen } from "@tauri-apps/api/event";
 import { isAndroidPlatform } from "./os-info";
+import type { PermissionState } from "./permissions";
 import { mockElementRects } from "./test-layout";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -22,6 +23,26 @@ vi.mock("./os-info", async (importOriginal) => {
   return { ...actual, isAndroidPlatform: vi.fn(async () => false) };
 });
 
+const androidPermissionStates: PermissionState[] = [
+  { id: "notifications", status: "granted", canRequest: false },
+  { id: "promotedNotifications", status: "unsupported", canRequest: false },
+  { id: "location", status: "granted", canRequest: false },
+  { id: "nearbyWifi", status: "granted", canRequest: false },
+  { id: "camera", status: "granted", canRequest: false },
+  { id: "installPackages", status: "granted", canRequest: false },
+  { id: "exactAlarm", status: "granted", canRequest: false },
+  { id: "autoStart", status: "manual", canRequest: false },
+  { id: "batteryOptimization", status: "granted", canRequest: false },
+];
+
+const desktopPermissionStates: PermissionState[] = [
+  { id: "notifications", status: "denied", canRequest: false },
+  { id: "camera", status: "granted", canRequest: false },
+  { id: "location", status: "manual", canRequest: false },
+];
+
+let permissionStates: PermissionState[] = desktopPermissionStates;
+
 function renderRouterApp(initialEntry = "/settings") {
   const history = createMemoryHistory({
     initialEntries: ["/", initialEntry],
@@ -34,7 +55,8 @@ describe("SettingsPage multi-tab and unified local model card", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(isAndroidPlatform).mockResolvedValue(false);
-    mockElementRects({ "adaptive-tabs": 1400 });
+    permissionStates = desktopPermissionStates;
+    mockElementRects({ "adaptive-tabs": 2000 });
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -127,19 +149,7 @@ describe("SettingsPage multi-tab and unified local model card", () => {
         };
       }
       if (command === "list_mesh_devices") return [];
-      if (command === "get_permission_states") {
-        return [
-          { id: "notifications", status: "granted", canRequest: false },
-          { id: "promotedNotifications", status: "unsupported", canRequest: false },
-          { id: "location", status: "granted", canRequest: false },
-          { id: "nearbyWifi", status: "granted", canRequest: false },
-          { id: "camera", status: "granted", canRequest: false },
-          { id: "installPackages", status: "granted", canRequest: false },
-          { id: "exactAlarm", status: "granted", canRequest: false },
-          { id: "autoStart", status: "manual", canRequest: false },
-          { id: "batteryOptimization", status: "granted", canRequest: false },
-        ];
-      }
+      if (command === "get_permission_states") return permissionStates;
       if (command === "get_startup_settings") {
         return { autostart: true, silent: false, supported: true };
       }
@@ -169,8 +179,7 @@ describe("SettingsPage multi-tab and unified local model card", () => {
     expect(screen.getByRole("tab", { name: /个人信息/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /外观/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /通知/ })).toBeInTheDocument();
-    // 权限 tab 只在 Android 出现。
-    expect(screen.queryByRole("tab", { name: /权限/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /权限/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /网络/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /本地模型/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /AI 配置/ })).toBeInTheDocument();
@@ -195,6 +204,7 @@ describe("SettingsPage multi-tab and unified local model card", () => {
 
   it("shows the permissions tab and page on Android", async () => {
     vi.mocked(isAndroidPlatform).mockResolvedValue(true);
+    permissionStates = androidPermissionStates;
     renderRouterApp("/settings?tab=permissions");
 
     expect(await screen.findByRole("tab", { name: /权限/ })).toBeInTheDocument();
@@ -229,12 +239,14 @@ describe("SettingsPage multi-tab and unified local model card", () => {
     expect(screen.getByRole("switch", { name: "静默启动" })).toBeInTheDocument();
   });
 
-  it("falls back to 个人信息 when ?tab=permissions is opened on desktop", async () => {
+  it("shows the permissions page on desktop", async () => {
     renderRouterApp("/settings?tab=permissions");
 
-    expect(await screen.findByText("账户与个人信息")).toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: /权限/ })).not.toBeInTheDocument();
-    expect(screen.queryByText("需要你授权的权限")).not.toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: /权限/ })).toBeInTheDocument();
+    expect(await screen.findByText("需要你授权的权限")).toBeInTheDocument();
+    expect(screen.getByText("系统通知设置")).toBeInTheDocument();
+    expect(screen.getByText("系统相机隐私设置")).toBeInTheDocument();
+    expect(screen.queryByText("POST_NOTIFICATIONS")).not.toBeInTheDocument();
   });
 
   it("switches to 网络 tab and displays NetworkSettings", async () => {

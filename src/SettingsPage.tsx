@@ -51,7 +51,7 @@ const SETTINGS_TABS = [
   { id: "appearance", label: "外观", icon: LuPalette },
   { id: "notifications", label: "通知", icon: LuBell },
   { id: "background", label: "后台", icon: LuPower, desktopOnly: true },
-  { id: "permissions", label: "权限", icon: LuShieldCheck, androidOnly: true },
+  { id: "permissions", label: "权限", icon: LuShieldCheck },
   { id: "network", label: "网络", icon: LuGlobe },
   { id: "storage", label: "储存", icon: LuHardDrive },
   { id: "models", label: "本地模型", icon: LuCpu },
@@ -66,7 +66,6 @@ const SETTINGS_TABS = [
   label: string;
   icon: typeof LuUser;
   debugOnly?: boolean;
-  androidOnly?: boolean;
   desktopOnly?: boolean;
 }>;
 
@@ -80,7 +79,6 @@ export default function SettingsPage() {
   const tabs = SETTINGS_TABS.filter(
     (item) =>
       (!("debugOnly" in item) || debugEnabled) &&
-      (!("androidOnly" in item) || android === "android") &&
       (!("desktopOnly" in item) || android === "desktop"),
   );
   const requestedTab: SettingsTab = queryTab ?? (focus ? "models" : "profile");

@@ -201,7 +201,7 @@ object PermissionBridge {
           .getOrElse { "无法打开系统设置：${it.message ?: "未知错误"}" }
     }
     val intent = when (target) {
-      "app" -> appDetails
+      "app", "camera" -> appDetails
       "notifications" ->
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
