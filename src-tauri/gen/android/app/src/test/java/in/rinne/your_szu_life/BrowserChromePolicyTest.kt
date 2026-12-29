@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BrowserChromePolicyTest {
+  @Test fun onlySupportedOfficialOriginsGetHistoryControls() {
+    assertEquals("www.uooc.net.cn", officialBrowserHost("https://www.uooc.net.cn/home?x=1"))
+    assertNull(officialBrowserHost("https://notuooc.net.cn/"))
+    assertNull(officialBrowserHost("https://uooc.net.cn.example.com/"))
+    assertEquals("bkxk.szu.edu.cn", officialBrowserHost("http://bkxk.szu.edu.cn/xsxkapp/"))
+    assertEquals("bkxk.webvpn.szu.edu.cn", officialBrowserHost("https://bkxk.webvpn.szu.edu.cn/"))
+    assertNull(officialBrowserHost("https://bkxk.szu.edu.cn.example.org/"))
+    assertNull(officialBrowserHost("https://authserver.szu.edu.cn/"))
+    assertEquals("self.szu.edu.cn", officialBrowserHost("https://self.szu.edu.cn/self/nav_operators"))
+    assertNull(officialBrowserHost("http://self.szu.edu.cn/self/nav_login"))
+    assertNull(officialBrowserHost("https://self.szu.edu.cn.example.org/"))
+    assertNull(officialBrowserHost("https://self.szu.edu.cn:8443/"))
+    assertNull(officialBrowserHost("about:blank"))
+    assertNull(officialBrowserHost("https://tauri.localhost"))
+  }
+
   @Test fun titlesRemainPlainTextWithAnEmptyPageFallback() {
     assertEquals("泥深", browserTitle(null))
     assertEquals("泥深", browserTitle("  "))

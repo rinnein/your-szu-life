@@ -32,6 +32,26 @@ internal class NativeWebViewChrome(
   private var statusBarColor = 0
   private var navigationBarColor = 0
   private val backIcon = AppCompatResources.getDrawable(activity, R.drawable.ic_browser_back)
+  private val previousIcon = AppCompatResources.getDrawable(activity, R.drawable.ic_browser_previous)
+  private val nextIcon = AppCompatResources.getDrawable(activity, R.drawable.ic_browser_next)
+  private val previous = toolbar.menu.add(R.string.browser_previous).apply {
+    icon = previousIcon
+    isVisible = false
+    setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+    setOnMenuItemClickListener {
+      if (webView.canGoBack()) webView.goBack()
+      true
+    }
+  }
+  private val next = toolbar.menu.add(R.string.browser_next).apply {
+    icon = nextIcon
+    isVisible = false
+    setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+    setOnMenuItemClickListener {
+      if (webView.canGoForward()) webView.goForward()
+      true
+    }
+  }
   private val refreshIcon = AppCompatResources.getDrawable(activity, R.drawable.ic_browser_refresh)
 
   /** 原生浏览器栏是否可见：只有外部（非本地）页面才需要它。 */
@@ -47,6 +67,18 @@ internal class NativeWebViewChrome(
       if (disposed || !resumed || !browserToolbarVisible) return
       val title = browserTitle(webView.title)
       if (toolbar.title?.toString() != title) toolbar.title = title
+      val host = officialBrowserHost(webView.url)
+      if (toolbar.subtitle?.toString() != host) toolbar.subtitle = host
+      previous.isVisible = host != null
+      next.isVisible = host != null
+      if (host != null) {
+        val canBack = webView.canGoBack()
+        val canForward = webView.canGoForward()
+        if (previous.isEnabled != canBack) previous.isEnabled = canBack
+        if (next.isEnabled != canForward) next.isEnabled = canForward
+        previousIcon?.alpha = if (canBack) 255 else 90
+        nextIcon?.alpha = if (canForward) 255 else 90
+      }
       webView.postDelayed(this, 250)
     }
   }
@@ -116,6 +148,9 @@ internal class NativeWebViewChrome(
     toolbar.setBackgroundColor(surface)
     toolbar.setTitleTextColor(foreground)
     backIcon?.setTint(foreground)
+    toolbar.setSubtitleTextColor(foreground)
+    previousIcon?.setTint(foreground)
+    nextIcon?.setTint(foreground)
     refreshIcon?.setTint(foreground)
     ViewCompat.requestApplyInsets(root)
   }

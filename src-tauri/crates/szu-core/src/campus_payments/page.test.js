@@ -1,6 +1,7 @@
 /** @vitest-environment node */
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { JSDOM, VirtualConsole } from "jsdom";
+import browserBridge from "../official_bridge.js?raw";
 import networkFeePage from "./page.js";
 
 const LOGIN = "https://self.szu.edu.cn/self/nav_login";
@@ -82,6 +83,30 @@ afterEach(() => {
 });
 
 describe("network-fee main document login guard (offline)", () => {
+  it.each(["takeover", "handoff"])("embeds one desktop browser after %s", (mode) => {
+    const p = page({ url: TARGET });
+    p.window.eval(browserBridge);
+    p.evaluate();
+    const shadow = p.document.getElementById("szu-network-fee-toolbar").shadowRoot;
+    const browser = shadow.getElementById("szu-official-browser");
+    expect(browser.parentElement.hidden).toBe(true);
+    expect(shadow.querySelector("a").hidden).toBe(false);
+    if (mode === "takeover") shadow.querySelector("button").click();
+    else p.evaluate("toolbar", { manual: true });
+    expect(browser.parentElement.hidden).toBe(false);
+    expect(shadow.querySelector("a").hidden).toBe(true);
+    expect(shadow.querySelector("h2").hidden).toBe(true);
+    expect(shadow.querySelector('[role="status"]').textContent).toBeTruthy();
+    expect(browser.shadowRoot.querySelector("small").textContent).toBe("self.szu.edu.cn");
+
+    p.window.eval(browserBridge);
+    expect(p.document.getElementById("szu-official-browser")).toBeNull();
+    const close = browser.shadowRoot.querySelector('[aria-label="返回应用"]');
+    expect(close).toBeTruthy();
+
+    p.expectEmpty();
+  });
+
   it("removes only web navigation after native toolbar acknowledgement and cleans up its listener", () => {
     const p = page({ html: "<title>网费套餐</title>" + FORM });
     const bridge = { postMessage: vi.fn(), onmessage: null };

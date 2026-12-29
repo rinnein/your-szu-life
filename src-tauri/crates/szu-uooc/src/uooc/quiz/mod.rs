@@ -1198,7 +1198,7 @@ impl Service {
         .title("UOOC 官方测验")
         .initialization_script(super::PORTAL_BRIDGE);
         #[cfg(not(target_os = "android"))]
-        let builder = builder.user_agent(super::user_agent::DESKTOP);
+        let builder = super::desktop_browser(builder, parent.app_handle(), &label);
         #[cfg(target_os = "android")]
         let builder = builder
             .on_navigation(move |url| navigation.navigate(url))

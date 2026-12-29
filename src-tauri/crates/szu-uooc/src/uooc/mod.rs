@@ -77,7 +77,16 @@ pub enum PortalKind {
 
 /// 官网答卷页注入的桥接脚本（页面就绪后包装提交按钮，回传作答并触发官网端存草稿）。
 const PORTAL_BRIDGE: &str = include_str!("portal_bridge.js");
-const OFFICIAL_BRIDGE: &str = include_str!("official_bridge.js");
+const OFFICIAL_HOME: &str = "https://www.uooc.net.cn/home";
+
+#[cfg(not(target_os = "android"))]
+fn desktop_browser<'a>(
+    builder: tauri::WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle>,
+    app: &tauri::AppHandle,
+    label: &str,
+) -> tauri::WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle> {
+    szu_core::official_browser::desktop_browser(builder.user_agent(user_agent::DESKTOP), app, label)
+}
 
 /// 已经打开、需要在用户提交后自动关闭的官网试卷/任务窗口。
 #[derive(Clone)]
@@ -2654,56 +2663,74 @@ impl Service {
             let a = r.snapshot.user.as_ref().ok_or("请先登录")?.id.clone();
             (a, r.epoch)
         };
+        let _lease = self.native_session.clone().lock_owned().await;
+        let current = || {
+            let r = self.runtime.lock().unwrap();
+            r.epoch == epoch && r.snapshot.session == SessionStatus::Ready
+                && r.snapshot.user.as_ref().is_some_and(|u| u.id == account)
+        };
+        if !current() {
+            return Err("会话已变化，请重试".into());
+        }
+        let jar = self.client().jar.clone();
+        let restore = |view: tauri::WebviewWindow| async move {
+            tauri::async_runtime::spawn_blocking(move || session::install(&view, &jar, false))
+                .await
+                .map_err(|_| "无法恢复 UOOC 会话")?
+        };
+        // Android CookieManager 在进程内共享。使用已就绪的父窗口完成恢复，
+        // 避免对子 Activity 尚未挂载的 WebView 做同步 Cookie 操作。
+        #[cfg(target_os = "android")]
+        let initial = {
+            restore(parent.clone()).await?;
+            if !current() {
+                return Err("会话已变化，请重试".into());
+            }
+            OFFICIAL_HOME
+        };
+        #[cfg(not(target_os = "android"))]
+        let initial = "about:blank";
         let label = format!("uooc-official-{}", uuid::Uuid::new_v4());
         let builder = tauri::WebviewWindowBuilder::new(
             parent.app_handle(),
             &label,
-            tauri::WebviewUrl::External("about:blank".parse().unwrap()),
+            tauri::WebviewUrl::External(initial.parse().unwrap()),
         )
-        .title("UOOC 官方网页")
-        .initialization_script(OFFICIAL_BRIDGE);
+        .title("UOOC 官方网页");
         #[cfg(not(target_os = "android"))]
-        let builder = builder.user_agent(user_agent::DESKTOP);
+        let builder = desktop_browser(builder, parent.app_handle(), &label);
         #[cfg(target_os = "android")]
         let builder = builder
             .activity_name("FeatureActivity")
             .created_by_activity_name(parent.activity_name().map_err(|_| "无法确认父窗口")?);
         let window = builder.build().map_err(|_| "无法打开官方网页窗口")?;
-        let copy = window.clone();
-        let jar = self.client().jar.clone();
-        let lease = self.native_session.clone().lock_owned().await;
-        let installed = tauri::async_runtime::spawn_blocking(move || {
-            let _lease = lease;
-            session::install(&copy, &jar, false)
-        })
-        .await
-        .unwrap_or_else(|_| Err("无法恢复会话".into()));
-        if installed.is_err()
-            || self.snapshot().user.as_ref().is_none_or(|u| u.id != account)
-            || self.runtime.lock().unwrap().epoch != epoch
-        {
+        #[cfg(not(target_os = "android"))]
+        if let Err(error) = restore(window.clone()).await {
             let _ = window.destroy();
-            return Err("会话恢复失败或账户已变化".into());
+            return Err(error);
         }
         {
             let mut r = self.runtime.lock().unwrap();
-            if r.epoch != epoch || r.snapshot.session != SessionStatus::Ready {
+            if r.epoch != epoch || r.snapshot.session != SessionStatus::Ready
+                || r.snapshot.user.as_ref().is_none_or(|u| u.id != account)
+            {
+                drop(r);
                 let _ = window.destroy();
                 return Err("会话已变化，请重试".into());
             }
             let mut target = PortalTarget::new(
-                epoch,
-                account,
-                String::new(),
-                String::new(),
-                PortalKind::Task,
+                epoch, account, String::new(), String::new(), PortalKind::Task,
             );
             target.already_submitted = true;
             r.quiz_windows.insert(label.clone(), target);
         }
-        window
-            .navigate("https://www.uooc.net.cn/home".parse().unwrap())
-            .map_err(|_| "无法打开官方网页".into())
+        #[cfg(not(target_os = "android"))]
+        if window.navigate(OFFICIAL_HOME.parse().unwrap()).is_err() {
+            self.runtime.lock().unwrap().quiz_windows.remove(&label);
+            let _ = window.destroy();
+            return Err("无法打开官方网页".into());
+        }
+        Ok(())
     }
 
     pub async fn task_portal(
@@ -2730,7 +2757,7 @@ impl Service {
         .title("UOOC 官方试卷/任务页面")
         .initialization_script(PORTAL_BRIDGE);
         #[cfg(not(target_os = "android"))]
-        let builder = builder.user_agent(user_agent::DESKTOP);
+        let builder = desktop_browser(builder, parent.app_handle(), &label);
         #[cfg(target_os = "android")]
         let builder = builder
             .activity_name("FeatureActivity")

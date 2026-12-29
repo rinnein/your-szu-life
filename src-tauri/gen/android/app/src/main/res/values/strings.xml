@@ -2,5 +2,7 @@
     <string name="app_name">"泥深"</string>
     <string name="main_activity_title">"泥深"</string>
     <string name="browser_back">返回上一级</string>
+    <string name="browser_previous">网页后退</string>
+    <string name="browser_next">网页前进</string>
     <string name="browser_refresh">刷新页面</string>
 </resources>

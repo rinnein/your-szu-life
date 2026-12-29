@@ -72,7 +72,9 @@ Tauri 2 应用组合根（src-tauri/src/app.rs）
 | 设置、外观、权限、存储 | `src/SettingsPage.tsx`、`src/*Settings.tsx` | `szu-core/src/settings/`、`appearance/`、`permissions/`、`storage/`、`preferences/` | `settings.rs`、`appearance.rs` |
 | 公告、更新、贡献者 | `src/app-content/`、`src/AboutPage.tsx` | `szu-app-content/`、`szu-download/` | `app_content.rs` |
 
-UOOC 课程列表与题库同步共用 `szu-uooc/src/uooc/model.rs` 的 `is_active_course`。状态 34 保留至结课后一个自然月（北京时间，含截止日），按复习模式处理。
+UOOC 课程列表与题库同步共用 `szu-uooc/src/uooc/model.rs` 的 `is_active_course`。状态 34 保留至结课后一个自然月（北京时间，含截止日），按复习模式处理。独立官网窗口见同目录 `mod.rs` 的 `open_official_site`。
+
+选课的“打开学校官网”入口见 `szu-enrollment/src/enrollment/official.rs`。网费入口见 `szu-core/src/campus_payments/service.rs`，登录遮罩及接管逻辑见同目录 `page.js`，`vp test` 通过 `vite.config.ts` 显式收集其 `page.test.js`。网费、选课和 UOOC 共用桌面工具栏 `szu-core/src/official_browser.rs` 与 `official_bridge.js`，Android 复用 `NativeWebViewChrome.kt`，返回约定见 [frontend.md](frontend.md)。
 
 ## 3. Rust workspace：crate 地图
 

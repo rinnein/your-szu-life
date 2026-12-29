@@ -47,6 +47,10 @@
 - 单 WebView 内打开网费 fallback 页面时使用 `location.replace()`；不要通过 `location.href` 或普通链接额外堆积 WebView history。
 - 需要独立生命周期、取消任务或对应 Android Activity 的外部/门户页面，使用独立 `WebviewWindow` / `FeatureActivity`；关闭后应回到其父逻辑页面并清理关联任务。
 
+UOOC 独立官网窗口在 Android 通过已就绪的父窗口恢复共享会话，再由 `FeatureActivity` 首次加载官网。桌面端在子窗口恢复会话后导航。选课官网和 UOOC 的桌面官网、登录、测验和试卷窗口共用 `szu_core::official_browser::desktop_browser` 注入的 `official_bridge.js`。返回应用通过专用 URL 拦截，仅关闭对应子窗口，不向远程页面开放 IPC。Android 在 UOOC HTTPS 域名、选课直连 `bkxk.szu.edu.cn` 和 HTTPS WebVPN 选课域名 `bkxk.webvpn.szu.edu.cn` 下复用 `NativeWebViewChrome`，不重复注入。两端仅工具栏的网页前进和后退操作网页历史，退出仍走原生窗口或 Activity 返回。
+
+网费窗口复用 `official_bridge.js`，保留 `campus_payments/service.rs` 的导航拦截，使工具栏退出和原有本地返回链接都经过 `close_portal` 清理会话。桌面自动登录期间保留遮罩与手动接管，切换手动模式后在状态栏内显示共享工具栏。网费脚本的离线回归测试随 `vp test` 一起运行。Android 仅为网费源 `https://self.szu.edu.cn` 增加网页历史按钮，继续使用原生返回和刷新。
+
 ### 返回入口
 
 - 桌面窗口关闭、Android 系统返回键、应用内页面返回按钮必须调用同一套逻辑返回桥接，保持行为一致。

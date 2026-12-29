@@ -140,6 +140,8 @@ pub async fn open(
     )
     .title("学校官方选课系统")
     .initialization_script(&script(&data).map_err(|e| e.message)?);
+    #[cfg(not(target_os = "android"))]
+    let builder = szu_core::official_browser::desktop_browser(builder, &service.app, &label);
     #[cfg(target_os = "android")]
     let builder = builder
         .activity_name("FeatureActivity")

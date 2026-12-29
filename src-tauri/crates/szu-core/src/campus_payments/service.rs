@@ -30,6 +30,14 @@ pub fn local_return_url(window: &WebviewWindow) -> Result<Url, String> {
     Ok(current)
 }
 
+fn is_portal_return(url: &Url, expected: &Url) -> bool {
+    #[cfg(not(target_os = "android"))]
+    if url.as_str() == crate::official_browser::OFFICIAL_RETURN {
+        return true;
+    }
+    url == expected
+}
+
 pub fn open(parent: WebviewWindow) -> Result<(), String> {
     let return_url = local_return_url(&parent)?;
     let app = parent.app_handle();
@@ -61,7 +69,7 @@ pub fn open(parent: WebviewWindow) -> Result<(), String> {
         )
         .title("官方网费服务")
         .on_navigation(move |url| {
-            if url == &expected_return {
+            if is_portal_return(url, &expected_return) {
                 let app = return_app.clone();
                 let label = return_label.clone();
                 // Never re-enter Android's synchronous WebView API on its UI callback.
@@ -70,6 +78,9 @@ pub fn open(parent: WebviewWindow) -> Result<(), String> {
             }
             true
         });
+        // 保留网费自己的导航回调，两种返回入口都必须先清理登录任务。
+        #[cfg(not(target_os = "android"))]
+        let builder = builder.initialization_script(crate::official_browser::OFFICIAL_BRIDGE);
         #[cfg(target_os = "android")]
         let builder = builder
             .activity_name("FeatureActivity")
@@ -619,4 +630,15 @@ fn android_apply_action(window: &Webview, generation: u64, url: Url, action: Act
             });
         }
     }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+#[test]
+fn network_fee_only_intercepts_exact_return_destinations() {
+    let parent = Url::parse("http://tauri.localhost/life/campus-payments").unwrap();
+    let close = Url::parse(crate::official_browser::OFFICIAL_RETURN).unwrap();
+    assert!(is_portal_return(&parent, &parent));
+    assert!(is_portal_return(&close, &parent));
+    assert!(!is_portal_return(&close.join("?other").unwrap(), &parent));
+    assert!(!is_portal_return(&Url::parse(PORTAL_URL).unwrap(), &parent));
 }

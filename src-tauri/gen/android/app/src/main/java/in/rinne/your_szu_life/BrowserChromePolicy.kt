@@ -70,3 +70,13 @@ internal fun relativeLuminance(argb: Int): Double {
 
 /** 浅色底上系统栏图标取深色（`isAppearanceLightStatusBars = true`）。 */
 internal fun isLightSurface(argb: Int): Boolean = relativeLuminance(argb) > 0.5
+
+// 只展示域名，不把登录重定向参数带进工具栏。
+internal fun officialBrowserHost(url: String?): String? {
+  val origin = applicationOrigin(url) ?: return null
+  if (origin == "https://self.szu.edu.cn") return "self.szu.edu.cn"
+  if (origin == "http://bkxk.szu.edu.cn" || origin == "https://bkxk.szu.edu.cn" ||
+    origin == "https://bkxk.webvpn.szu.edu.cn") return origin.substringAfter("://")
+  if (!origin.startsWith("https://")) return null
+  return origin.removePrefix("https://").takeIf { it == "uooc.net.cn" || it.endsWith(".uooc.net.cn") }
+}

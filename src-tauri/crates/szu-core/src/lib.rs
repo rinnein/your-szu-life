@@ -9,6 +9,8 @@
 
 #![recursion_limit = "512"]
 
+#[cfg(not(target_os = "android"))]
+pub mod official_browser;
 pub mod activity;
 pub mod analytics;
 pub mod app_paths;

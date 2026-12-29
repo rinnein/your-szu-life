@@ -145,6 +145,16 @@ export default function networkFeePage(options) {
         manual.type = "button";
         manual.textContent = "手动操作";
         section.append(back, title, manual, message, hint);
+        // 桌面共用官网工具栏。自动登录期间只保留遮罩内的返回和接管入口。
+        const browser = window.__SZU_OFFICIAL_BROWSER__;
+        const browserRow = document.createElement("div");
+        if (browser instanceof HTMLElement && browser.id === "szu-official-browser") {
+          browserRow.style.cssText = "grid-column:1/-1;grid-row:1;justify-self:center";
+          browserRow.hidden = true;
+          browser.setAttribute("data-embedded", "");
+          browserRow.append(browser);
+          section.append(browserRow);
+        }
         shadow.append(style, section);
         root.appendChild(toolbar);
         documentContext.toolbar = toolbar;
@@ -266,7 +276,7 @@ export default function networkFeePage(options) {
             if (originalFocus?.isConnected && originalFocus !== document.body) {
               originalFocus.focus({ preventScroll: true });
             } else {
-              (nativeToolbar ? section : back).focus({ preventScroll: true });
+              (back.hidden ? section : back).focus({ preventScroll: true });
             }
           }
         };
@@ -299,6 +309,13 @@ export default function networkFeePage(options) {
               (automatic
                 ? "inset:0px!important;overflow:auto!important;overscroll-behavior:contain!important;background:rgba(20,24,45,.48)!important;"
                 : "inset:0px 0px auto!important;");
+            if (browserRow.parentNode) {
+              browserRow.hidden = automatic;
+              back.hidden = title.hidden = !automatic;
+              message.style.gridColumn = automatic ? "" : "1/-1";
+              section.style.padding = automatic ? "" : "8px";
+              section.style.textAlign = automatic ? "" : "center";
+            }
             hint.hidden = !automatic;
             manual.hidden = !automatic;
             section.setAttribute("role", automatic ? "dialog" : "region");
@@ -428,6 +445,7 @@ export default function networkFeePage(options) {
           window.removeEventListener("pagehide", invalidate);
           for (const type of blockedEvents)
             document.removeEventListener(type, blockInteraction, true);
+          if (browserRow.parentNode) browser.removeAttribute("data-embedded");
           toolbar.remove();
         };
         syncLayout();
