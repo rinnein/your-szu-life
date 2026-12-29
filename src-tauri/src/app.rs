@@ -159,15 +159,15 @@ pub(crate) fn run() {
             // 旧的内部存储日志/模型要先搬到新位置，再初始化日志与模型服务。
             szu_core::migrations::storage::migrate_legacy_storage(app.handle());
             szu_core::logging::initialize(app.handle());
-            if szu_core::analytics::app_key().is_empty() {
-                log::info!("未配置 Aptabase App Key，匿名统计已关闭");
-            } else {
-                szu_core::analytics::track(app.handle(), "app_started", None);
-            }
             // 端口分配器的通知需要在任意调用点推送到前端，先把句柄存下来。
             szu_core::ports::initialize(app.handle());
             if let Err(error) = szu_core::storage::initialize(app.handle()) {
                 log::error!("凭据存储初始化失败: {error}");
+            }
+            if szu_core::analytics::app_key().is_empty() {
+                log::info!("未配置 Aptabase App Key，匿名统计已关闭");
+            } else {
+                szu_core::analytics::track(app.handle(), "app_started", None);
             }
             // 必须在任何 HTTP 客户端被构建之前：代理设置以进程级缓存决定所有出网策略。
             if let Err(error) = szu_core::netproxy::initialize(app.handle()) {
@@ -363,6 +363,7 @@ pub(crate) fn run() {
             szu_core::startup::commands::save_startup_settings,
             szu_core::analytics::commands::get_analytics_settings,
             szu_core::analytics::commands::save_analytics_settings,
+            szu_core::analytics::commands::track_analytics_event,
             szu_todos::todos::commands::subscribe_todos,
             szu_todos::todos::commands::refresh_todos,
             szu_core::netproxy::commands::get_proxy_settings,

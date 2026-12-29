@@ -271,6 +271,7 @@ permissions = [
   "allow-set-application-focus",
   "allow-get-analytics-settings",
   "allow-save-analytics-settings",
+  "allow-track-analytics-event",
   "allow-subscribe-todos",
   "allow-refresh-todos",
   "allow-subscribe-timetable",

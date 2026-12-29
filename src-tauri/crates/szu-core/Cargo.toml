@@ -55,6 +55,9 @@ netdev = { workspace = true }
 keyring = { workspace = true }
 ssid = { workspace = true }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_os = "freebsd"))'.dependencies]
+machine-uid = { workspace = true }
+
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = { workspace = true }
 keyring-core = { workspace = true }

@@ -12,6 +12,8 @@ pub mod db;
 pub const APPEARANCE: &str = "appearance";
 pub const NOTIFICATIONS: &str = "notifications";
 pub const ANALYTICS_ENABLED: &str = "analytics.enabled";
+/// 系统设备指纹不可用时的匿名安装 ID 回退种子（随机 UUID，仅本机）。
+pub const ANALYTICS_FALLBACK_ID: &str = "analytics.fallback_id";
 pub const MCP_ENABLED: &str = "mcp.enabled";
 pub const MCP_PORT: &str = "mcp.port";
 pub const LOG_LEVEL: &str = "logging.level";

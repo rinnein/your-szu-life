@@ -49,6 +49,38 @@ fn meaningful(raw: &str) -> Option<String> {
     Some(name.to_owned())
 }
 
+/// 当前平台可用的设备指纹：桌面取 OS machine id，Android 取 `Settings.Secure.ANDROID_ID`。
+///
+/// 返回 `None` 表示当前环境拿不到（调用方应回退到持久化的随机安装 ID）。
+pub fn machine_fingerprint() -> Option<String> {
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "freebsd"
+    ))]
+    {
+        machine_uid::get()
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    }
+    #[cfg(target_os = "android")]
+    {
+        android_id()
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "freebsd",
+        target_os = "android"
+    )))]
+    {
+        None
+    }
+}
+
 /// 组合 Android 的厂商与型号；型号已包含厂商前缀时只保留型号。
 #[cfg(any(target_os = "android", test))]
 fn combine_model(manufacturer: Option<String>, model: Option<String>) -> Option<String> {
@@ -78,6 +110,59 @@ fn android_model() -> Option<String> {
         let model = static_string(&mut environment, "MODEL");
         let manufacturer = static_string(&mut environment, "MANUFACTURER");
         combine_model(manufacturer, model)
+    }));
+    result.ok().flatten()
+}
+
+#[cfg(target_os = "android")]
+fn android_id() -> Option<String> {
+    use jni::objects::{JObject, JString, JValue};
+    use jni::JavaVM;
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let context = ndk_context::android_context();
+        let vm = unsafe { JavaVM::from_raw(context.vm().cast()) }.ok()?;
+        let mut environment = vm.attach_current_thread().ok()?;
+        let context_object = unsafe { JObject::from_raw(context.context().cast()) };
+        let value = (|| -> Option<String> {
+            let resolver = environment
+                .call_method(
+                    &context_object,
+                    "getContentResolver",
+                    "()Landroid/content/ContentResolver;",
+                    &[],
+                )
+                .ok()?
+                .l()
+                .ok()?;
+            let key = environment.new_string("android_id").ok()?;
+            let value = environment
+                .call_static_method(
+                    "android/provider/Settings$Secure",
+                    "getString",
+                    "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(&resolver), JValue::Object(&key)],
+                )
+                .ok()?
+                .l()
+                .ok()?;
+            if value.is_null() {
+                return None;
+            }
+            let string = JString::from(value);
+            let value: String = environment.get_string(&string).ok()?.into();
+            let value = value.trim().to_owned();
+            if value.is_empty() || value == "9774d56d682e549c" {
+                None
+            } else {
+                Some(value)
+            }
+        })();
+        if environment.exception_check().unwrap_or(false) {
+            let _ = environment.exception_clear();
+        }
+        std::mem::forget(context_object);
+        value
     }));
     result.ok().flatten()
 }

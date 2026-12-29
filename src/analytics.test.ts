@@ -2,10 +2,8 @@
 
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { invoke } from "@tauri-apps/api/core";
-import { trackEvent } from "@aptabase/tauri";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("@aptabase/tauri", () => ({ trackEvent: vi.fn() }));
 
 async function loadAnalytics() {
   return import("./analytics");
@@ -24,26 +22,34 @@ describe("analytics wrapper", () => {
     await Promise.resolve();
 
     expect(invoke).not.toHaveBeenCalled();
-    expect(trackEvent).not.toHaveBeenCalled();
   });
 
   it("sends events when the persisted setting is enabled", async () => {
     (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
-    vi.mocked(invoke).mockResolvedValue({ enabled: true });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_analytics_settings") return { enabled: true };
+      return undefined;
+    });
 
     const analytics = await loadAnalytics();
     await analytics.initializeAnalytics();
     analytics.trackAnalytics("screen_view", { route: "/study/uooc" });
 
     await vi.waitFor(() => {
-      expect(trackEvent).toHaveBeenCalledWith("screen_view", { route: "/study/uooc" });
+      expect(invoke).toHaveBeenCalledWith("track_analytics_event", {
+        name: "screen_view",
+        props: { route: "/study/uooc" },
+      });
     });
     expect(invoke).toHaveBeenCalledWith("get_analytics_settings");
   });
 
   it("stops sending after the user disables analytics", async () => {
     (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
-    vi.mocked(invoke).mockResolvedValue({ enabled: true });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_analytics_settings") return { enabled: true };
+      return undefined;
+    });
 
     const analytics = await loadAnalytics();
     await analytics.initializeAnalytics();
@@ -52,7 +58,7 @@ describe("analytics wrapper", () => {
 
     await Promise.resolve();
     await Promise.resolve();
-    expect(trackEvent).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith("track_analytics_event", expect.anything());
   });
 
   it("fails closed when the setting cannot be read", async () => {
@@ -65,6 +71,6 @@ describe("analytics wrapper", () => {
 
     await Promise.resolve();
     await Promise.resolve();
-    expect(trackEvent).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith("track_analytics_event", expect.anything());
   });
 });

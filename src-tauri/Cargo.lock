@@ -9730,6 +9730,7 @@ dependencies = [
  "keyring",
  "keyring-core",
  "log",
+ "machine-uid",
  "md-5",
  "ndk-context",
  "netdev",

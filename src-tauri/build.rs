@@ -512,6 +512,7 @@ fn main() {
             "consume_dorm_login_failure_notice",
             "get_analytics_settings",
             "save_analytics_settings",
+            "track_analytics_event",
         ]),
     ))
     .expect("failed to build Tauri ACL metadata");
