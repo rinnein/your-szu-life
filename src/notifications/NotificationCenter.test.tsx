@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { onAction } from "@tauri-apps/plugin-notification";
 import { toast } from "../ui";
@@ -21,6 +22,7 @@ vi.mock("@tanstack/react-router", () => ({
   useRouter: () => router,
 }));
 
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/plugin-notification", () => ({ onAction: vi.fn() }));
 
@@ -41,6 +43,7 @@ describe("NotificationCenter", () => {
     eventCallback = null;
     actionCallback = null;
 
+    vi.mocked(invoke).mockResolvedValue(null);
     vi.mocked(listen).mockImplementation(async (eventName: string, cb: any) => {
       if (eventName === "app://in-app-notification") eventCallback = cb;
       return () => undefined;
@@ -65,6 +68,17 @@ describe("NotificationCenter", () => {
       expect(actionCallback).not.toBeNull();
     });
   }
+
+  it("consumes a pending notification activation route on mount", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) =>
+      command === "take_pending_notification_activation"
+        ? "/study/uooc?tab=courses&course=42"
+        : null,
+    );
+    render(<NotificationCenter />);
+
+    await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/study/uooc?tab=courses&course=42"));
+  });
 
   it("shows an info snackbar and navigates from its action", async () => {
     await renderCenter();

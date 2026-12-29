@@ -9761,6 +9761,8 @@ dependencies = [
  "uuid",
  "wallpaper",
  "webkit2gtk",
+ "windows 0.62.2",
+ "windows-core",
  "windows-sys 0.101.0",
  "zbus 5.19.1",
 ]

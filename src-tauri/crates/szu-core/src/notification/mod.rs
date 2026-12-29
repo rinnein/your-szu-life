@@ -10,6 +10,8 @@ use tauri::{
 pub mod commands;
 pub mod model;
 pub mod settings;
+#[cfg(target_os = "windows")]
+mod windows;
 
 pub use model::TodoKind;
 
@@ -80,6 +82,53 @@ impl NotificationPayload {
 }
 
 static FRONTEND_FOCUSED: AtomicBool = AtomicBool::new(true);
+#[cfg(target_os = "windows")]
+static PENDING_ACTIVATION: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "windows")]
+fn pending_activation() -> &'static std::sync::Mutex<Option<String>> {
+    PENDING_ACTIVATION.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// 取出并清空最近一次通过系统通知激活的页面路由。
+#[cfg(target_os = "windows")]
+pub fn take_pending_notification_activation() -> Option<String> {
+    pending_activation()
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.take())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn take_pending_notification_activation() -> Option<String> {
+    None
+}
+
+/// 系统通知（正文或动作按钮）被点击时调用：唤回主窗口并记录待跳转路由。
+#[cfg(target_os = "windows")]
+pub(super) fn deliver_activation(app: &AppHandle, arguments: &str) {
+    use tauri::{Emitter, Manager};
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    let route = arguments.trim();
+    if !route.starts_with('/') {
+        return;
+    }
+    if let Ok(mut pending) = pending_activation().lock() {
+        *pending = Some(route.to_owned());
+    }
+    let _ = app.emit("app://notification-activation", ());
+}
+
+/// Windows 启动时注册 AUMID/COM 激活服务（必须在应用 setup 阶段调用一次）。
+#[cfg(target_os = "windows")]
+pub fn initialize_windows(app: AppHandle) {
+    windows::initialize(app);
+}
 
 pub fn set_foreground_focused(focused: bool) {
     FRONTEND_FOCUSED.store(focused, Ordering::SeqCst);
@@ -119,34 +168,47 @@ pub fn notify<R: Runtime>(app: &AppHandle<R>, payload: NotificationPayload) {
         return;
     }
 
-    use tauri_plugin_notification::NotificationExt;
-    let mut builder = app
-        .notification()
-        .builder()
-        .title(&payload.title)
-        .body(&payload.body);
+    #[cfg(target_os = "windows")]
+    {
+        if let Err(error) = windows::show(app, &payload) {
+            log::warn!("发送系统通知失败（{}）: {error}", payload.title);
+        }
+        return;
+    }
 
-    if let Some(id) = payload.id {
-        builder = builder.id(id);
-    }
-    if let Some(action_type) = &payload.action_type_id {
-        builder = builder.action_type_id(action_type);
-    }
-    if payload.auto_cancel.unwrap_or(false) {
-        builder = builder.auto_cancel();
-    }
-    if let Some(extra) = &payload.extra {
-        if let Some(map) = extra.as_object() {
-            for (k, v) in map {
-                builder = builder.extra(k, v.clone());
+    #[cfg(not(target_os = "windows"))]
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let mut builder = app
+            .notification()
+            .builder()
+            .title(&payload.title)
+            .body(&payload.body);
+
+        if let Some(id) = payload.id {
+            builder = builder.id(id);
+        }
+        if let Some(action_type) = &payload.action_type_id {
+            builder = builder.action_type_id(action_type);
+        }
+        if payload.auto_cancel.unwrap_or(false) {
+            builder = builder.auto_cancel();
+        }
+        if let Some(extra) = &payload.extra {
+            if let Some(map) = extra.as_object() {
+                for (k, v) in map {
+                    builder = builder.extra(k, v.clone());
+                }
             }
         }
-    }
-    if let Some(route) = &payload.route {
-        builder = builder.extra("route", route.clone());
-    }
+        if let Some(route) = &payload.route {
+            builder = builder.extra("route", route.clone());
+        }
 
-    let _ = builder.show();
+        if let Err(error) = builder.show() {
+            log::warn!("发送系统通知失败（{}）: {error}", payload.title);
+        }
+    }
 }
 
 pub fn init<R: Runtime>() -> impl Plugin<R> {

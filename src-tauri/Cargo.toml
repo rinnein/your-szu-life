@@ -108,6 +108,9 @@ netdev = "0.48"
 machine-uid = "0.6"
 # Linux 通知/门户状态查询（权限中心、桌面权限状态）。
 zbus = "5"
+# Windows Toast/COM 通知激活（直接使用 WinRT + COM，不经 Tauri 通知插件的桌面端路径）。
+windows = "0.62"
+windows-core = "0.62"
 # 设备自组网：进程内链接 EasyTier 核心，no-tun 模式不创建 TUN 设备、不依赖
 # Android VpnService；对等设备之间的 TCP 走 `ffi-dataplane` 的用户态数据面。
 # 固定在 2.7.2 的 tag 上，升级时需要重新核对 `mesh` 模块用到的 API。
@@ -172,7 +175,7 @@ soup3 = "0.9"
 gtk = "0.19"
 # 系统代理探测直接在进程内读注册表（netproxy/windows.rs）。起 `reg query`
 # 子进程会在 GUI 子系统下闪控制台窗口，因此这里只要注册表 API 的 feature。
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Registry"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_UI_Shell"] }
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 # 开机自启：插件内部按平台写 XDG autostart / 用户 Run 注册表；Linux 下优先读取
 # `$APPIMAGE`，AppImage 挂载点变化后重启仍能指向真实镜像。

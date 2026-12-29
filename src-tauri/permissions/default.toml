@@ -269,6 +269,7 @@ permissions = [
   "allow-get-notification-settings",
   "allow-save-notification-settings",
   "allow-set-application-focus",
+  "allow-take-pending-notification-activation",
   "allow-get-analytics-settings",
   "allow-save-analytics-settings",
   "allow-track-analytics-event",

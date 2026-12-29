@@ -159,6 +159,8 @@ pub(crate) fn run() {
             // 旧的内部存储日志/模型要先搬到新位置，再初始化日志与模型服务。
             szu_core::migrations::storage::migrate_legacy_storage(app.handle());
             szu_core::logging::initialize(app.handle());
+            #[cfg(target_os = "windows")]
+            szu_core::notification::initialize_windows(app.handle().clone());
             // 端口分配器的通知需要在任意调用点推送到前端，先把句柄存下来。
             szu_core::ports::initialize(app.handle());
             if let Err(error) = szu_core::storage::initialize(app.handle()) {
@@ -240,6 +242,14 @@ pub(crate) fn run() {
                 // 待办快照变化时刷新托盘菜单。`szu-todos` 是独立 crate，不能反向
                 // 依赖 desktop，因此由 app 层注册回调。
                 szu_todos::todos::set_tray_updater(crate::desktop::update_todo_menu);
+                // 点击系统通知时把可能收纳在托盘/最小化的主窗口唤回前台。
+                use tauri_plugin_notification::NotificationExt;
+                let focus_app = app.handle().clone();
+                if let Err(error) = app.notification().on_action(move |_| {
+                    crate::desktop::focus_main_window(&focus_app);
+                }) {
+                    log::warn!("注册通知点击聚焦处理失败: {error}");
+                }
             }
             if let Err(error) = crate::mcp::initialize(app.handle()) {
                 log::error!("MCP 本地服务启动失败: {error}");
@@ -356,6 +366,7 @@ pub(crate) fn run() {
             szu_core::notification::commands::get_notification_settings,
             szu_core::notification::commands::save_notification_settings,
             szu_core::notification::commands::set_application_focus,
+            szu_core::notification::commands::take_pending_notification_activation,
             szu_core::permissions::commands::get_permission_states,
             szu_core::permissions::commands::request_permissions,
             szu_core::permissions::commands::open_permission_settings,

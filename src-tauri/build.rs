@@ -442,6 +442,7 @@ fn main() {
             "get_notification_settings",
             "save_notification_settings",
             "set_application_focus",
+            "take_pending_notification_activation",
             "subscribe_todos",
             "refresh_todos",
             "subscribe_timetable",

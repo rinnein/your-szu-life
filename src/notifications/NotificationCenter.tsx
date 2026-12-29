@@ -1,4 +1,5 @@
 import { useCallback, useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useRouter } from "@tanstack/react-router";
 import type { ActionPerformed } from "@tauri-apps/plugin-notification";
@@ -43,6 +44,17 @@ export function NotificationCenter() {
     [navigation, router],
   );
 
+  const consumePendingActivation = useCallback(async () => {
+    try {
+      const route = await invoke<string | null>("take_pending_notification_activation");
+      if (typeof route === "string" && route.startsWith("/")) {
+        navigate(route);
+      }
+    } catch {
+      // 读取待处理激活失败不影响其它通知。
+    }
+  }, [navigate]);
+
   const openFromNotification = useCallback(
     (event: ActionPerformed) => {
       const extra = event.notification?.extra ?? {};
@@ -68,6 +80,14 @@ export function NotificationCenter() {
     const stops: (() => void)[] = [];
 
     if ("__TAURI_INTERNALS__" in window) {
+      // Windows Toast 的点击由 Rust 侧 COM 激活服务统一处理；消费挂起的路由。
+      void consumePendingActivation();
+      void listen<string>("app://notification-activation", () => {
+        void consumePendingActivation();
+      }).then((stop) => {
+        if (active) stops.push(stop);
+        else stop();
+      });
       void listen<InAppNotificationPayload>("app://in-app-notification", (event) => {
         const payload = event.payload;
         if (!payload?.title) return;
@@ -100,7 +120,7 @@ export function NotificationCenter() {
       active = false;
       stops.forEach((stop) => stop());
     };
-  }, [navigate, openFromNotification]);
+  }, [navigate, openFromNotification, consumePendingActivation]);
 
   return null;
 }
