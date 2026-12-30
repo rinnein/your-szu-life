@@ -38,6 +38,8 @@ soup3 = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# 验证码基准测试依赖 runtime 的测试态 `store()`。
+szu-runtime = { path = "../szu-runtime", features = ["testing"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { workspace = true }

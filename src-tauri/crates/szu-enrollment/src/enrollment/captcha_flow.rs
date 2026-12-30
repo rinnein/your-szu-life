@@ -7,12 +7,14 @@ use super::{
 };
 use base64::Engine;
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 struct Challenge {
     id: String,
     client: Client,
     token: String,
     bytes: Vec<u8>,
+    prepared: Arc<Mutex<Option<captcha::Prepared>>>,
 }
 #[derive(Default)]
 pub struct Flow {
@@ -112,6 +114,7 @@ impl Service {
             client: c,
             token,
             bytes,
+            prepared: Arc::new(Mutex::new(None)),
         });
         Ok(json!({"status":"challenge","challengeId":id,"image":image,"revision":revision}))
     }
@@ -142,7 +145,20 @@ impl Service {
                 return Ok(cancelled());
             }
         }
-        let result = captcha::recognize_next(&challenge.bytes, points);
+        let result = {
+            let mut cache = challenge.prepared.lock().unwrap();
+            match cache.as_mut() {
+                Some(prepared) => prepared.recognize_next(points),
+                None => match captcha::Prepared::new(&challenge.bytes) {
+                    Ok(mut prepared) => {
+                        let result = prepared.recognize_next(points);
+                        *cache = Some(prepared);
+                        result
+                    }
+                    Err(error) => Err(error),
+                },
+            }
+        };
         if !self.valid_captcha_client(&challenge.client) {
             return Ok(cancelled());
         }
@@ -244,6 +260,7 @@ mod tests {
                 client,
                 token: "synthetic".into(),
                 bytes: vec![],
+                prepared: Arc::new(Mutex::new(None)),
             }),
         };
         assert!(f.take(0, "c").is_none());
