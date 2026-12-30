@@ -289,7 +289,11 @@ export default function PatrolPage() {
   ).length;
 
   const openCourse = (entry: CourseEntry) => {
-    const semesterName = snapshot?.semesters.find((s) => s.id === activeSemester)?.name ?? "";
+    const semesterId = entry.course.yearSemesterId || activeSemester;
+    const semesterName =
+      entry.course.yearSemesterName?.trim() ||
+      snapshot?.semesters.find((s) => s.id === semesterId)?.name ||
+      "";
     void navigation.push(
       `/study/patrol/course?courseId=${encodeURIComponent(entry.course.id)}` +
         `&course=${encodeURIComponent(entry.course.name)}` +

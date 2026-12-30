@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { invoke } from "@tauri-apps/api/core";
@@ -371,5 +371,7 @@ describe("PatrolPage", () => {
       "jxxk_list_courses",
       expect.objectContaining({ yearSemesterId: "" }),
     );
+    fireEvent.click(screen.getByText("数据结构"));
+    await waitFor(() => expect(router.state.location.search.semesterName).toBe("2026-2027-1"));
   });
 });
