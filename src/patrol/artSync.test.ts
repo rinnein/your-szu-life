@@ -45,6 +45,17 @@ describe("artSync 卡顿隔离", () => {
 });
 
 describe("artSync 与 ArtPlayer 的插件约定", () => {
+  it("暂停在起点时新机位继承倍速并保持暂停", () => {
+    const first = join("start");
+    first.video.playbackRate = 2;
+    first.video.dispatchEvent(new Event("ratechange"));
+    const second = join("start");
+    expect(second.video.playbackRate).toBe(2);
+    expect(second.art.play).not.toHaveBeenCalled();
+    first.destroy();
+    second.destroy();
+  });
+
   it("插件函数被调用即完成挂载，暂停会同步到其它画面", () => {
     const first = join("g2");
     const second = join("g2");

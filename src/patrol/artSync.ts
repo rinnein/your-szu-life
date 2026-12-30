@@ -100,7 +100,13 @@ export function createSyncPlugin(groupId: string): (art: Artplayer) => { name: s
     state.members.add(art);
     state.master = pickMaster(state);
 
-    const follow = (time: number, playing: boolean) => {
+    const join = () => {
+      if (video.playbackRate !== state.rate) {
+        video.playbackRate = state.rate;
+      }
+      // 起点也要继承倍速，但此时还没有可用于定位的有效进度。
+      if (state.time <= 0.2) return false;
+      const { time, playing } = state;
       if (Math.abs(video.currentTime - time) > 0.35) {
         video.currentTime = time;
       }
@@ -109,15 +115,6 @@ export function createSyncPlugin(groupId: string): (art: Artplayer) => { name: s
       } else if (!playing && !video.paused) {
         art.pause();
       }
-      if (video.playbackRate !== state.rate) {
-        video.playbackRate = state.rate;
-      }
-    };
-
-    // 新实例向已有进度看齐。
-    const join = () => {
-      if (state.time <= 0.2) return false;
-      follow(state.time, state.playing);
       return true;
     };
     join();
