@@ -1,3 +1,4 @@
+import { periodClock, clockLabel, type ClockRange } from "../timetable/periods";
 export type Mode = "campus" | "webvpn";
 export type Gear = "low" | "medium" | "high" | "ultra";
 export type Course = {
@@ -190,6 +191,7 @@ export function academicStatus(row: Record<string, unknown> | undefined) {
   return "学业状态未知";
 }
 export type Slot = {
+  clock?: ClockRange;
   day: number;
   start: number;
   end: number;
@@ -204,9 +206,7 @@ export function timetable(
   const courses = [
     ...selected.map((course) => ({ course, pending: false })),
     ...tasks
-      .filter(
-        (t) => t.enabled && t.phase !== "completed" && !selected.some((c) => c.id === t.course.id),
-      )
+      .filter((t) => t.phase !== "completed" && !selected.some((c) => c.id === t.course.id))
       .map((t) => ({ course: t.course, pending: true })),
   ];
   const slots: Slot[] = [];
@@ -214,11 +214,19 @@ export function timetable(
   for (const { course, pending } of courses) {
     let found = false;
     const pattern =
-      /((?:\d{1,2}(?:\s*[-–—~～至]\s*\d{1,2})?周(?:\s*[（(][单双][）)])?\s*[,，、]?\s*)+)?((?:星期|周)[一二三四五六日天](?:\s*[,，、/&和及]\s*(?:(?:星期|周))?[一二三四五六日天])*)\s*第?\s*(\d{1,2})(?:\s*[-–—~～至]\s*(\d{1,2}))?\s*节/g;
+      /((?:\d{1,2}(?:\s*[-–—~～至]\s*\d{1,2})?周(?:\s*[（(][单双][）)])?\s*[,，、]?\s*)+)?((?:星期|周)[一二三四五六日天](?:\s*[,，、/&和及]\s*(?:(?:星期|周))?[一二三四五六日天])*)\s*(?:第?\s*(\d{1,2})(?:\s*[-–—~～至]\s*(\d{1,2}))?\s*节)?(?:\s*[（(]?\s*(\d{1,2})[:：](\d{2})\s*[-–—~～至]\s*(\d{1,2})[:：](\d{2}))?/g;
     for (const m of course.schedule.matchAll(pattern)) {
-      const start = Number(m[3]),
-        end = Number(m[4] ?? m[3]);
-      if (start < 1 || end > 14 || end < start) continue;
+      const start = Number(m[3] ?? 0),
+        end = Number(m[4] ?? start);
+      const clock: ClockRange | undefined = m[5]
+        ? [Number(m[5]) * 60 + Number(m[6]), Number(m[7]) * 60 + Number(m[8])]
+        : undefined;
+      if (
+        clock
+          ? Number(m[6]) >= 60 || Number(m[8]) >= 60 || clock[1] >= 1440 || clock[0] >= clock[1]
+          : start < 1 || end < start
+      )
+        continue;
       const weeks: number[] = [];
       if (m[1]) {
         for (const w of m[1].matchAll(
@@ -240,6 +248,7 @@ export function timetable(
           day: Math.min(7, "一二三四五六日天".indexOf(dayName) + 1),
           start,
           end,
+          clock,
           weeks,
           course,
           pending,
@@ -250,12 +259,25 @@ export function timetable(
   }
   return { slots, unscheduled };
 }
+export function overlapLabel(a: Slot, b: Slot) {
+  if (a.clock || b.clock) {
+    const x = a.clock ?? periodClock(a.start, a.end),
+      y = b.clock ?? periodClock(b.start, b.end);
+    if (!x || !y) return "";
+    const from = Math.max(x[0], y[0]),
+      to = Math.min(x[1], y[1]);
+    return from < to ? clockLabel([from, to]) : "";
+  }
+  const from = Math.max(a.start, b.start),
+    to = Math.min(a.end, b.end);
+  return from <= to ? String(from) + "–" + to + "节" : "";
+}
+
 export function conflicts(a: Slot, b: Slot) {
   return (
     a.course.id !== b.course.id &&
     a.day === b.day &&
-    a.start <= b.end &&
-    b.start <= a.end &&
+    !!overlapLabel(a, b) &&
     a.weeks.some((w) => b.weeks.includes(w))
   );
 }

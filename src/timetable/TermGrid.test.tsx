@@ -18,9 +18,9 @@ const courses: SemesterCourse[] = [
   },
 ];
 
-describe("TermGrid", () => {
-  afterEach(cleanup);
+afterEach(cleanup);
 
+describe("TermGrid", () => {
   it("renders the eHall fixed timetable as a weekday grid", () => {
     render(<TermGrid courses={courses} message="" fetchedAtMs={Date.now()} />);
     expect(screen.getByText("编译原理")).toBeInTheDocument();
@@ -39,4 +39,20 @@ describe("TermGrid", () => {
     expect(screen.getByText("请先完成教务官方认证")).toBeInTheDocument();
     expect(screen.queryByRole("button")).toBeNull();
   });
+});
+
+it("retains clock-only and late classes in the semester view", () => {
+  render(
+    <TermGrid
+      courses={[
+        { ...courses[0], startPeriod: 0, endPeriod: 0, clock: [765, 800] },
+        { ...courses[0], name: "晚间实践", startPeriod: 15, endPeriod: 16 },
+      ]}
+      message=""
+      fetchedAtMs={1}
+    />,
+  );
+  expect(screen.getByRole("button", { name: /第15–16节.*晚间实践/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /12:45–13:20.*编译原理/ }));
+  expect(document.querySelector("m-dialog")).not.toBeNull();
 });

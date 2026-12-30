@@ -74,9 +74,12 @@ pub struct SemesterCourse {
     pub classroom: String,
     /// 1-7，周一到周日。
     pub weekday: u8,
-    /// 1-14。
+    /// 保留作息表以外的节次，仅有时间时为 0。
     pub start_period: u8,
     pub end_period: u8,
+    /// 学校明确返回的起止分钟，旧缓存或仅有节次时缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<[u16; 2]>,
     /// 需要上课的周次（1 起）。
     pub weeks: Vec<u8>,
     /// 原始周次文本（如 `1-16周(单)`）。

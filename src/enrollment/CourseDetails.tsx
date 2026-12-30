@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useLogicalNavigation } from "../logical-navigation";
 import { aggregateCourses, buildTree, creditSummary, number } from "./academic/tree";
 import { courseName } from "./course-groups";
-import { conflicts, timetable, type Academic, type Course } from "./model";
+import { overlapLabel, conflicts, timetable, type Academic, type Course } from "./model";
 
 export function CourseDetails({
   detail,
@@ -46,8 +46,7 @@ export function CourseDetails({
       .map((slot) => ({
         name: other.course.name,
         day: "一二三四五六日"[slot.day - 1],
-        from: Math.max(slot.start, other.start),
-        to: Math.min(slot.end, other.end),
+        time: overlapLabel(slot, other),
         weeks: slot.weeks.filter((w) => other.weeks.includes(w)).join("、"),
       })),
   );
@@ -110,7 +109,7 @@ export function CourseDetails({
             <p>{course.schedule || "上课时间尚未安排"}</p>
             {clashes.map((c, i) => (
               <p key={i} className="text-danger">
-                {c.name} · 星期{c.day} {c.from}–{c.to} 节 · 第 {c.weeks} 周
+                {c.name} · 星期{c.day} {c.time} · 第 {c.weeks} 周
               </p>
             ))}
             {!clashes.length && (

@@ -25,10 +25,29 @@ const course = (
 export const mockEnrollmentCourses: Course[] = [
   course("e-1", "CS301", "编译原理", "演示教师甲", 12),
   course("e-2", "CS302", "计算机网络", "演示教师乙", 45),
-  course("e-3", "MA210", "概率论与数理统计", "演示教师丙", 0),
+  {
+    ...course("e-3", "MA210", "概率论与数理统计", "演示教师丙", 0),
+    schedule: "周二 1-2节；2-16周(双) 星期四 12:45-13:20",
+  },
 ];
 
-export const mockEnrollmentTasks: Task[] = [];
+export const mockEnrollmentTasks: Task[] = [
+  {
+    id: "demo-task",
+    course: mockEnrollmentCourses[2],
+    oldCourse: null,
+    threshold: 1,
+    group: null,
+    priority: 1,
+    gear: "low",
+    failures: 0,
+    phase: "pending",
+    message: "",
+    enabled: true,
+    pending: null,
+    startedAt: null,
+  },
+];
 
 /**
  * 顶栏「学校信息」条用的班次数据（`batchInfo` action 的返回）。
@@ -263,6 +282,7 @@ export const mockEnrollmentExams: ExamReport = {
 };
 
 export const mockEnrollmentSnapshot: Snapshot = {
+  stage: "direct",
   mode: "campus",
   context: { student: "20250001", term: "2026-2027-1", batch: "2026级", campus: "粤海" },
   loggedIn: true,

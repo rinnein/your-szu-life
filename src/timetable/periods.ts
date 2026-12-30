@@ -79,11 +79,9 @@ export function slotForSession(startMs: number, endMs: number): SessionSlot | un
     }
   }
 
+  if (!endRow || end <= start || endRow.endMinute <= row.startMinute) return undefined;
   const first = row.periods[0];
-  const last = Math.max(
-    first,
-    endRow ? endRow.periods[endRow.periods.length - 1] : row.periods[row.periods.length - 1],
-  );
+  const last = Math.max(first, endRow.periods[endRow.periods.length - 1]);
   const periods = Array.from({ length: last - first + 1 }, (_, index) => first + index);
   return {
     row,
@@ -101,4 +99,29 @@ export function periodRowForPeriod(period: number): PeriodRow | undefined {
 export function rowIndexForPeriod(period: number): number | undefined {
   const index = PERIOD_BLOCKS.findIndex((row) => row.periods.includes(period));
   return index < 0 ? undefined : index;
+}
+
+export type ClockRange = [number, number];
+
+export function periodClock(start: number, end: number): ClockRange | undefined {
+  const first = periodRowForPeriod(start),
+    last = periodRowForPeriod(end);
+  return first && last && start <= end ? [first.startMinute, last.endMinute] : undefined;
+}
+
+export function clockLabel([start, end]: ClockRange) {
+  return `${formatMinute(start)}–${formatMinute(end)}`;
+}
+
+export function standardRows(start: number, end: number, clock?: ClockRange) {
+  const first = rowIndexForPeriod(start),
+    last = rowIndexForPeriod(end);
+  if (clock) {
+    const a = PERIOD_BLOCKS.findIndex((row) => row.startMinute === clock[0]);
+    const b = PERIOD_BLOCKS.findIndex((row) => row.endMinute === clock[1]);
+    return a >= 0 && b >= a ? { startRow: a, endRow: b } : undefined;
+  }
+  return first !== undefined && last !== undefined && start <= end
+    ? { startRow: first, endRow: last }
+    : undefined;
 }

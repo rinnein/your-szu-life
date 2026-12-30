@@ -393,7 +393,10 @@ const mockHandlers: Record<string, MockHandler> = {
     if (action === "snapshot" || action === "refresh") return mockEnrollmentSnapshot;
     if (typeof action === "object" && action !== null) {
       const type = (action as { type?: string }).type;
-      if (type === "refresh" || type === "query") return mockEnrollmentSnapshot;
+      if (type === "snapshot" || type === "refresh" || type === "query")
+        return mockEnrollmentSnapshot;
+      if (type === "session") return { status: "ok", snapshot: mockEnrollmentSnapshot };
+      if (type === "live") return null;
       if (type === "cacheSnapshot" || type === "cache") {
         return {
           ...mockEnrollmentSnapshot,

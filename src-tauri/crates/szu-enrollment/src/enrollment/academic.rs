@@ -76,11 +76,10 @@ impl Academic {
             let weekday = protocol::text(&row["SKXQ"]).parse::<u8>().unwrap_or(0);
             let start_period = protocol::text(&row["KSJC"]).parse::<u8>().unwrap_or(0);
             let end_period = protocol::text(&row["JSJC"]).parse::<u8>().unwrap_or(0);
+            let clock = course_clock(&protocol::text(&row["KSSJ"]), &protocol::text(&row["JSSJ"]));
             if name.is_empty()
                 || !(1..=7).contains(&weekday)
-                || start_period == 0
-                || end_period < start_period
-                || end_period > 14
+                || (clock.is_none() && (start_period == 0 || end_period < start_period))
             {
                 continue;
             }
@@ -96,6 +95,7 @@ impl Academic {
                 weekday,
                 start_period,
                 end_period,
+                clock,
                 weeks,
                 raw_weeks,
             });
@@ -207,6 +207,32 @@ fn select_term(rows: &[Value], preferred: Option<&str>) -> Result<String> {
     ))
 }
 
+fn course_clock(start: &str, end: &str) -> Option<[u16; 2]> {
+    fn minutes(value: &str) -> Option<u16> {
+        let value = value.trim();
+        let (hour, minute) = if value.contains(':') {
+            let mut parts = value.split(':');
+            let pair = (parts.next()?, parts.next()?);
+            if parts.next().is_some_and(|s| s != "00") || parts.next().is_some() {
+                return None;
+            }
+            pair
+        } else if value.is_ascii() && (3..=4).contains(&value.len()) {
+            value.split_at(value.len() - 2)
+        } else {
+            return None;
+        };
+        if minute.len() != 2 || hour.len() > 2 {
+            return None;
+        }
+        let h = hour.parse::<u16>().ok()?;
+        let m = minute.parse::<u16>().ok()?;
+        (h < 24 && m < 60).then_some(h * 60 + m)
+    }
+    let pair = [minutes(start)?, minutes(end)?];
+    (pair[0] < pair[1]).then_some(pair)
+}
+
 fn parse_weeks(mask: &str, raw: &str) -> Vec<u8> {
     let mut weeks = Vec::new();
     for (index, ch) in mask.trim().chars().enumerate() {
@@ -263,7 +289,15 @@ fn rows<'a>(v: &'a Value, key: &str) -> Result<&'a Vec<Value>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_raw_weeks, parse_weeks};
+    use super::{course_clock, parse_raw_weeks, parse_weeks};
+    #[test]
+    fn parses_explicit_course_times() {
+        assert_eq!(course_clock("830", "09:25:00"), Some([510, 565]));
+        assert_eq!(course_clock("12:35", "1350"), Some([755, 830]));
+        assert_eq!(course_clock("2460", "1500"), None);
+        assert_eq!(course_clock("1500", "1400"), None);
+        assert_eq!(course_clock("1", "2"), None);
+    }
 
     #[test]
     fn term_selection_prefers_known_term_then_current_marker() {

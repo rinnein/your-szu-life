@@ -167,14 +167,6 @@ export function WeekGrid({ sessions, semesterCourses, initialDate }: Props) {
         </div>
       </div>
 
-      <TimetableGrid days={days} items={items} />
-
-      {sessions.length === 0 && (
-        <p className="text-sm text-muted">
-          考勤课表中还没有课程。请先在「签到」页刷新 SZU 课表，再回到这里查看。
-        </p>
-      )}
-
       {extras.length > 0 && (
         <section className="grid gap-2" aria-label="其他时段">
           <h3 className="text-sm font-medium text-muted">其他时段</h3>
@@ -195,6 +187,14 @@ export function WeekGrid({ sessions, semesterCourses, initialDate }: Props) {
             ))}
           </div>
         </section>
+      )}
+
+      <TimetableGrid days={days} items={items} />
+
+      {sessions.length === 0 && (
+        <p className="text-sm text-muted">
+          考勤课表中还没有课程。请先在「签到」页刷新 SZU 课表，再回到这里查看。
+        </p>
       )}
 
       <SessionDetailDialog

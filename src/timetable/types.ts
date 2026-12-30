@@ -27,9 +27,10 @@ export type SemesterCourse = {
   classroom: string;
   /** 1-7。 */
   weekday: number;
-  /** 1-14。 */
+  /** 学校节次，只有时刻时可为 0。 */
   startPeriod: number;
   endPeriod: number;
+  clock?: [number, number];
   weeks: number[];
   rawWeeks: string;
 };

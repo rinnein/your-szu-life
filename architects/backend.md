@@ -2,6 +2,8 @@
 
 本科选课复用 `enrollment_command`。`saveDraft`、`discardDraft`、`applyDraft`、`selectOnce` 校验工作区 context。`volunteerRanks` 读取可用志愿位。`live` 按窗口标签登记可见性，通过已有 Channel 广播 Snapshot；准入初始化时保留低频批次探测。`plan` 随工作区 JSON 保存，旧快照按默认值读取。志愿比较包含关联实验班编号；异步拒绝仅在单个已受理请求可归属时解锁。手动历史批次只读，且不使用仅按学号返回的学校选课结果覆盖历史工作区；未决任务保留在历史工作区，但不阻止离开该只读批次。所有写入和草稿删除都受只读守卫约束。协议、固定志愿位和跨轮承接在 `cargo test -p szu-enrollment --manifest-path src-tauri/Cargo.toml` 验证。
 
+本科 eHall 学期课表保留第 14 节之后的排课。可选的 `SemesterCourse.clock` 是从 `KSSJ/JSSJ` 解析的本地起止分钟对，旧缓存缺省。仅有时刻时节次可以为 0。
+
 > 本文件是 AGENTS.md 的强制专项规范。阅读 [INDEX.md](INDEX.md) 定位相关源码；修改相应实现时同步维护本文。
 
 后端实现过程中，所有数据处理如果有成熟的处理库与框架的，最好向我询问是否安装这些库来简化实现。

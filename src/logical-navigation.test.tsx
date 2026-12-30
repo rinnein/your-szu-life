@@ -209,7 +209,13 @@ describe("desktop navigation and pin", () => {
 
     screen.getByRole("button", { name: "Navigate" }).click();
 
-    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: "/study/oj?site=szu-67" }));
+    await vi.waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith({
+        to: "/study/oj",
+        search: { site: "szu-67" },
+        hash: undefined,
+      }),
+    );
     expect(createdWindows).toHaveLength(0);
   });
 

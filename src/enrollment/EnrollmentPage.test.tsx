@@ -216,8 +216,11 @@ it("asks for confirmation before opening dedicated 2FA from the login access car
 });
 it("renders a separate timetable with a week control", async () => {
   mount("/study/enrollment/timetable");
-  await screen.findByRole("grid", { name: "选课期间课表" });
-  expect(screen.getAllByRole("columnheader")).toHaveLength(8);
+  await screen.findByRole("region", { name: "选课期间课表" });
+  for (const day of "一二三四五六日")
+    expect(screen.getAllByText("周" + day)[0]).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /操作系统/ }));
+  expect(await screen.findByText(/粤海校区教学楼/)).toBeInTheDocument();
   expect(hostOf(screen.getByRole("combobox", { name: "显示周次" }))).toBeInTheDocument();
   expect(screen.queryByText("搜索课程")).toBeNull();
 });
@@ -456,7 +459,7 @@ it("keeps missing ranks empty and edits only a local draft", async () => {
   snapshot.stage = "preselect";
   mount();
   fireEvent.click((await screen.findAllByRole("button", { name: "选择志愿" }))[0]);
-  expect(screen.queryByText("抢课助手")).toBeNull();
+  await waitFor(() => expect(screen.queryByText("抢课助手")).toBeNull());
   const third = await screen.findByRole("button", { name: /第 3 志愿/ });
   await waitFor(() => expect(third).toBeEnabled());
   expect(screen.getByRole("button", { name: /第 2 志愿/ })).toBeDisabled();
@@ -484,4 +487,48 @@ it("resets catalog page to the first page when search filters change", async () 
   await waitFor(() =>
     expect(actions.some((a) => a.type === "refresh" && (a.query as any)?.page === 0)).toBe(true),
   );
+});
+
+it("previews a class against the selected timetable without enrolling", async () => {
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: /试排 中国历史与文化/ }));
+  expect(await screen.findByText(/个时段有冲突/)).toBeInTheDocument();
+  expect(
+    actions.some((a) => ["selectOnce", "saveDraft", "add", "applyDraft"].includes(a.type)),
+  ).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "返回选课" }));
+  fireEvent.click(screen.getByRole("button", { name: "隐藏冲突" }));
+  expect(screen.queryByRole("button", { name: /试排 中国历史与文化/ })).toBeNull();
+});
+
+it("distinguishes confirmed classes from paused targets outside standard hours", async () => {
+  snapshot.tasks = [
+    {
+      id: "paused",
+      course: { ...snapshot.courses[0], schedule: "星期四 12:45-13:20" },
+      oldCourse: null,
+      threshold: 1,
+      group: null,
+      priority: 1,
+      gear: "low",
+      failures: 0,
+      phase: "stopped",
+      message: "",
+      enabled: false,
+      pending: null,
+      startedAt: null,
+    },
+  ];
+  mount("/study/enrollment/timetable");
+  expect(await screen.findByRole("button", { name: /操作系统/ })).toHaveAttribute(
+    "data-selection",
+    "confirmed",
+  );
+  expect(screen.getByRole("button", { name: /12:45–13:20.*已暂停/ })).toHaveAttribute(
+    "data-selection",
+    "expected",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "隐藏期望课程" }));
+  expect(screen.queryByText("已暂停")).toBeNull();
+  expect(screen.getByText("操作系统")).toBeInTheDocument();
 });

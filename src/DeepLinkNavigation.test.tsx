@@ -94,7 +94,11 @@ describe("DeepLinkNavigation tray bridge", () => {
     trayHandler?.({ payload: { route: "/study/uooc?tab=exams&subtab=homework" } });
 
     await vi.waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith({ to: "/study/uooc?tab=exams&subtab=homework" }),
+      expect(navigate).toHaveBeenCalledWith({
+        to: "/study/uooc",
+        search: { tab: "exams", subtab: "homework" },
+        hash: undefined,
+      }),
     );
   });
 

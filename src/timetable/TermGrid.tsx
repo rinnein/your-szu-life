@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Select, SelectOption } from "material/react";
 import { Banner } from "../ui";
 import type { SemesterCourse } from "./types";
-import { formatMinute, periodRowForPeriod, rowIndexForPeriod } from "./periods";
+import { clockLabel, periodClock, standardRows } from "./periods";
 import { formatWeeks, placeInGrid, semesterPeriodLabel } from "./merge";
 import { courseTone } from "./colors";
 import { SessionDetailDialog } from "./SessionDetailDialog";
@@ -25,10 +25,8 @@ const DAYS: GridDay[] = [
 ];
 
 function semesterTimeLabel(course: SemesterCourse): string {
-  const start = periodRowForPeriod(course.startPeriod);
-  const end = periodRowForPeriod(course.endPeriod);
-  if (!start || !end) return "";
-  return `${formatMinute(start.startMinute)}–${formatMinute(end.endMinute)}`;
+  const clock = course.clock ?? periodClock(course.startPeriod, course.endPeriod);
+  return clock ? clockLabel(clock) : "";
 }
 
 /**
@@ -52,13 +50,12 @@ export function TermGrid({ courses, message, fetchedAtMs }: Props) {
     for (const course of courses) {
       if (week !== "all" && !course.weeks.includes(Number(week))) continue;
       const dayIndex = course.weekday - 1;
-      const startRow = rowIndexForPeriod(course.startPeriod);
-      const endRow = rowIndexForPeriod(course.endPeriod);
-      if (dayIndex < 0 || dayIndex > 6 || startRow === undefined || endRow === undefined) {
+      const rows = standardRows(course.startPeriod, course.endPeriod, course.clock);
+      if (dayIndex < 0 || dayIndex > 6 || !rows) {
         unmatched.push(course);
         continue;
       }
-      entries.push({ course, dayIndex, startRow, endRow });
+      entries.push({ course, dayIndex, ...rows });
     }
 
     const items: GridItem[] = placeInGrid(entries).map((placement) => ({
@@ -153,13 +150,28 @@ export function TermGrid({ courses, message, fetchedAtMs }: Props) {
         </Banner>
       )}
 
-      <TimetableGrid days={DAYS} items={items} />
-
       {unmatched.length > 0 && (
-        <p className="text-xs text-muted">
-          另有 {unmatched.length} 门课的节次不在作息表里，未在网格显示。
-        </p>
+        <section aria-label="其他时段" className="grid gap-2">
+          <h3 className="text-sm font-medium">其他时段</h3>
+          {unmatched.map((c, i) => (
+            <button
+              key={i}
+              type="button"
+              className={`rounded-lg border-l-4 p-3 text-left text-sm ${courseTone(c.name).soft} ${courseTone(c.name).bar}`}
+              onClick={() => setActive(c)}
+            >
+              <strong>
+                {DAYS[c.weekday - 1]?.label} {semesterTimeLabel(c) || semesterPeriodLabel(c)} ·{" "}
+                {c.name}
+              </strong>
+              <div>
+                {[formatWeeks(c.weeks), c.teacher, c.classroom].filter(Boolean).join(" · ")}
+              </div>
+            </button>
+          ))}
+        </section>
       )}
+      <TimetableGrid days={DAYS} items={items} />
 
       <SessionDetailDialog
         open={active !== null}

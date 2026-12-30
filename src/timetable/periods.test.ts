@@ -32,6 +32,10 @@ describe("timetable periods", () => {
     expect(slotForSession(at(22, 0), at(23, 0))).toBeUndefined();
   });
 
+  it("keeps an irregular end out of the first period", () => {
+    expect(slotForSession(at(8, 30), at(12, 58))).toBeUndefined();
+  });
+
   it("keeps the evening blocks merged", () => {
     const slot = slotForSession(at(19, 0), at(20, 20));
     expect(slot?.row.id).toBe("lessons-11-12");

@@ -99,3 +99,21 @@ it("retains disjoint week ranges and multiple weekdays", () => {
   expect(slots.map((s) => s.day)).toEqual([1, 3]);
   expect(slots[0].weeks).toEqual([2, 3, 4, 6, 8, 10]);
 });
+
+it("compares explicit minutes with standard periods and respects adjacent endpoints", () => {
+  const { slots } = timetable(
+    [
+      course("a", "1-8周(单) 星期二 08:50-09:35；周五第15-16节"),
+      course("b", "周二1-2节"),
+      course("c", "星期二 09：35～10：20"),
+      course("d", "周二 1-2节（12:00-13:00）"),
+    ],
+    [],
+  );
+  expect(slots).toHaveLength(5);
+  expect(slots[0].weeks).toEqual([1, 3, 5, 7]);
+  expect(slots[1].end).toBe(16);
+  expect(conflicts(slots[0], slots[2])).toBe(true);
+  expect(conflicts(slots[0], slots[3])).toBe(false);
+  expect(conflicts(slots[4], slots[2])).toBe(false);
+});

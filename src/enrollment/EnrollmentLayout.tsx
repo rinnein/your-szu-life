@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Outlet, useLocation } from "@tanstack/react-router";
 import { LoadingIndicator, Button } from "material/react";
-import { Chip } from "../ui";
+import { AdaptiveTabs, Chip } from "../ui";
 import {
   LuBookOpen,
   LuCalendarDays,
@@ -13,7 +13,7 @@ import { PageShell } from "../components";
 import { useLogicalNavigation } from "../logical-navigation";
 import { useEnrollment } from "./use-enrollment";
 import { useWebvpnGate } from "./webvpn-gate";
-import { Choice, ModuleHeader, OperationError } from "./shared";
+import { ModuleHeader, OperationError } from "./shared";
 import { enrollmentPages } from "./navigation";
 import { useCacheMode, cachePath, livePath, canRefreshLive, canSelect } from "./view-mode";
 import { OnlineUsers } from "./SchoolInfo";
@@ -108,11 +108,6 @@ export default function EnrollmentLayout() {
   return (
     <PageShell>
       <div className="mx-auto w-full max-w-[1440px] min-w-0">
-        {!cacheOnly && snapshot && (
-          <div className="mb-5">
-            <OnlineUsers account={snapshot.context.student} mode={snapshot.mode} />
-          </div>
-        )}
         <ModuleHeader
           title={page.label}
           backLabel={path === "/study/enrollment" ? "返回上一页" : "返回选课"}
@@ -123,62 +118,63 @@ export default function EnrollmentLayout() {
           ]
             .filter(Boolean)
             .join(" · ")}
-          actions={
-            <>
-              <Chip size="sm" variant="soft">
-                {cacheOnly
-                  ? "只读缓存"
-                  : !checked
-                    ? "验证会话中"
-                    : snapshot?.loggedIn
-                      ? "已登录"
-                      : "未登录"}{" "}
-                · {snapshot?.mode === "webvpn" ? "WebVPN" : "校内访问"}
-              </Chip>
-              {cacheOnly && (
-                <Button
-                  size="xs"
-                  variant="tonal"
-                  onClick={() =>
-                    void nav.replace(
-                      `/study/enrollment/login?returnTo=${encodeURIComponent(livePath(location.href))}`,
-                    )
-                  }
-                >
-                  退出缓存模式
-                </Button>
-              )}
-              {snapshot?.loggedIn && !cacheOnly && (
-                <Button
-                  size="xs"
-                  variant="tonal"
-                  disabled={!!pending.official}
-                  onClick={() => void official()}
-                >
-                  打开学校官网
-                </Button>
-              )}
-              {snapshot && !canSelect(snapshot) && !cacheOnly && (
-                <Button
-                  size="xs"
-                  variant="tonal"
-                  onClick={() =>
-                    void nav.replace(
-                      `/study/enrollment/login?returnTo=${encodeURIComponent(location.href)}`,
-                    )
-                  }
-                >
-                  登录选课
-                </Button>
-              )}
-              {snapshot?.running && (
-                <Button size="xs" variant="tonal" onClick={() => change("/study/enrollment/tasks")}>
-                  后台任务运行中
-                </Button>
-              )}
-            </>
-          }
         />
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          {!cacheOnly && snapshot && (
+            <OnlineUsers account={snapshot.context.student} mode={snapshot.mode} />
+          )}
+          <Chip size="sm" variant="soft">
+            {cacheOnly
+              ? "只读缓存"
+              : !checked
+                ? "验证会话中"
+                : snapshot?.loggedIn
+                  ? "已登录"
+                  : "未登录"}{" "}
+            · {snapshot?.mode === "webvpn" ? "WebVPN" : "校内访问"}
+          </Chip>
+          {cacheOnly && (
+            <Button
+              size="xs"
+              variant="tonal"
+              onClick={() =>
+                void nav.replace(
+                  `/study/enrollment/login?returnTo=${encodeURIComponent(livePath(location.href))}`,
+                )
+              }
+            >
+              退出缓存模式
+            </Button>
+          )}
+          {snapshot?.loggedIn && !cacheOnly && (
+            <Button
+              size="xs"
+              variant="tonal"
+              disabled={!!pending.official}
+              onClick={() => void official()}
+            >
+              打开学校官网
+            </Button>
+          )}
+          {snapshot && !canSelect(snapshot) && !cacheOnly && (
+            <Button
+              size="xs"
+              variant="tonal"
+              onClick={() =>
+                void nav.replace(
+                  `/study/enrollment/login?returnTo=${encodeURIComponent(location.href)}`,
+                )
+              }
+            >
+              登录选课
+            </Button>
+          )}
+          {snapshot?.running && (
+            <Button size="xs" variant="tonal" onClick={() => change("/study/enrollment/tasks")}>
+              后台任务运行中
+            </Button>
+          )}
+        </div>
 
         <div className="grid gap-5">
           <OperationError
@@ -190,17 +186,18 @@ export default function EnrollmentLayout() {
               仅浏览本地缓存，不自动连接选课系统。未缓存内容不会作为无课或未选课的依据。
             </p>
           )}
-          <div className="lg:hidden">
-            <Choice
+          <div className="min-w-0 lg:hidden">
+            <AdaptiveTabs
+              ariaLabel="选课导航"
               label="选课导航"
               value={path}
               onChange={change}
-              items={pages.map((p) => ({ id: p.path, label: p.label }))}
+              items={pages.map(({ path, label, Icon }) => ({ value: path, label, icon: <Icon /> }))}
             />
           </div>
           <div className="grid min-w-0 gap-6 lg:grid-cols-[184px_minmax(0,1fr)]">
             <aside
-              className="hidden self-start rounded-2xl bg-surface p-2 lg:block"
+              className="sticky top-20 hidden max-h-[calc(100vh-6rem)] self-start overflow-y-auto rounded-2xl bg-surface p-2 lg:block"
               aria-label="选课导航"
             >
               {pages.map((p) => {

@@ -2,6 +2,8 @@
 
 `enrollment_get_snapshot` 返回批次阶段、学校记录与本地 plan。预选的 rank 表示待抽签志愿位，reserve 为本地备选；手动选定的历史批次标记为只读浏览，不会用按学号全局返回的当前选课记录核销其本地状态。未决抢课任务留在原历史工作区，不阻止切回当前批次。`enrollment_search_courses` 返回 firstCount、capacity、conflict 和 testIds 等班级信息。志愿应用、退课和换班涉及消耗选退次数或失去名额，仅通过应用内确认执行。
 
+课表资源和 `timetable_get_snapshot` 共享序列化。学期课程的可选 `clock` 为本地午夜起的起止分钟对，优先于作息推算。节次可超出 14，仅有时刻时节次可为 0。
+
 > 本文件是 AGENTS.md 的强制专项规范。阅读 [INDEX.md](INDEX.md) 定位相关源码；修改相应实现时同步维护本文。
 
 ## MCP 服务规范与检查清单

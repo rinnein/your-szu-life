@@ -26,7 +26,15 @@ export type GridItem = {
  * 每一列是一天，每一行是作息表里的一节课；没有课的格子保持为空。
  * 列宽按容器均分，窄屏下 7 天仍然全部可见，不需要横向滚动。
  */
-export function TimetableGrid({ days, items }: { days: GridDay[]; items: GridItem[] }) {
+export function TimetableGrid({
+  days,
+  items,
+  flexible,
+}: {
+  days: GridDay[];
+  items: GridItem[];
+  flexible?: boolean;
+}) {
   const covered = new Set<string>();
   for (const item of items) {
     for (let row = item.startRow; row < item.startRow + item.span; row += 1) {
@@ -37,7 +45,11 @@ export function TimetableGrid({ days, items }: { days: GridDay[]; items: GridIte
   return (
     <div className="overflow-hidden rounded-inner border border-separator bg-separator">
       <div
-        className="grid auto-rows-[3.25rem] gap-px lg:auto-rows-[4.25rem]"
+        className={
+          flexible
+            ? "grid auto-rows-[minmax(3.25rem,auto)] gap-px"
+            : "grid auto-rows-[3.25rem] gap-px lg:auto-rows-[4.25rem]"
+        }
         style={{ gridTemplateColumns: `2.75rem repeat(${days.length}, minmax(0, 1fr))` }}
       >
         <div

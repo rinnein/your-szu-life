@@ -67,6 +67,7 @@ export function teacherFor(
 }
 
 export function semesterPeriodLabel(course: SemesterCourse): string {
+  if (!course.startPeriod || course.endPeriod < course.startPeriod) return "其他时段";
   return course.startPeriod === course.endPeriod
     ? `第${course.startPeriod}节`
     : `第${course.startPeriod}–${course.endPeriod}节`;

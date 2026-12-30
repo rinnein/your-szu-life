@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearch } from "@tanstack/react-router";
-import { Card, TextField, Button } from "material/react";
+import { createPortal } from "react-dom";
+import { Schedule } from "./TimetablePage";
+import { Dialog, Card, TextField, Button } from "material/react";
 import { bindField } from "../ui";
 import { LuPin, LuSearch, LuRefreshCw } from "react-icons/lu";
 import { EmptyState } from "../components";
@@ -41,6 +43,12 @@ export default function CatalogPage() {
         : "",
   );
   const [moreFilters, setMoreFilters] = useState(false);
+  const [preview, setPreview] = useState<{ scope: string; id: string }>();
+  const scope = JSON.stringify([s?.context, s?.stage, category, shown?.query]);
+  const trialId = preview?.scope === scope ? preview.id : undefined;
+  const setTrial = (id?: string) => setPreview(id ? { scope, id } : undefined);
+  const [free, setFree] = useState(false);
+  const [available, setAvailable] = useState(false);
   const [teacher, setTeacher] = useState("");
   const [time, setTime] = useState("");
   const [selection, setSelection] = useState<EnrollmentChoiceInput>();
@@ -127,11 +135,34 @@ export default function CatalogPage() {
       ),
     [s?.academic?.updatedAt, s?.context.student],
   );
+  const scheduled = pre
+    ? [...(s?.selected.filter((y) => y.rank == null) ?? []), ...plan.choices]
+    : (s?.selected ?? []);
+  const busy = timetable(scheduled, []).slots;
+  const hasConflict = (x: Course) =>
+    x.conflict ||
+    timetable([x], []).slots.some((a) =>
+      busy.some((b) => !sameCourse(x, b.course) && conflicts(a, b)),
+    );
+  const keep = (x: Course) =>
+    scheduled.some((y) => x.id === y.id) ||
+    s?.selected.some((y) => y.id === x.id) ||
+    selection?.course.id === x.id;
   const courses = [
     ...(needsCategorySelection || comparisonResultsPending ? [] : (shown?.courses ?? [])),
   ]
-    .filter((c) => c.teacher.includes(teacher) && c.schedule.includes(time))
+    .filter(
+      (c) =>
+        c.teacher.includes(teacher) &&
+        c.schedule.includes(time) &&
+        (keep(c) ||
+          ((!free || !hasConflict(c)) &&
+            (!available || pre || c.remaining == null || c.remaining > 0))),
+    )
     .sort((a, b) => Number(s?.pins.includes(b.id)) - Number(s?.pins.includes(a.id)));
+  const groups = courseGroups(courses);
+  const alternatives = groups.find((group) => group.some((c) => c.id === trialId)) ?? [];
+  const trial = alternatives.find((c) => c.id === trialId);
   return (
     <div className="grid gap-4">
       <Card variant="outlined">
@@ -191,6 +222,66 @@ export default function CatalogPage() {
           </div>
         </div>
       </Card>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="xs"
+          variant={free ? "filled" : "tonal"}
+          aria-pressed={free}
+          onClick={() => setFree(!free)}
+        >
+          隐藏冲突
+        </Button>
+        {!pre && (
+          <Button
+            size="xs"
+            variant={available ? "filled" : "tonal"}
+            aria-pressed={available}
+            onClick={() => setAvailable(!available)}
+          >
+            隐藏已满
+          </Button>
+        )}
+        {(free || available || time || teacher) && (
+          <Button
+            size="xs"
+            variant="text"
+            onClick={() => {
+              setFree(false);
+              setAvailable(false);
+              setTeacher("");
+              setTime("");
+            }}
+          >
+            清除筛选
+          </Button>
+        )}
+      </div>
+      {trial &&
+        s &&
+        createPortal(
+          <Dialog open headline="试排课表" onClose={() => setTrial(undefined)}>
+            <div className="max-h-[68vh] grid gap-3 w-[min(75vw,30rem)] max-w-full overflow-y-auto p-1">
+              {alternatives.length > 1 && (
+                <Choice
+                  label="比较教学班"
+                  value={trial.id}
+                  onChange={setTrial}
+                  items={alternatives.map((c) => ({
+                    id: c.id,
+                    label: [c.section || c.id, c.teacher, hasConflict(c) ? "有冲突" : ""]
+                      .filter(Boolean)
+                      .join(" · "),
+                  }))}
+                />
+              )}
+              <Schedule state={s} trial={trial} />
+            </div>
+            <Button slot="actions" onClick={() => setTrial(undefined)}>
+              返回选课
+            </Button>
+          </Dialog>,
+          document.body,
+        )}
       <OperationError
         message={
           errors.refresh ||
@@ -203,7 +294,7 @@ export default function CatalogPage() {
       />
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted">
         <span>
-          {courses.length} 个教学班 ·{" "}
+          本页 {groups.length} 门课 · {courses.length} 个教学班 ·{" "}
           {shown?.updatedAt
             ? `缓存更新于 ${new Date(shown.updatedAt).toLocaleString()}`
             : "尚未加载课程"}
@@ -246,7 +337,7 @@ export default function CatalogPage() {
         </div>
       )}
       <div className="grid gap-3" data-testid="catalog-courses">
-        {courseGroups(courses).map((group) => {
+        {groups.map((group) => {
           const c = group[0];
           const codes = [...new Set(group.map((x) => x.code).filter(Boolean))];
           const matches = codes.flatMap((code) => academicIndex.get(code) ?? []);
@@ -306,16 +397,7 @@ export default function CatalogPage() {
                   );
                   const school = s?.selected.find((y) => y.id === x.id);
                   const dim = pre && laterRank && saturated(x) && (!rank || rank > 1);
-                  const scheduled = pre
-                    ? [...(s?.selected.filter((y) => y.rank == null) ?? []), ...plan.choices]
-                    : (s?.selected ?? []);
-                  const slots = timetable([x], []).slots;
-                  const clash =
-                    x.conflict ||
-                    timetable(
-                      scheduled.filter((other) => other.id !== x.id),
-                      [],
-                    ).slots.some((a) => slots.some((b) => conflicts(a, b)));
+                  const clash = hasConflict(x);
                   return (
                     <div
                       key={x.id}
@@ -346,6 +428,7 @@ export default function CatalogPage() {
                       </div>
                       <div className="text-sm tabular-nums">
                         <p>
+                          <span className="md:hidden">{pre ? "一志愿" : "剩余"} </span>
                           {(pre ? x.firstCount : x.remaining) ?? "未知"} / {x.capacity ?? "未知"}
                         </p>
                         {pre && saturated(x) && <p className="text-xs text-muted">一志愿满容</p>}
@@ -388,6 +471,14 @@ export default function CatalogPage() {
                             {selected ? "自动换班" : "加入队列"}
                           </Button>
                         )}
+                        <Button
+                          size="xs"
+                          variant="text"
+                          aria-label={`试排 ${x.name} ${x.teacher}`}
+                          onClick={() => setTrial(x.id)}
+                        >
+                          试排
+                        </Button>
                         <Button
                           disabled={cacheOnly}
                           size="xs"
@@ -470,11 +561,7 @@ export default function CatalogPage() {
         <CourseDetails
           detail={details}
           academic={s?.academic}
-          scheduled={
-            pre
-              ? [...(s?.selected.filter((x) => x.rank == null) ?? []), ...plan.choices]
-              : (s?.selected ?? [])
-          }
+          scheduled={scheduled.filter((c) => !sameCourse(c, details.courses[0]))}
           close={() => setDetails(undefined)}
         />
       )}
