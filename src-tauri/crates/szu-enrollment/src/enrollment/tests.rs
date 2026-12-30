@@ -157,6 +157,27 @@ fn historical_manual_batches_skip_selected_result_reconciliation() {
 }
 
 #[test]
+fn historical_pending_tasks_do_not_block_switching_to_current_batch() {
+    let mut pending_task = task();
+    pending(&mut pending_task, Phase::Selecting, true);
+
+    let historical = Snapshot {
+        manual_batch: true,
+        closed: true,
+        tasks: vec![pending_task],
+        ..Default::default()
+    };
+    assert!(super::can_switch_context(&historical));
+    assert!(historical.tasks[0].pending.is_some());
+
+    let current = Snapshot {
+        tasks: historical.tasks.clone(),
+        ..Default::default()
+    };
+    assert!(!super::can_switch_context(&current));
+}
+
+#[test]
 fn a_selected_sibling_stops_retries_but_preserves_swap_recovery() {
     let sibling = Course {
         id: "sibling".into(),

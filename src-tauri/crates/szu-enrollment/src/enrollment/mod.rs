@@ -180,6 +180,10 @@ fn manual_batch_read_only(snapshot: &Snapshot) -> bool {
     snapshot.manual_batch && (snapshot.closed || snapshot.admission != Admission::Ready)
 }
 
+fn can_switch_context(snapshot: &Snapshot) -> bool {
+    !snapshot.tasks.iter().any(|task| task.pending.is_some()) || manual_batch_read_only(snapshot)
+}
+
 fn ensure_batch_writable(snapshot: &Snapshot) -> Result<()> {
     if manual_batch_read_only(snapshot) {
         Err(Error::new(Failure::Business, "当前手动浏览的批次为只读"))
@@ -1798,7 +1802,7 @@ impl Service {
             Action::Options => return self.client(false)?.options(),
             Action::Context { batch, campus } => {
                 let old = self.snapshot();
-                if old.tasks.iter().any(|t| t.pending.is_some()) {
+                if !can_switch_context(&old) {
                     return Err(Error::new(Failure::Business, "请先核验未决选退课"));
                 }
                 let options = self.client(false)?.options()?;
