@@ -132,6 +132,7 @@ export function useWatchSources(liveId: string, isLive: boolean) {
     })();
     return () => {
       cancelled = true;
+      urlRefreshRef.current = null;
     };
   }, [liveId, isLive, retryToken]);
 
@@ -168,7 +169,19 @@ export function useWatchSources(liveId: string, isLive: boolean) {
         urlRefreshRef.current = shared;
       }
       try {
-        const url = (await shared.list).find((angle) => angle.key === key)?.playUrl;
+        const list = await shared.list;
+        if (urlRefreshRef.current !== shared || list.length === 0) return null;
+        const url = list.find((angle) => angle.key === key)?.playUrl;
+        if (isLive && !url) {
+          // 直推切换到录播切片时机位名可能变化，按新列表重新挂载可用画面。
+          const fallback = initialVisible(list);
+          setAngles(list);
+          setVisible((current) => {
+            const retained = current.filter((k) => list.some((angle) => angle.key === k));
+            return retained.length > 0 ? retained : fallback;
+          });
+          return null;
+        }
         if (!url) return null;
         setAngles((old) =>
           old.map((angle) => (angle.key === key ? { ...angle, playUrl: url } : angle)),

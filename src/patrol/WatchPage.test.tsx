@@ -1,11 +1,12 @@
 /** @vitest-environment jsdom */
 
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { invoke } from "@tauri-apps/api/core";
 import { routeTree } from "../routeTree.gen";
+import { useWatchSources } from "./useWatchSources";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -40,6 +41,25 @@ describe("WatchPage", () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("直播切换到不同名称的备用源后更新可见画面和地址", async () => {
+    const sources = [
+      [{ label: "主画面", url: "direct.m3u8" }],
+      [{ label: "主码流", url: "fallback.m3u8" }],
+    ];
+    invokeMock.mockImplementation(async (cmd) =>
+      cmd === "jxxk_live_stream" ? sources.shift() : null,
+    );
+    const { result } = renderHook(() => useWatchSources("live-1", true));
+    await waitFor(() => expect(result.current.visible).toEqual(["主画面"]));
+    await act(async () => {
+      await result.current.refreshUrl("主画面");
+    });
+    expect(result.current.visible).toEqual(["主码流"]);
+    expect(result.current.angles).toEqual([
+      { key: "主码流", name: "主码流", playUrl: "fallback.m3u8" },
+    ]);
   });
 
   it("直播课次（liveState=2）即使 lessonStreams 报错也正常获取直播流并播放", async () => {
