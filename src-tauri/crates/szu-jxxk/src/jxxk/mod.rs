@@ -2,13 +2,12 @@ mod client;
 pub mod commands;
 pub mod db;
 pub mod download;
-pub mod model;
 pub mod migrations;
+pub mod model;
 pub mod stream;
 #[cfg(test)]
 mod tests;
-use szu_core::storage::SharedCredentialStore;
-use client::Client;
+use client::{ApiError, Client};
 use model::*;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,6 +16,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex, OnceLock, Weak},
 };
+use szu_core::storage::SharedCredentialStore;
 use tauri::{Emitter, Manager};
 
 /// 重验证间隔：学期/课程 24 小时（选课阶段与跨学期时会变，一天足够新鲜）。
@@ -69,6 +69,7 @@ pub struct Service {
     client: Mutex<Option<Arc<Client>>>,
     /// 最近一次引导失败的时间与结果（冷却期内复用，见 BOOTSTRAP_COOLDOWN_MS）。
     last_bootstrap_failure: Mutex<Option<(std::time::Instant, BootstrapFailure)>>,
+    session_recovery: tokio::sync::Mutex<Option<std::time::Instant>>,
     /// 录像下载任务注册表。
     pub downloads: Arc<download::DownloadRegistry>,
     /// 本地 SQLite 缓存（jxxk/state.sqlite）。
@@ -182,6 +183,7 @@ impl Service {
             gate: tokio::sync::Mutex::new(()),
             client: Mutex::new(None),
             last_bootstrap_failure: Mutex::new(None),
+            session_recovery: tokio::sync::Mutex::new(None),
             downloads: Arc::new(download::DownloadRegistry::default()),
             db,
             revalidating: Mutex::new(HashSet::new()),
@@ -615,7 +617,13 @@ impl Service {
         let keys: Vec<String> = {
             let r = self.runtime.lock().unwrap();
             let mut keys = vec!["semesters".to_string()];
-            keys.extend(r.lists.keys().cloned());
+            // streams 每次读取都会重验证，刷新课表时不必逐课次重拉。
+            keys.extend(
+                r.lists
+                    .keys()
+                    .filter(|key| !key.starts_with("streams:"))
+                    .cloned(),
+            );
             keys
         };
         {
@@ -758,29 +766,65 @@ impl Service {
         });
     }
 
-    /// 带会话建立的列表拉取：先确保会话可用，失败时把状态落盘并返回错误。
+    /// 带会话建立的列表拉取：平台拒绝 token 时续期并重试一次。
     async fn with_session_retry<T, F>(&self, fetch: F) -> Result<T, String>
     where
-        F: for<'a> FnOnce(
-            &'a Client,
-        ) -> Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>,
+        F: for<'a> Fn(&'a Client) -> Pin<Box<dyn Future<Output = Result<T, ApiError>> + Send + 'a>>,
     {
         let Some(client) = self.client().await else {
             return Err(self.session_message());
         };
-        match self.establish(&client, false).await {
-            Ok(()) => {}
+        self.ensure_session(&client).await?;
+        let used_token = client.token();
+        match fetch(&client).await {
+            Err(error) if error.session_expired => {
+                if !self.recover_session(&client, used_token).await? {
+                    return Err(error.message);
+                }
+                fetch(&client).await.map_err(|e| e.message)
+            }
+            result => result.map_err(|e| e.message),
+        }
+    }
+
+    async fn ensure_session(&self, client: &Client) -> Result<(), String> {
+        match self.establish(client, false).await {
+            Ok(()) => Ok(()),
             Err(BootstrapFailure::NeedsAuth(message)) => {
                 self.drop_client();
                 self.update(SessionState::NeedsAuth, &message);
-                return Err(message);
+                Err(message)
             }
             Err(BootstrapFailure::Error(message)) => {
                 self.update(SessionState::Unavailable, &message);
-                return Err(message);
+                Err(message)
             }
         }
-        fetch(&client).await
+    }
+
+    /// 返回是否值得重试。并发请求串行进入，且冷却期内最多续期一次，避免登录风暴。
+    async fn recover_session(
+        &self,
+        client: &Client,
+        rejected: Option<String>,
+    ) -> Result<bool, String> {
+        let mut last = self.session_recovery.lock().await;
+        if client.token() != rejected {
+            return Ok(client.has_token());
+        }
+        if last.is_some_and(|at| at.elapsed().as_millis() < BOOTSTRAP_COOLDOWN_MS) {
+            return Ok(false);
+        }
+        *last = Some(std::time::Instant::now());
+        if client.refresh_token().await.is_ok() {
+            if let Err(error) = self.persist(client) {
+                log::warn!("保存巡课会话失败: {error}");
+            }
+        } else {
+            client.discard_token();
+            self.ensure_session(client).await?;
+        }
+        Ok(true)
     }
 
     fn session_message(&self) -> String {
@@ -803,6 +847,8 @@ impl Service {
         let semester = semester.to_string();
         let search = search.to_string();
         self.with_session_retry(move |client| {
+            let semester = semester.clone();
+            let search = search.clone();
             Box::pin(async move {
                 let query = [
                     ("yearSemesterId", semester.clone()),
@@ -819,9 +865,8 @@ impl Service {
                 ];
                 let value = client
                     .get_json("university-live/protect/course/page", &query)
-                    .await
-                    .map_err(|e| e.message)?;
-                parse_course_page(&value)
+                    .await?;
+                Ok(parse_course_page(&value)?)
             })
         })
         .await
@@ -836,6 +881,7 @@ impl Service {
     ) -> Result<LessonPage, String> {
         let course_id = course_id.to_string();
         self.with_session_retry(move |client| {
+            let course_id = course_id.clone();
             Box::pin(async move {
                 let query = [
                     ("courseId", course_id.clone()),
@@ -856,9 +902,8 @@ impl Service {
                 ];
                 let value = client
                     .get_json("university-live/protect/courseResource/page", &query)
-                    .await
-                    .map_err(|e| e.message)?;
-                parse_lesson_page(&value)
+                    .await?;
+                Ok(parse_lesson_page(&value)?)
             })
         })
         .await
@@ -868,6 +913,7 @@ impl Service {
     async fn network_streams(&self, live_id: &str) -> Result<LessonStreams, String> {
         let live_id = live_id.to_string();
         self.with_session_retry(move |client| {
+            let live_id = live_id.clone();
             Box::pin(async move {
                 let value = client
                     .get_json(
@@ -877,9 +923,8 @@ impl Service {
                             ("publicView", "true".to_string()),
                         ],
                     )
-                    .await
-                    .map_err(|e| e.message)?;
-                parse_lesson_streams(&value)
+                    .await?;
+                Ok(parse_lesson_streams(&value)?)
             })
         })
         .await
@@ -959,30 +1004,26 @@ impl Service {
                         "university-live/protect/video/getVideoPlayUrl",
                         &[("mediaVideoId", media_video_id)],
                     )
-                    .await
-                    .map_err(|e| e.message)?;
-                parse_play_urls(&value)
+                    .await?;
+                Ok(parse_play_urls(&value)?)
             })
         })
         .await
     }
 
     /// 获取各画面的明文 mp4 下载直链。
-    pub async fn download_urls(
-        &self,
-        media_video_id: &str,
-    ) -> Result<Vec<DownloadUrl>, String> {
+    pub async fn download_urls(&self, media_video_id: &str) -> Result<Vec<DownloadUrl>, String> {
         let media_video_id = media_video_id.to_string();
         self.with_session_retry(move |client| {
+            let media_video_id = media_video_id.clone();
             Box::pin(async move {
                 let value = client
                     .get_json(
                         "university-live/protect/video/getFileDownloadUrl",
                         &[("mediaVideoId", media_video_id)],
                     )
-                    .await
-                    .map_err(|e| e.message)?;
-                parse_download_urls(&value)
+                    .await?;
+                Ok(parse_download_urls(&value)?)
             })
         })
         .await
@@ -996,14 +1037,14 @@ impl Service {
             .with_session_retry({
                 let live_id = live_id.clone();
                 move |client| {
+                    let live_id = live_id.clone();
                     Box::pin(async move {
                         let value = client
                             .get_json(
                                 "university-live/protect/live/getLiveStream",
                                 &[("id", live_id)],
                             )
-                            .await
-                            .map_err(|e| e.message)?;
+                            .await?;
                         log::info!("[jxxk] getLiveStream 原始响应: {value}");
                         Ok(client::parse_live_streams(&value))
                     })

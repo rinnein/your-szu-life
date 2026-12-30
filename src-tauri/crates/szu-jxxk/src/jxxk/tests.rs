@@ -1015,5 +1015,85 @@ fn cached_download_urls_apply_the_egress_override() {
     );
     szu_core::netproxy::reachability::set_reachable(None);
     // 解析不了的地址原样返回，不因为重写失败丢掉下载任务。
-    assert_eq!(super::download::rewritten_file_url("not a url"), "not a url");
+    assert_eq!(
+        super::download::rewritten_file_url("not a url"),
+        "not a url"
+    );
+}
+
+#[test]
+fn media_error_classifies_upstream_failures() {
+    use super::stream::{MediaError, MediaErrorKind};
+    assert_eq!(MediaError::from_status(401).kind, MediaErrorKind::Expired);
+    assert_eq!(MediaError::from_status(403).kind, MediaErrorKind::Expired);
+    assert_eq!(MediaError::from_status(502).kind, MediaErrorKind::Upstream);
+    assert_eq!(MediaError::from_status(404).kind, MediaErrorKind::Other);
+    assert_eq!(
+        MediaError::from_transport(true, "x").kind,
+        MediaErrorKind::Timeout
+    );
+    let json = serde_json::to_value(MediaError::from_status(503)).unwrap();
+    assert_eq!(json["kind"], "upstream");
+    assert_eq!(json["status"], 503);
+}
+
+#[tokio::test]
+async fn retry_transient_retries_once_for_transient_failures_only() {
+    use super::stream::{retry_transient, MediaError};
+    for (status, expected_calls) in [(503, 2), (403, 1), (404, 1)] {
+        let calls = std::cell::Cell::new(0);
+        let result: Result<(), _> = retry_transient(std::time::Duration::ZERO, || {
+            calls.set(calls.get() + 1);
+            async move { Err(MediaError::from_status(status)) }
+        })
+        .await;
+        assert_eq!(result.unwrap_err().status, status);
+        assert_eq!(calls.get(), expected_calls, "HTTP {status}");
+    }
+}
+
+#[tokio::test]
+async fn with_session_retry_renews_rejected_token_once_per_cooldown() {
+    let seen = Arc::new(Seen::default());
+    let (client, _jxxk, _auth) = make_client(true, seen).await;
+    client.bootstrap().await.unwrap();
+    let credentials: Arc<szu_core::storage::testing::MemoryCredentialStore> = Arc::default();
+    let service = super::Service::new(None, credentials, temp_service_db_path("retry")).unwrap();
+    *service.client.lock().unwrap() = Some(Arc::new(client));
+
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let rejecting = |failures: usize| {
+        let calls = calls.clone();
+        calls.store(0, std::sync::atomic::Ordering::SeqCst);
+        service.with_session_retry(move |client| {
+            let attempt = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                if attempt < failures {
+                    Err(super::client::ApiError {
+                        message: "巡课会话已失效".into(),
+                        session_expired: true,
+                    })
+                } else {
+                    Ok(client.token())
+                }
+            })
+        })
+    };
+    assert!(rejecting(1).await.unwrap().is_some());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // 冷却期内不再续期，直接返回原错误。
+    assert_eq!(rejecting(1).await.unwrap_err(), "巡课会话已失效");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn discarded_token_is_not_restored_by_bootstrap() {
+    let seen = Arc::new(Seen::default());
+    let (client, _jxxk, _auth) = make_client(true, seen).await;
+    client.bootstrap().await.unwrap();
+    client.refresh_token().await.unwrap();
+    client.discard_token();
+    assert!(!client.has_token());
+    client.bootstrap().await.unwrap();
+    assert_eq!(client.token().as_deref(), Some("initial-token"));
 }

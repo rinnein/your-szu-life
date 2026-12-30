@@ -7,6 +7,8 @@
 
 use base64::Engine;
 use reqwest::Url;
+use serde::Serialize;
+use std::time::Duration;
 
 /// 播放器 hls.js 自定义 loader 的媒体地址前缀：`jxxk-media:<base64url(目标)>`。
 pub const MEDIA_SCHEME: &str = "jxxk-media:";
@@ -86,6 +88,87 @@ fn rewrite_uri(base: &Url, uri: &str) -> Result<String, String> {
     Ok(media_url(resolved.as_str()))
 }
 
+/// 媒体回源失败的分类，前端据此决定重试、换新签名地址或提示断流。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaErrorKind {
+    Timeout,
+    Network,
+    Upstream,
+    Expired,
+    Other,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MediaError {
+    pub kind: MediaErrorKind,
+    /// 上游 HTTP 状态码；没有收到响应时为 0。
+    pub status: u16,
+    pub message: String,
+}
+
+impl MediaError {
+    pub fn from_status(status: u16) -> Self {
+        let kind = match status {
+            401 | 403 => MediaErrorKind::Expired,
+            500..=599 => MediaErrorKind::Upstream,
+            _ => MediaErrorKind::Other,
+        };
+        Self {
+            kind,
+            status,
+            message: format!("巡课媒体服务返回 HTTP {status}"),
+        }
+    }
+
+    pub fn from_transport(timed_out: bool, message: &str) -> Self {
+        Self {
+            kind: if timed_out {
+                MediaErrorKind::Timeout
+            } else {
+                MediaErrorKind::Network
+            },
+            status: 0,
+            message: message.to_owned(),
+        }
+    }
+
+    /// 超时不在此重试：单次已等满请求超时，交给播放器决定。
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self.kind,
+            MediaErrorKind::Network | MediaErrorKind::Upstream
+        )
+    }
+}
+
+impl From<String> for MediaError {
+    fn from(message: String) -> Self {
+        Self {
+            kind: MediaErrorKind::Other,
+            status: 0,
+            message,
+        }
+    }
+}
+
+/// 瞬时故障退避后重试一次。
+pub async fn retry_transient<T, Fut>(
+    backoff: Duration,
+    mut fetch: impl FnMut() -> Fut,
+) -> Result<T, MediaError>
+where
+    Fut: std::future::Future<Output = Result<T, MediaError>>,
+{
+    match fetch().await {
+        Err(error) if error.is_transient() => {
+            tokio::time::sleep(backoff).await;
+            fetch().await
+        }
+        result => result,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,18 +187,14 @@ mod tests {
         assert!(!trusted_target(
             &"https://evil.example.com/x".parse().unwrap()
         ));
-        assert!(!trusted_target(
-            &"ftp://jxxk.szu.edu.cn/x".parse().unwrap()
-        ));
+        assert!(!trusted_target(&"ftp://jxxk.szu.edu.cn/x".parse().unwrap()));
         assert!(!trusted_target(
             &"https://szu.edu.cn.evil.com/x".parse().unwrap()
         ));
         assert!(trusted_target(
             &"https://jxxk.szu.edu.cn/x".parse().unwrap()
         ));
-        assert!(trusted_target(
-            &"http://jxxk.szu.edu.cn/x".parse().unwrap()
-        ));
+        assert!(trusted_target(&"http://jxxk.szu.edu.cn/x".parse().unwrap()));
         assert!(trusted_target(
             &"https://media-service.szu.edu.cn/x".parse().unwrap()
         ));

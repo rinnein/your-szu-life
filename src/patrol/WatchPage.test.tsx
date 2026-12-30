@@ -1,11 +1,12 @@
 /** @vitest-environment jsdom */
 
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { invoke } from "@tauri-apps/api/core";
 import { routeTree } from "../routeTree.gen";
+import { useWatchSources } from "./useWatchSources";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -40,6 +41,33 @@ describe("WatchPage", () => {
 
   afterEach(() => {
     cleanup();
+    localStorage.removeItem("jxxk-last-streams");
+  });
+
+  it("直播机位换名后优先用已保存的机位补位并保留播放器", async () => {
+    localStorage.setItem("jxxk-last-streams", JSON.stringify(["主码流"]));
+    const sources = [
+      [{ label: "主画面", url: "direct.m3u8" }],
+      [
+        { label: "电脑画面", url: "pc.m3u8" },
+        { label: "主码流", url: "fallback.m3u8" },
+      ],
+    ];
+    invokeMock.mockImplementation(async (cmd) =>
+      cmd === "jxxk_live_stream" ? sources.shift() : null,
+    );
+    const { result } = renderHook(() => useWatchSources("live-1", true));
+    await waitFor(() => expect(result.current.visible).toEqual(["主画面"]));
+    const slot = result.current.slots[0].id;
+    await act(async () => {
+      await result.current.refreshUrl("主画面");
+    });
+    expect(result.current.visible).toEqual(["主码流"]);
+    expect(result.current.slots[0].id).toBe(slot);
+    expect(result.current.angles).toEqual([
+      { key: "电脑画面", name: "电脑画面", playUrl: "pc.m3u8" },
+      { key: "主码流", name: "主码流", playUrl: "fallback.m3u8" },
+    ]);
   });
 
   it("直播课次（liveState=2）即使 lessonStreams 报错也正常获取直播流并播放", async () => {

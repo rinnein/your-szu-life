@@ -76,6 +76,8 @@ UOOC 课程列表与题库同步共用 `szu-uooc/src/uooc/model.rs` 的 `is_acti
 
 选课的“打开学校官网”入口见 `szu-enrollment/src/enrollment/official.rs`。网费入口见 `szu-core/src/campus_payments/service.rs`，登录遮罩及接管逻辑见同目录 `page.js`，`vp test` 通过 `vite.config.ts` 显式收集其 `page.test.js`。网费、选课和 UOOC 共用桌面工具栏 `szu-core/src/official_browser.rs` 与 `official_bridge.js`，Android 复用 `NativeWebViewChrome.kt`，返回约定见 [frontend.md](frontend.md)。
 
+监察巡课播放页 `src/patrol/WatchPage.tsx` 由 `useWatchSources.ts`（画面地址与静默换签）、`PlayerTile.tsx`（单画面播放与断流恢复）、`AngleToolbar.tsx`、`DownloadSection.tsx` 组成；多画面同步 `artSync.ts` 仅用于回放。`jxxk_fetch_media` 失败时返回 `MediaError { kind, status, message }`（`szu-jxxk/src/jxxk/stream.rs`），由 `mediaLoader.ts` 映射为 hls.js 状态码。
+
 ## 3. Rust workspace：crate 地图
 
 此表的内部运行依赖来自当前 `Cargo.toml`（省略纯构建依赖）；crate 名为进入对应的 `src-tauri/crates/<名称>/` 的路径。
