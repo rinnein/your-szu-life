@@ -128,6 +128,35 @@ fn manually_selected_batches_are_preserved_only_while_available_for_the_term() {
 }
 
 #[test]
+fn historical_manual_batches_skip_selected_result_reconciliation() {
+    let historical = Snapshot {
+        manual_batch: true,
+        closed: true,
+        ..Default::default()
+    };
+    assert!(super::manual_batch_read_only(&historical));
+    assert!(super::ensure_batch_writable(&historical).is_err());
+
+    let active_manual = Snapshot {
+        manual_batch: true,
+        closed: false,
+        admission: Admission::Ready,
+        ..Default::default()
+    };
+    assert!(!super::manual_batch_read_only(&active_manual));
+    assert!(super::ensure_batch_writable(&active_manual).is_ok());
+
+    let closed_current = Snapshot {
+        manual_batch: false,
+        closed: true,
+        admission: Admission::Ready,
+        ..Default::default()
+    };
+    assert!(!super::manual_batch_read_only(&closed_current));
+    assert!(super::ensure_batch_writable(&closed_current).is_ok());
+}
+
+#[test]
 fn a_selected_sibling_stops_retries_but_preserves_swap_recovery() {
     let sibling = Course {
         id: "sibling".into(),

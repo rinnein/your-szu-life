@@ -127,6 +127,7 @@ it("uses the selected course category and keyword when comparing sections", asyn
   await screen.findByText("测试体育课");
   fireEvent.click(await screen.findByRole("button", { name: "比较换班" }));
   await waitFor(() => expect(router.state.location.searchStr).toContain("category=TYKC"));
+  expect(screen.queryByText("中国历史与文化")).not.toBeInTheDocument();
   await waitFor(() =>
     expect(
       actions.some(
@@ -149,8 +150,40 @@ it("asks for a catalog when the selected course category is unavailable", async 
   expect(
     await screen.findByText("已选课程类别未知。请选择课程目录后查找可换教学班。"),
   ).toBeInTheDocument();
+  expect(screen.queryByText(snapshot.courses[0].name)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "选课" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "查找课程" })).toBeDisabled();
   expect(actions.some((action) => action.type === "refresh")).toBe(false);
+});
+it("shows comparison courses only when the loaded directory and keyword match", async () => {
+  const comparisonCourse = {
+    ...snapshot.courses[0],
+    id: "comparison-course",
+    name: "比较课程班",
+    code: "TY101",
+    category: "TYKC",
+  };
+  snapshot.query = { category: "TYKC", keyword: "TY101", page: 0 };
+  snapshot.courses = [comparisonCourse];
+  mount("/study/enrollment?category=TYKC&keyword=TY101");
+  expect(await screen.findByText("比较课程班")).toBeInTheDocument();
+});
+it("disables discarding a volunteer draft in a read-only historical batch", async () => {
+  snapshot.stage = "preselect";
+  snapshot.manualBatch = true;
+  snapshot.closed = true;
+  snapshot.plan = {
+    draft: {
+      baseline: [],
+      choices: [{ ...snapshot.courses[0], rank: 1 }],
+    },
+    reserve: snapshot.plan?.reserve ?? [],
+    pending: snapshot.plan?.pending ?? null,
+    day: snapshot.plan?.day ?? "",
+    operations: snapshot.plan?.operations ?? {},
+  };
+  mount();
+  expect(await screen.findByRole("button", { name: "放弃更改" })).toBeDisabled();
 });
 it("migrates legacy tab links without stacking an extra route", async () => {
   const router = mount("/study/enrollment?tab=tasks&keyword=CS101");

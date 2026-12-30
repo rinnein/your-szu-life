@@ -176,6 +176,18 @@ fn manual_batch_row<'a>(
     })
 }
 
+fn manual_batch_read_only(snapshot: &Snapshot) -> bool {
+    snapshot.manual_batch && (snapshot.closed || snapshot.admission != Admission::Ready)
+}
+
+fn ensure_batch_writable(snapshot: &Snapshot) -> Result<()> {
+    if manual_batch_read_only(snapshot) {
+        Err(Error::new(Failure::Business, "当前手动浏览的批次为只读"))
+    } else {
+        Ok(())
+    }
+}
+
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -858,6 +870,10 @@ impl Service {
         }
         Ok(())
     }
+    fn require_writable_batch(&self) -> Result<()> {
+        self.require_admission()?;
+        ensure_batch_writable(&self.snapshot())
+    }
     fn check_admission(&self, c: &client::Client, student: &str) -> Result<()> {
         if !self.snapshot().can_select() {
             self.refresh_context(c, student)?;
@@ -1144,7 +1160,7 @@ impl Service {
                 !plan::open(&active_info),
                 protocol::text(&active_info["electiveBatch"]["name"]),
                 protocol::text(&active_info["electiveBatch"]["endTime"]),
-                true,
+                false,
             )
         } else if let Some(batch) = manual_row {
             (
@@ -1225,6 +1241,9 @@ impl Service {
     }
     fn reconcile(&self, c: &client::Client) -> Result<()> {
         let s = self.snapshot();
+        if manual_batch_read_only(&s) {
+            return Ok(());
+        }
         let selected = c.selected(&s.context)?;
         // A shared official page may overwrite the school's uncorrelated process result.
         // Only inspect it when one accepted app write can own the response.
@@ -1916,10 +1935,11 @@ impl Service {
             Action::SaveDraft {
                 choices, reserve, ..
             } => {
-                self.require_admission()?;
+                self.require_writable_batch()?;
                 self.save_draft(choices, reserve)?;
             }
             Action::DiscardDraft { .. } => {
+                ensure_batch_writable(&self.snapshot())?;
                 let mut state = self.state.lock().unwrap();
                 if state.plan.pending.is_some() {
                     return Err(Error::new(Failure::Business, "先核验上次选退结果"));
@@ -1927,7 +1947,7 @@ impl Service {
                 state.plan.draft = None;
             }
             Action::ApplyDraft { .. } => {
-                self.require_admission()?;
+                self.require_writable_batch()?;
                 self.apply_draft(&self.client(false)?)?;
             }
             Action::VolunteerRanks { course } => {
@@ -1939,7 +1959,7 @@ impl Service {
             Action::SelectOnce {
                 course, old_course, ..
             } => {
-                self.require_admission()?;
+                self.require_writable_batch()?;
                 self.select_once(&self.client(false)?, course, old_course)?;
             }
             Action::Pin { id, pinned } => {

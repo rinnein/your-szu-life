@@ -91,6 +91,7 @@ export function VolunteerPlan({
   const remaining = (id: string) => 3 - (used?.[id] ?? 0);
   const overQuota = [...byClass.values()].some(({ course, count }) => remaining(course.id) < count);
   const locked = !!(state.closed || pending || plan.busy);
+  const readOnlyManualBatch = !!state.manualBatch && (state.closed || state.admission !== "ready");
   const display = [
     ...plan.choices,
     ...removed.filter((c) => !plan.choices.some((d) => c.id === d.id)),
@@ -224,7 +225,7 @@ export function VolunteerPlan({
           <Button
             size="xs"
             variant="text"
-            disabled={plan.busy || !!pending || !draft}
+            disabled={plan.busy || !!pending || !draft || readOnlyManualBatch}
             onClick={() => void plan.discard()}
           >
             放弃更改

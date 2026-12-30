@@ -51,6 +51,11 @@ export default function CatalogPage() {
   const plan = useVolunteerPlan(s);
   const pre = s?.stage === "preselect";
   const needsCategorySelection = search.category !== undefined && !categories[category];
+  const loadedQuery = cacheOnly ? cached?.query : s?.query;
+  const comparisonResultsPending =
+    search.category !== undefined &&
+    !needsCategorySelection &&
+    (!loadedQuery || loadedQuery.category !== category || loadedQuery.keyword !== keyword);
   useEffect(() => {
     setSelection(undefined);
     setAssistant(undefined);
@@ -122,7 +127,9 @@ export default function CatalogPage() {
       ),
     [s?.academic?.updatedAt, s?.context.student],
   );
-  const courses = [...(shown?.courses ?? [])]
+  const courses = [
+    ...(needsCategorySelection || comparisonResultsPending ? [] : (shown?.courses ?? [])),
+  ]
     .filter((c) => c.teacher.includes(teacher) && c.schedule.includes(time))
     .sort((a, b) => Number(s?.pins.includes(b.id)) - Number(s?.pins.includes(a.id)));
   return (
@@ -401,7 +408,7 @@ export default function CatalogPage() {
           );
         })}
       </div>
-      {!courses.length && (
+      {!courses.length && !needsCategorySelection && !comparisonResultsPending && (
         <Card variant="outlined">
           <div className="p-4">
             <EmptyState
