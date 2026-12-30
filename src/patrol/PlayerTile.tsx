@@ -111,6 +111,8 @@ export function PlayerTile({
   const [status, setStatus] = useState<TileStatus>({ type: "ok" });
 
   const urlRef = useRef(angle.playUrl);
+  const sourceRef = useRef(angle);
+  sourceRef.current = angle;
   const subtitleRef = useRef(subtitleUrl);
   subtitleRef.current = subtitleUrl;
   const appliedSubtitleRef = useRef<string | null>(null);
@@ -174,13 +176,15 @@ export function PlayerTile({
     void rebuild(true);
   };
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // 只在槽位接替新机位时重置地址，其他机位换签不打断当前播放。
+    urlRef.current = sourceRef.current.playUrl;
+    return () => {
       epochRef.current += 1;
       window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
+      recoveringRef.current = false;
+    };
+  }, [angle.key]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -294,7 +298,7 @@ export function PlayerTile({
       // 失败的重建没有进度，保留上一次的断点。
       resumeRef.current = {
         position: video.currentTime > 0 ? video.currentTime : resume.position,
-        playing: video.currentTime > 0 ? !video.paused : resume.playing,
+        playing: ready || video.currentTime > 0 ? !video.paused : resume.playing,
         muted: video.muted,
       };
       video.removeEventListener("canplay", onCanPlay);

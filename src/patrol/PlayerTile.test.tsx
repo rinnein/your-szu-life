@@ -102,6 +102,20 @@ afterEach(() => {
 });
 
 describe("PlayerTile 自动恢复", () => {
+  it.each([true, false])("直播机位换名后继承原播放状态 playing=%s", async (playing) => {
+    const { rerender, props } = renderTile({ isLive: true });
+    const video = latestPlayer().video;
+    fireEvent.canPlay(video);
+    Object.defineProperty(video, "paused", { value: !playing });
+    act(() => latestHls().fail("manifestLoadError", 502));
+    rerender(<PlayerTile {...props} angle={{ key: "备用", name: "备用", playUrl: fresh }} />);
+    expect(latestHls().url).toBe(toMediaUrl(fresh));
+    fireEvent.canPlay(latestPlayer().video);
+    expect(latestPlayer().play).toHaveBeenCalledTimes(playing ? 1 : 0);
+    await advance(REBUILD_DELAYS_MS[0]);
+    expect(mocks.players).toHaveLength(2);
+  });
+
   it("分片与解码错误先就地恢复，不重建播放器", () => {
     renderTile();
     act(() => latestHls().fail("fragLoadError", 502));

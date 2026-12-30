@@ -53,10 +53,12 @@ describe("WatchPage", () => {
     );
     const { result } = renderHook(() => useWatchSources("live-1", true));
     await waitFor(() => expect(result.current.visible).toEqual(["主画面"]));
+    const slot = result.current.slots[0].id;
     await act(async () => {
       await result.current.refreshUrl("主画面");
     });
     expect(result.current.visible).toEqual(["主码流"]);
+    expect(result.current.slots[0].id).toBe(slot);
     expect(result.current.angles).toEqual([
       { key: "主码流", name: "主码流", playUrl: "fallback.m3u8" },
     ]);

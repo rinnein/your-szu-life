@@ -24,6 +24,7 @@ export default function WatchPage() {
     error,
     streams,
     angles,
+    slots,
     visible,
     subtitleUrl,
     subtitleTextRef,
@@ -94,7 +95,7 @@ export default function WatchPage() {
             >
               {visibleAngles.map((angle, index) => (
                 <PlayerTile
-                  key={`${liveId}:${angle.key}`}
+                  key={`${liveId}:${slots[index].id}`}
                   angle={angle}
                   groupId={liveId}
                   isLive={isLive}

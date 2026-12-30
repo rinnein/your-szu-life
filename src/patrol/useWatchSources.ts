@@ -78,13 +78,23 @@ function initialVisible(list: Angle[]): string[] {
   return (fallback.length > 0 ? fallback : list.slice(0, 1)).map((a) => a.key);
 }
 
+// 机位名随直播源变化，播放器槽位在换源时保持稳定。
+interface PlayerSlot {
+  key: string;
+  id: number;
+}
+
+function initialSlots(list: Angle[]): PlayerSlot[] {
+  return initialVisible(list).map((key, id) => ({ key, id }));
+}
+
 /** 播放页的数据侧：画面地址、录像元数据、可见画面与字幕。 */
 export function useWatchSources(liveId: string, isLive: boolean) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [streams, setStreams] = useState<JxxkLessonStreams | null>(null);
   const [angles, setAngles] = useState<Angle[]>([]);
-  const [visible, setVisible] = useState<string[]>([]);
+  const [slots, setSlots] = useState<PlayerSlot[]>([]);
   const [subtitleUrl, setSubtitleUrl] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
   const subtitleTextRef = useRef<string | null>(null);
@@ -96,7 +106,7 @@ export function useWatchSources(liveId: string, isLive: boolean) {
     setError(null);
     setAngles([]);
     setStreams(null);
-    setVisible([]);
+    setSlots([]);
     (async () => {
       try {
         if (isLive) {
@@ -107,7 +117,7 @@ export function useWatchSources(liveId: string, isLive: boolean) {
             return;
           }
           setAngles(list);
-          setVisible(initialVisible(list));
+          setSlots(initialSlots(list));
           // 尽最大努力尝试加载录像元数据（非阻塞，失败静默忽略）
           void lessonStreams(liveId)
             .then((info) => {
@@ -122,7 +132,7 @@ export function useWatchSources(liveId: string, isLive: boolean) {
           setStreams(info);
           const list = screenAngles(screens);
           setAngles(list);
-          setVisible(initialVisible(list));
+          setSlots(initialSlots(list));
         }
       } catch (err) {
         if (!cancelled) setError(String(err));
@@ -173,12 +183,16 @@ export function useWatchSources(liveId: string, isLive: boolean) {
         if (urlRefreshRef.current !== shared || list.length === 0) return null;
         const url = list.find((angle) => angle.key === key)?.playUrl;
         if (isLive && !url) {
-          // 直推切换到录播切片时机位名可能变化，按新列表重新挂载可用画面。
-          const fallback = initialVisible(list);
+          // 保留同名画面，按显示顺序让备用画面接替失效的槽位。
+          const fallback = list.map((angle) => angle.key);
           setAngles(list);
-          setVisible((current) => {
-            const retained = current.filter((k) => list.some((angle) => angle.key === k));
-            return retained.length > 0 ? retained : fallback;
+          setSlots((current) => {
+            const replacements = fallback.filter((k) => !current.some((slot) => slot.key === k));
+            return current.flatMap((slot) => {
+              if (list.some((angle) => angle.key === slot.key)) return [slot];
+              const replacement = replacements.shift();
+              return replacement ? [{ ...slot, key: replacement }] : [];
+            });
           });
           return null;
         }
@@ -195,14 +209,13 @@ export function useWatchSources(liveId: string, isLive: boolean) {
   );
 
   const toggleVisible = useCallback((key: string, checked: boolean) => {
-    setVisible((prev) => {
-      const next = !checked
-        ? prev.filter((k) => k !== key)
-        : prev.includes(key)
-          ? prev
-          : [...prev, key];
+    setSlots((prev) => {
+      if (checked && prev.some((slot) => slot.key === key)) return prev;
+      const next = checked
+        ? [...prev, { key, id: (prev[prev.length - 1]?.id ?? -1) + 1 }]
+        : prev.filter((slot) => slot.key !== key);
       if (next.length === 0) return prev;
-      saveLastStreams(next);
+      saveLastStreams(next.map((slot) => slot.key));
       return next;
     });
   }, []);
@@ -214,7 +227,8 @@ export function useWatchSources(liveId: string, isLive: boolean) {
     error,
     streams,
     angles,
-    visible,
+    slots,
+    visible: slots.map((slot) => slot.key),
     subtitleUrl,
     subtitleTextRef,
     refreshUrl,
