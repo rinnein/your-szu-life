@@ -3,7 +3,7 @@ import { Card, Button } from "material/react";
 import { Table } from "../ui";
 import { useCacheMode, canSelect } from "./view-mode";
 import { useEnrollment } from "./use-enrollment";
-import { OperationError, categories } from "./shared";
+import { CourseCampusWarning, OperationError, categories } from "./shared";
 import { EnrollmentChoice, type EnrollmentChoiceInput } from "./EnrollmentChoice";
 import { useVolunteerPlan, VolunteerPlan } from "./VolunteerPlan";
 import { useLogicalNavigation } from "../logical-navigation";
@@ -67,7 +67,8 @@ export default function SelectedPage() {
                       <Table.Cell>{c.teacher}</Table.Cell>
                       <Table.Cell>{c.credits ?? "未知"}</Table.Cell>
                       <Table.Cell className="max-w-[300px] whitespace-normal">
-                        {c.schedule}
+                        <p>{c.schedule || "时间地点待定"}</p>
+                        <CourseCampusWarning course={c} studentCampus={s?.studentCampus} />
                       </Table.Cell>
                       <Table.Cell>
                         <Button

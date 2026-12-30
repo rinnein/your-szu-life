@@ -10,8 +10,10 @@ import { initialLogicalEntries } from "../logical-navigation";
 import { snapshotFixture } from "./testing/fixtures";
 import { hostOf } from "../ui/testing";
 import type { Snapshot } from "./model";
+import { openPublicUrl } from "../app-content/external";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("../app-content/external", () => ({ openPublicUrl: vi.fn().mockResolvedValue(undefined) }));
 Element.prototype.getAnimations = () => [];
 const actions: { type: string; [key: string]: unknown }[] = [];
 let snapshot: Snapshot;
@@ -533,7 +535,7 @@ it("distinguishes confirmed classes from paused targets outside standard hours",
   expect(screen.getByText("操作系统")).toBeInTheDocument();
 });
 
-it("filters required classes and independently enables matching external advice", async () => {
+it("filters required classes and independently toggles AI sorting and prompts", async () => {
   const c = snapshot.courses[2];
   c.nature = "必修";
   c.recommended = true;
@@ -548,13 +550,17 @@ it("filters required classes and independently enables matching external advice"
   };
   mount();
   const first = () => screen.getByTestId("catalog-courses").querySelector("summary")?.textContent;
-  const sort = await screen.findByRole("button", { name: "外部排序" });
+  const sort = await screen.findByRole("button", { name: "AI 排序" });
+  const hints = screen.getByRole("button", { name: "AI 提示" });
+  expect(hints).toHaveAttribute("aria-pressed");
   expect(first()).toContain("中国历史与文化");
+  expect(screen.getByText(/演示建议/)).toBeInTheDocument();
   fireEvent.click(sort);
   expect(first()).toContain(c.name);
-  expect(screen.queryByText(/演示建议/)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "外部提示" }));
   expect(screen.getByText(/演示建议/)).toBeInTheDocument();
+  fireEvent.click(hints);
+  expect(screen.queryByText(/演示建议/)).toBeNull();
+  expect(sort).toHaveAttribute("aria-pressed");
   fireEvent.click(sort);
   fireEvent.click(screen.getByRole("button", { name: "必修优先" }));
   expect(first()).toContain(c.name);
@@ -577,7 +583,8 @@ it("keeps muted groups last and rejects stale external advice", async () => {
   };
   mount();
   const restore = await screen.findByRole("button", { name: "解除屏蔽" });
-  expect(screen.queryByRole("button", { name: "外部提示" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "AI 提示" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "AI 排序" })).toBeNull();
   const rows = screen.getByTestId("catalog-courses").querySelectorAll("summary");
   expect(rows[rows.length - 1]).toHaveTextContent(c.name);
   fireEvent.click(restore);
@@ -589,4 +596,163 @@ it("keeps muted groups last and rejects stale external advice", async () => {
       muted: false,
     }),
   );
+});
+
+it("shows course and class research only for exact review targets", async () => {
+  const course = snapshot.courses[0];
+  const otherCode = { ...course, id: "class-other-code", code: "GE999", teacher: "李老师" };
+  const makeReview = (summary: string, url?: string) => ({
+    summary,
+    sources: url
+      ? [
+          { title: "公开来源", url, kind: "official" as const },
+          { title: "脚本链接", url: "javascript:alert(1)", kind: "other" as const },
+        ]
+      : [],
+    insufficientEvidence: !url,
+  });
+  snapshot.courses = [course, otherCode];
+  snapshot.catalogPrefs = {
+    scope: "research-scope",
+    muted: [],
+    reviews: {
+      groups: {
+        GE001: makeReview("GE001 课程内容评价", "https://example.com/course"),
+        GE999: makeReview("GE999 课程内容评价"),
+      },
+      classes: {
+        [course.id]: {
+          code: course.code,
+          teacher: course.teacher,
+          review: makeReview("当前教学班评价"),
+        },
+        [otherCode.id]: {
+          code: otherCode.code,
+          teacher: "已更换教师",
+          review: makeReview("不应显示的旧班评价"),
+        },
+      },
+    },
+  };
+  mount();
+  expect(await screen.findByText("AI 课程评价 · GE001")).toBeInTheDocument();
+  expect(screen.getByText("AI 课程评价 · GE999")).toBeInTheDocument();
+  expect(screen.getByText("AI 教学班评价 · GE001")).toBeInTheDocument();
+  expect(screen.queryByText("不应显示的旧班评价")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "AI 提示" })).toHaveAttribute("aria-pressed");
+  expect(screen.queryByRole("button", { name: "AI 排序" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "打开来源：脚本链接" })).not.toBeInTheDocument();
+  const source = screen.getByRole("button", { name: "打开来源：公开来源" });
+  expect(openPublicUrl).not.toHaveBeenCalled();
+  fireEvent.click(source);
+  await waitFor(() => expect(openPublicUrl).toHaveBeenCalledWith("https://example.com/course"));
+  fireEvent.click(screen.getByRole("button", { name: "AI 提示" }));
+  expect(screen.queryByText("GE001 课程内容评价")).not.toBeInTheDocument();
+  expect(screen.getByText(/AI 课程评价 · GE001/)).toBeInTheDocument();
+});
+
+it("does not make AI prompts available for unrelated or stale reviews", async () => {
+  const course = snapshot.courses[0];
+  snapshot.catalogPrefs = {
+    scope: "current",
+    muted: [],
+    reviews: {
+      groups: {
+        OLD001: {
+          summary: "旧课程评价",
+          sources: [],
+          insufficientEvidence: true,
+        },
+      },
+      classes: {
+        [course.id]: {
+          code: course.code,
+          teacher: "旧教师",
+          review: { summary: "旧教学班评价", sources: [], insufficientEvidence: true },
+        },
+        "missing-class": {
+          code: course.code,
+          teacher: course.teacher,
+          review: { summary: "未知班评价", sources: [], insufficientEvidence: true },
+        },
+      },
+    },
+  };
+  mount();
+  await screen.findByText("中国历史与文化");
+  expect(screen.queryByRole("button", { name: "AI 提示" })).not.toBeInTheDocument();
+  expect(screen.queryByText("旧课程评价")).not.toBeInTheDocument();
+  expect(screen.queryByText("旧教学班评价")).not.toBeInTheDocument();
+  expect(screen.queryByText("未知班评价")).not.toBeInTheDocument();
+});
+
+it("keeps campus warnings tied to actual teaching campuses when AI prompts are hidden", async () => {
+  const course = snapshot.courses[0];
+  course.teachingCampuses = [
+    { code: "01", name: "粤海校区" },
+    { code: "01", name: "丽湖校区" },
+  ];
+  snapshot.context.campus = "01";
+  snapshot.studentCampus = { code: "01", name: "粤海校区" };
+  snapshot.catalogPrefs = {
+    scope: "current",
+    muted: [],
+    ranking: {
+      scope: "current",
+      batch: snapshot.context.batch,
+      entries: [{ id: course.id, teacher: course.teacher, code: course.code, note: "AI 建议文本" }],
+    },
+  };
+  mount();
+  const warning = await screen.findByRole("note");
+  expect(warning).toHaveTextContent("实际授课校区：粤海校区 / 丽湖校区");
+  expect(warning).toHaveTextContent("学生默认校区：粤海校区");
+  fireEvent.click(screen.getByRole("button", { name: "AI 提示" }));
+  expect(screen.queryByText("AI 建议文本")).not.toBeInTheDocument();
+  expect(screen.getByRole("note")).toBeInTheDocument();
+});
+
+it("does not infer actual teaching campuses from the selected catalog campus", async () => {
+  snapshot.studentCampus = { code: "01", name: "粤海校区" };
+  snapshot.context.campus = "02";
+  snapshot.courses[0].teachingCampuses = [];
+  mount();
+  await screen.findByText("中国历史与文化");
+  expect(screen.queryByRole("note")).not.toBeInTheDocument();
+});
+
+it("resets AI display controls to their defaults when the catalog scope changes", async () => {
+  const course = snapshot.courses[0];
+  snapshot.catalogPrefs = {
+    scope: "first-scope",
+    muted: [],
+    ranking: {
+      scope: "first-scope",
+      batch: snapshot.context.batch,
+      entries: [{ id: course.id, teacher: course.teacher, code: course.code }],
+    },
+  };
+  mount();
+  const sort = await screen.findByRole("button", { name: "AI 排序" });
+  const hints = screen.getByRole("button", { name: "AI 提示" });
+  fireEvent.click(sort);
+  fireEvent.click(hints);
+  expect(sort).toHaveAttribute("aria-pressed");
+  expect(hints).toHaveAttribute("aria-pressed", "false");
+  snapshot = {
+    ...snapshot,
+    catalogPrefs: {
+      ...snapshot.catalogPrefs!,
+      scope: "second-scope",
+      ranking: { ...snapshot.catalogPrefs!.ranking!, scope: "second-scope" },
+    },
+  };
+  fireEvent.click(screen.getByRole("button", { name: "置顶 中国历史与文化" }));
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: "AI 排序" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByRole("button", { name: "AI 提示" })).toHaveAttribute("aria-pressed");
+  });
 });

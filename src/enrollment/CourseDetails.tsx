@@ -3,17 +3,27 @@ import { createPortal } from "react-dom";
 import { useLogicalNavigation } from "../logical-navigation";
 import { aggregateCourses, buildTree, creditSummary, number } from "./academic/tree";
 import { courseName } from "./course-groups";
-import { overlapLabel, conflicts, timetable, type Academic, type Course } from "./model";
+import {
+  overlapLabel,
+  conflicts,
+  timetable,
+  type Academic,
+  type Campus,
+  type Course,
+} from "./model";
+import { CourseCampusWarning } from "./shared";
 
 export function CourseDetails({
   detail,
   academic,
   scheduled,
+  studentCampus,
   close,
 }: {
   detail: { type: "plan" | "conflict"; courses: Course[] };
   academic?: Academic | null;
   scheduled: Course[];
+  studentCampus?: Campus | null;
   close: () => void;
 }) {
   const nav = useLogicalNavigation();
@@ -107,6 +117,7 @@ export function CourseDetails({
         ) : (
           <>
             <p>{course.schedule || "上课时间尚未安排"}</p>
+            <CourseCampusWarning course={course} studentCampus={studentCampus} />
             {clashes.map((c, i) => (
               <p key={i} className="text-danger">
                 {c.name} · 星期{c.day} {c.time} · 第 {c.weeks} 周

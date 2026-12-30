@@ -1,5 +1,8 @@
-use super::model::{Context, Course};
-use serde_json::{json, Value};
+use super::{
+    campus,
+    model::{Context, Course},
+};
+use serde_json::{Value, json};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     Needs2fa,
@@ -130,6 +133,7 @@ pub fn course(v: &Value, category: &str) -> Option<Course> {
             .iter()
             .find_map(|k| v[*k].as_f64().or_else(|| v[*k].as_str()?.parse().ok()))
     };
+    let schedule = field(v, &["teachingPlace", "teachingTime", "schedule"]);
     Some(Course {
         nature: field(v, &["courseNatureName", "KCXZDM_DISPLAY"]),
         recommended: category == "TJKC" || text(&v["teachingClassType"]) == "TJKC",
@@ -139,7 +143,8 @@ pub fn course(v: &Value, category: &str) -> Option<Course> {
         teacher: field(v, &["teacherName", "SKJS"]),
         category: field(v, &["teachingClassType"]),
         credits: number(&["credit", "credits", "XF"]),
-        schedule: field(v, &["teachingPlace", "teachingTime", "schedule"]),
+        teaching_campuses: campus::teaching_campuses(v, &schedule),
+        schedule,
         capacity: number(&["classCapacity", "capacity"]).map(|n| n as i64),
         remaining: number(&["remainingCapacity", "remaining"]).map(|n| n as i64),
         campus: field(v, &["campus", "campusCode"]),
@@ -205,5 +210,84 @@ pub fn classify_student(status: u16, location: &str, body: &str) -> Result<Value
 impl From<szu_core::webview_cookies::Error> for Error {
     fn from(error: szu_core::webview_cookies::Error) -> Self {
         Self::new(Failure::Protocol, String::from(error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::model::Campus;
+    use super::*;
+
+    #[test]
+    fn decodes_explicit_and_schedule_campuses_without_rewriting_schedule() {
+        let schedule = "周一 1-2 节 粤海校区；周二 3-4 节 丽湖校区";
+        let parsed = course(
+            &json!({"teachingClassID":"class", "teachingPlace":schedule}),
+            "FANKC",
+        )
+        .unwrap();
+        assert_eq!(parsed.schedule, schedule);
+        assert_eq!(
+            parsed.teaching_campuses,
+            vec![
+                Campus {
+                    code: String::new(),
+                    name: "粤海校区".into()
+                },
+                Campus {
+                    code: String::new(),
+                    name: "丽湖校区".into()
+                },
+            ]
+        );
+
+        let explicit = course(
+            &json!({
+                "teachingClassID":"online",
+                "campusCode":"01",
+                "campusName":"粤海校区",
+                "teachingPlace":"线上授课"
+            }),
+            "FANKC",
+        )
+        .unwrap();
+        assert_eq!(
+            explicit.teaching_campuses,
+            vec![Campus {
+                code: "01".into(),
+                name: "粤海校区".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn unknown_and_online_schedules_do_not_guess_campuses() {
+        let parsed = course(
+            &json!({"teachingClassID":"unknown", "teachingPlace":"线上授课，腾讯会议"}),
+            "FANKC",
+        )
+        .unwrap();
+        assert!(parsed.teaching_campuses.is_empty());
+        let unknown = course(
+            &json!({"teachingClassID":"unknown", "teachingPlace":"待定教室"}),
+            "FANKC",
+        )
+        .unwrap();
+        assert!(unknown.teaching_campuses.is_empty());
+        let mixed = course(
+            &json!({
+                "teachingClassID":"mixed",
+                "teachingPlace":"2-8周 粤海校区；9-16周 线上授课"
+            }),
+            "FANKC",
+        )
+        .unwrap();
+        assert_eq!(
+            mixed.teaching_campuses,
+            vec![Campus {
+                code: String::new(),
+                name: "粤海校区".into()
+            }]
+        );
     }
 }

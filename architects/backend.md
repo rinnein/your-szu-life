@@ -2,7 +2,7 @@
 
 TJKC、FANKC、TYKC 全量逐页拉取并缓存，按 totalCount 或末页判断完整；XGXK、FAWKC、FXKC、MOOC 保持按页拉取。全量目录统一缓存于空关键词第 0 页，筛选在本地执行，刷新失败不覆盖旧缓存。前台轮询跳过全量目录，减少访问频率。
 
-选课目录在展开 tcList 时保留父级 courseNatureName。TJKC 目录按账户、学期、批次、校区匹配教学班 ID 和教师，推荐目录更新后使内存索引失效。工作区 catalogPrefs 持久保存随机 scope、屏蔽组和外部建议。enrollment_command 的 muteGroup 校验 context，按课程号或规范化同名关系处理整组。catalog.rs 使用 workspace 中已有的 schemars 生成 MCP 类型。独立查询只写课程缓存，不切换大厅查询；展示偏好在写入成功后推送，不提交选退或改变任务优先级。
+选课目录在展开 tcList 时保留父级 courseNatureName。TJKC 目录按账户、学期、批次、校区匹配教学班 ID 和教师，推荐目录更新后使内存索引失效。工作区 catalogPrefs 持久保存随机 scope、屏蔽组、AI 排序及课程组/教学班评价。评价批量校验后整体落盘，共用工作区发布路径；旧缓存无评价时保持空集合。学校档案的默认校区独立于用户手动切换的目录校区。培养方案的 MCP 投影复用学业门户方案读取，不触发学业重算。enrollment_command 的 muteGroup 校验 context，按课程号或规范化同名关系处理整组。catalog.rs 使用 workspace 中已有的 schemars 生成 MCP 类型。独立查询只写课程缓存，不切换大厅查询；展示偏好在写入成功后推送，不提交选退或改变任务优先级。
 
 本科选课复用 `enrollment_command`。`saveDraft`、`discardDraft`、`applyDraft`、`selectOnce` 校验工作区 context。`volunteerRanks` 读取可用志愿位。`live` 按窗口标签登记可见性，通过已有 Channel 广播 Snapshot；准入初始化时保留低频批次探测。`plan` 随工作区 JSON 保存，旧快照按默认值读取。志愿比较包含关联实验班编号；异步拒绝仅在单个已受理请求可归属时解锁。手动历史批次只读，且不使用仅按学号返回的学校选课结果覆盖历史工作区；未决任务保留在历史工作区，但不阻止离开该只读批次。所有写入和草稿删除都受只读守卫约束。协议、固定志愿位和跨轮承接在 `cargo test -p szu-enrollment --manifest-path src-tauri/Cargo.toml` 验证。
 

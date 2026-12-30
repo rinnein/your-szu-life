@@ -1,9 +1,12 @@
 mod academic;
+pub use academic::TrainingPlan;
 mod cache;
 mod calendar;
-pub mod catalog;
+pub mod campus;
 mod captcha;
 mod captcha_flow;
+pub mod catalog;
+pub mod catalog_reviews;
 mod client;
 pub mod commands;
 pub use commands::Action;
@@ -1090,6 +1093,7 @@ impl Service {
                 };
             }
         };
+        let active_student_campus = campus::student_campus_from_entry(&active_info);
         {
             let mut state = self.state.lock().unwrap();
             state.authenticated();
@@ -1097,18 +1101,29 @@ impl Service {
             state.admission_message.clear();
         }
         let old = self.snapshot();
-        let manual_row = if old.manual_batch
+        let manual_options = if old.manual_batch
             && old.context.student == student
             && old.context.batch != active_context.batch
         {
-            let options = c.options()?;
+            Some(c.options()?)
+        } else {
+            None
+        };
+        let manual_row = manual_options.as_ref().and_then(|options| {
             options["batches"]
                 .as_array()
                 .and_then(|batches| manual_batch_row(&old, student, batches))
                 .cloned()
-        } else {
-            None
-        };
+        });
+        let mut student_campus = campus::merge_verified(
+            active_student_campus,
+            (old.context.student == student)
+                .then_some(old.student_campus.clone())
+                .flatten(),
+        );
+        if let Some(options) = &manual_options {
+            student_campus = campus::resolve_name(student_campus, &options["campuses"]);
+        }
         let (context, stage, closed, batch_name, deadline, manual_batch) = if old.manual_batch
             && old.context.student == student
             && old.context.batch == active_context.batch
@@ -1190,6 +1205,7 @@ impl Service {
             s.running = false;
         }
         s.context = context;
+        s.student_campus = student_campus;
         s.manual_batch = manual_batch;
         s.stage = stage.into();
         s.closed = closed;
@@ -1802,6 +1818,15 @@ impl Service {
                     next.plan.carry = old.plan.candidates(&old.selected);
                 }
                 next.context = context;
+                next.student_campus = campus::resolve_name(
+                    campus::merge_verified(
+                        (old.context.student == profile.student_id)
+                            .then_some(old.student_campus.clone())
+                            .flatten(),
+                        next.student_campus,
+                    ),
+                    &options["campuses"],
+                );
                 next.manual_batch = manual_batch;
                 next.mode = old.mode;
                 next.logged_in = old.logged_in;

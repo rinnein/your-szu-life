@@ -1,4 +1,4 @@
-import type { Course, CourseMark, Snapshot } from "./model";
+import type { Course, CourseMark, ResearchReview, Snapshot } from "./model";
 import { courseGroups, sameCourse } from "./course-groups";
 
 export const markColors = {
@@ -28,6 +28,34 @@ export function catalogMarks(s: Snapshot | undefined, rows: Course[]) {
       marks.set(m.id, { ...m, position: i + 1 });
   });
   return marks;
+}
+
+export function courseResearchReviews(
+  s: Snapshot | undefined,
+  course: Course,
+): { groupReview?: ResearchReview; classReview?: ResearchReview } {
+  const prefs = s?.catalogPrefs;
+  if (!prefs?.scope || !s?.context.student || !s.context.batch) return {};
+  const groupReview = course.code.trim() ? prefs.reviews?.groups?.[course.code] : undefined;
+  const classEntry = course.id.trim() ? prefs.reviews?.classes?.[course.id] : undefined;
+  return {
+    groupReview: groupReview?.summary?.trim() ? groupReview : undefined,
+    classReview:
+      !!course.code.trim() &&
+      !!course.teacher.trim() &&
+      classEntry?.code === course.code &&
+      classEntry.teacher === course.teacher &&
+      classEntry.review?.summary?.trim()
+        ? classEntry.review
+        : undefined,
+  };
+}
+
+export function hasCatalogResearchReviews(s: Snapshot | undefined, courses: Course[]) {
+  return courses.some((course) => {
+    const { groupReview, classReview } = courseResearchReviews(s, course);
+    return !!groupReview || !!classReview;
+  });
 }
 
 export function catalogGroups(

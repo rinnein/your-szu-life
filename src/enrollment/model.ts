@@ -8,6 +8,22 @@ export type CourseMark = {
   color?: "green" | "blue" | "orange" | "red" | "purple" | null;
   note?: string | null;
 };
+export type Campus = { code: string; name: string };
+export type ResearchReviewSource = {
+  title: string;
+  url: string;
+  kind: "official" | "student_report" | "other";
+};
+export type ResearchReview = {
+  summary: string;
+  sources: ResearchReviewSource[];
+  insufficientEvidence: boolean;
+};
+export type ResearchClassReview = {
+  code: string;
+  teacher: string;
+  review: ResearchReview;
+};
 export type Course = {
   nature?: string;
   recommended?: boolean;
@@ -28,6 +44,7 @@ export type Course = {
   firstCount?: number | null;
   isMooc?: boolean;
   conflict?: boolean;
+  teachingCampuses?: Campus[];
   section?: string;
   note?: string;
 };
@@ -132,6 +149,7 @@ export type ExamReport = {
 export type Snapshot = {
   mode: Mode;
   context: { student: string; term: string; batch: string; campus: string };
+  studentCampus?: Campus | null;
   loggedIn: boolean;
   authentication?: "unknown" | "authenticated" | "expired";
   admission?: "unchecked" | "ready" | "restricted" | "initializing" | "unavailable";
@@ -145,6 +163,10 @@ export type Snapshot = {
     scope: string;
     muted: Course[];
     ranking?: { scope: string; batch: string; entries: CourseMark[] } | null;
+    reviews?: {
+      groups: Record<string, ResearchReview>;
+      classes: Record<string, ResearchClassReview>;
+    };
   };
   stage?: "preselect" | "direct" | "unknown";
   batchName?: string;

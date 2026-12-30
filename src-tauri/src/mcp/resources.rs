@@ -28,6 +28,13 @@ pub fn list_available_resources() -> Vec<Resource> {
         .with_description("返回已缓存的本学期已选课程明细；读取不访问学校接口，也不触发选课状态同步或持久化写入")
         .with_mime_type("application/json"),
         Resource::new(
+            "your-szu-life://data/enrollment/training-plan",
+            "enrollment_training_plan",
+        )
+        .with_title("本科培养方案")
+        .with_description("只读当前账户缓存的培养方案模块、学分要求及课程；不访问学校，不含成绩或身份信息")
+        .with_mime_type("application/json"),
+        Resource::new(
             "your-szu-life://data/enrollment/grades",
             "enrollment_grades",
         )
@@ -258,6 +265,16 @@ pub async fn read_resource_by_uri(
             } else {
                 "null".to_string()
             }
+        }
+        "your-szu-life://data/enrollment/training-plan" => {
+            let service = app.try_state::<szu_enrollment::enrollment::Store>()
+                .ok_or_else(|| rmcp::ErrorData::internal_error("教务服务不可用", None))?.0.clone();
+            let plan = tokio::task::spawn_blocking(move || service.cached_training_plan())
+                .await
+                .map_err(|_| rmcp::ErrorData::internal_error("培养方案缓存读取任务失败", None))?
+                .map_err(|e| rmcp::ErrorData::internal_error(e.message, None))?;
+            serde_json::to_string(&plan)
+                .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?
         }
         "your-szu-life://data/enrollment/grades" => {
             if let Some(store) = app.try_state::<szu_enrollment::enrollment::Store>() {

@@ -3,21 +3,87 @@ import { useSearch } from "@tanstack/react-router";
 import { createPortal } from "react-dom";
 import { Schedule } from "./TimetablePage";
 import { Dialog, Card, TextField, Button } from "material/react";
-import { bindField } from "../ui";
-import { LuPin, LuSearch, LuRefreshCw } from "react-icons/lu";
+import { bindField, toast } from "../ui";
+import { LuExternalLink, LuPin, LuSearch, LuRefreshCw } from "react-icons/lu";
+import { openPublicUrl } from "../app-content/external";
 import { EmptyState } from "../components";
 import { useCacheMode, canSelect } from "./view-mode";
 import { useEnrollment } from "./use-enrollment";
-import { Choice, OperationError, categories } from "./shared";
-import { conflicts, timetable, type Snapshot, type Course } from "./model";
+import { Choice, CourseCampusWarning, OperationError, categories } from "./shared";
+import { conflicts, timetable, type ResearchReview, type Snapshot, type Course } from "./model";
 import { CatalogFilters, emptyFilters } from "./CatalogFilters";
-import { catalogGroups, catalogMarks, markColors } from "./catalog-view";
+import {
+  catalogGroups,
+  catalogMarks,
+  courseResearchReviews,
+  hasCatalogResearchReviews,
+  markColors,
+} from "./catalog-view";
 import { sameCourse, saturated } from "./course-groups";
 import { CourseDetails } from "./CourseDetails";
 import { EnrollmentChoice, type EnrollmentChoiceInput } from "./EnrollmentChoice";
 import { useVolunteerPlan, VolunteerPlan } from "./VolunteerPlan";
 import { aggregateCourses, buildTree } from "./academic/tree";
 import CourseActionDialog from "./CourseActionDialog";
+
+const reviewSourceKind: Record<ResearchReview["sources"][number]["kind"], string> = {
+  official: "学校资料",
+  student_report: "学生反馈",
+  other: "其他资料",
+};
+
+function safeResearchUrl(value: string) {
+  try {
+    const url = new URL(value);
+    return value.trim() === value &&
+      ![...value].some(
+        (character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+      ) &&
+      ["http:", "https:"].includes(url.protocol) &&
+      !!url.hostname &&
+      !url.username &&
+      !url.password
+      ? url.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function ResearchReviewBlock({ title, review }: { title: string; review: ResearchReview }) {
+  const sources = review.sources.flatMap((source) => {
+    const url = safeResearchUrl(source.url);
+    return url ? [{ ...source, url }] : [];
+  });
+  return (
+    <section className="grid gap-1 rounded-inner bg-surface-container-low p-2 text-xs">
+      <strong className="text-primary">{title}</strong>
+      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{review.summary}</p>
+      {review.insufficientEvidence && <p className="text-warning">资料有限，结论尚待核实。</p>}
+      {sources.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          {sources.map((source, index) => (
+            <Button
+              key={`${source.url}-${source.title}-${index}`}
+              size="xs"
+              variant="text"
+              aria-label={`打开来源：${source.title}`}
+              onClick={() =>
+                void openPublicUrl(source.url).catch(() =>
+                  toast.danger("无法打开系统浏览器，请稍后重试。"),
+                )
+              }
+            >
+              <LuExternalLink aria-hidden="true" />
+              {source.title} · {reviewSourceKind[source.kind]}
+            </Button>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export default function CatalogPage() {
   const cacheOnly = useCacheMode();
   const { snapshot: s, run, pending, errors } = useEnrollment(cacheOnly);
@@ -52,10 +118,10 @@ export default function CatalogPage() {
   const [filters, setFilters] = useState(emptyFilters);
   const fullCache = ["TJKC", "FANKC", "TYKC"].includes(category);
   const { teacher, time, free, available, laterRank, hideSaturated } = filters;
-  const [external, setExternal] = useState({ scope: "", sort: false, notes: false });
+  const [external, setExternal] = useState({ scope: "", sort: false, notes: true });
   const activeScope = s?.catalogPrefs?.scope ?? "";
   const display =
-    external.scope === activeScope ? external : { scope: activeScope, sort: false, notes: false };
+    external.scope === activeScope ? external : { scope: activeScope, sort: false, notes: true };
   const [preview, setPreview] = useState<{ scope: string; id: string }>();
   const scope = JSON.stringify([s?.context, s?.stage, category, shown?.query]);
   const trialId = preview?.scope === scope ? preview.id : undefined;
@@ -185,6 +251,7 @@ export default function CatalogPage() {
         ((!free || !hasConflict(c)) &&
           (!available || pre || c.remaining == null || c.remaining > 0))),
   );
+  const hasReviews = hasCatalogResearchReviews(s, courses);
   const groups = catalogGroups(
     courses,
     s,
@@ -237,6 +304,7 @@ export default function CatalogPage() {
           change={setFilters}
           pre={pre}
           hasMarks={marks.size > 0}
+          hasHints={marks.size > 0 || hasReviews}
           sort={display.sort}
           notes={display.notes}
           onSort={() => setExternal({ ...display, sort: !display.sort })}
@@ -310,6 +378,13 @@ export default function CatalogPage() {
         {groups.map(({ classes: group, muted, required: isRequired }) => {
           const c = group[0];
           const codes = [...new Set(group.map((x) => x.code).filter(Boolean))];
+          const groupReviewCodes = codes.filter((code) => {
+            const course = group.find((x) => x.code === code);
+            return !!course && !!courseResearchReviews(s, course).groupReview;
+          });
+          const classReviewCount = group.filter(
+            (course) => !!courseResearchReviews(s, course).classReview,
+          ).length;
           const matches = codes.flatMap((code) => academicIndex.get(code) ?? []);
           const statuses = [...new Set(matches.flatMap((a) => a.statuses))];
           const hasSelected = group.some(
@@ -372,9 +447,17 @@ export default function CatalogPage() {
                       ))}
                     {" · "}
                     {classes.length}/{group.length} 班
+                    {groupReviewCodes.length > 0 && (
+                      <span className="text-primary">
+                        AI 课程评价 · {groupReviewCodes.join(" / ")}
+                      </span>
+                    )}
+                    {classReviewCount > 0 && (
+                      <span className="text-primary">AI 教学班评价 · {classReviewCount} 班</span>
+                    )}
                   </span>
                 </summary>
-                <div className="mt-2">
+                <div className="mt-2 grid gap-2">
                   <Button
                     size="xs"
                     variant="text"
@@ -382,6 +465,20 @@ export default function CatalogPage() {
                   >
                     培养方案
                   </Button>
+                  {display.notes &&
+                    groupReviewCodes.map((code) => {
+                      const reviewedCourse = group.find((course) => course.code === code);
+                      const review = reviewedCourse
+                        ? courseResearchReviews(s, reviewedCourse).groupReview
+                        : undefined;
+                      return review ? (
+                        <ResearchReviewBlock
+                          key={code}
+                          title={`AI 课程评价 · ${code}`}
+                          review={review}
+                        />
+                      ) : null;
+                    })}
                 </div>
                 {!classes.length && (
                   <p className="px-2 py-3 text-muted">本组教学班的一志愿人数均已满。</p>
@@ -401,6 +498,7 @@ export default function CatalogPage() {
                   const dim = pre && laterRank && saturated(x) && (!rank || rank > 1);
                   const clash = hasConflict(x);
                   const mark = marks.get(x.id);
+                  const { classReview } = courseResearchReviews(s, x);
                   return (
                     <div
                       key={x.id}
@@ -412,7 +510,7 @@ export default function CatalogPage() {
                           <p className="text-xs font-medium text-primary">本班推荐</p>
                         )}
                         {display.sort && mark && (
-                          <p className="text-xs text-muted">外部排序 #{mark.position}</p>
+                          <p className="text-xs text-muted">AI 排序 #{mark.position}</p>
                         )}
                         <p className="text-xs text-muted">
                           {x.section || x.id}
@@ -423,12 +521,19 @@ export default function CatalogPage() {
                         className={`order-3 col-span-2 text-sm md:order-none md:col-auto ${dim ? "opacity-60" : ""}`}
                       >
                         <p>{x.schedule || "时间地点待定"}</p>
+                        <CourseCampusWarning course={x} studentCampus={s?.studentCampus} />
                         {display.notes && mark && (mark.note || mark.color) && (
                           <p
                             className={`mt-1 rounded-md border-l-4 p-2 text-xs [overflow-wrap:anywhere] ${mark.color ? markColors[mark.color] : "border-primary bg-accent-soft"}`}
                           >
-                            <strong>外部提示</strong> {mark.note}
+                            <strong>AI 提示</strong> {mark.note}
                           </p>
+                        )}
+                        {display.notes && classReview && (
+                          <ResearchReviewBlock
+                            title={`AI 教学班评价 · ${x.code}`}
+                            review={classReview}
+                          />
                         )}
                         {x.note && <p className="text-sm text-muted">{x.note}</p>}
                         {x.hasTest && <p className="text-xs text-muted">关联实验班</p>}
@@ -580,6 +685,7 @@ export default function CatalogPage() {
           detail={details}
           academic={s?.academic}
           scheduled={scheduled.filter((c) => !sameCourse(c, details.courses[0]))}
+          studentCampus={s?.studentCampus}
           close={() => setDetails(undefined)}
         />
       )}

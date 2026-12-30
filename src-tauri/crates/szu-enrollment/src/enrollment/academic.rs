@@ -2,7 +2,53 @@ use super::{
     ehall::Ehall,
     protocol::{self, Error, Failure, Result},
 };
-use serde_json::{json, Value};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrainingPlan {
+    /// 培养方案的显示名称。
+    pub name: String,
+    /// 培养方案要求的总学分。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_credits: Option<f64>,
+    /// 方案课组及其课程要求。
+    pub modules: Vec<TrainingModule>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrainingModule {
+    /// eHall 课组代码。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// eHall 父课组代码；没有父课组时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_code: Option<String>,
+    /// 课组名称。
+    pub name: String,
+    /// 课组要求学分。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_credits: Option<f64>,
+    /// 课组包含的课程。
+    pub courses: Vec<TrainingCourse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrainingCourse {
+    /// 学校课程号。
+    pub code: String,
+    /// 课程名称。
+    pub name: String,
+    /// 课程学分。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<f64>,
+    /// 学校返回的课程性质。
+    pub nature: String,
+}
 
 pub struct Academic {
     ehall: Ehall,
@@ -49,14 +95,11 @@ impl Academic {
         &self,
         preferred_term: Option<&str>,
     ) -> Result<super::model::SemesterSchedule> {
-        self.ehall
-            .bootstrap(WDKB_ENTRY, WDKB_APP_ID, "我的课表")?;
+        self.ehall.bootstrap(WDKB_ENTRY, WDKB_APP_ID, "我的课表")?;
 
-        let term_list = self.ehall.post(
-            "/jwapp/sys/wdkb/modules/jshkcb/dqxnxq.do",
-            &[],
-            WDKB_ENTRY,
-        )?;
+        let term_list =
+            self.ehall
+                .post("/jwapp/sys/wdkb/modules/jshkcb/dqxnxq.do", &[], WDKB_ENTRY)?;
         let rows = term_list["datas"]["dqxnxq"]["rows"]
             .as_array()
             .ok_or_else(|| Error::new(Failure::Protocol, "教务学期列表格式变化，请稍后重试"))?;
@@ -103,7 +146,8 @@ impl Academic {
         Ok(super::model::SemesterSchedule { term, courses })
     }
     pub fn load(&self, student: &str) -> Result<Value> {
-        self.ehall.bootstrap(XYWCX_ENTRY, XYWCX_APP_ID, "学业完成查询")?;
+        self.ehall
+            .bootstrap(XYWCX_ENTRY, XYWCX_APP_ID, "学业完成查询")?;
         let row = self.context(student)?;
         if protocol::text(&row["XH"]) != student {
             return Err(Error::new(Failure::Permanent, "学业查询账户不匹配"));
@@ -146,7 +190,8 @@ impl Academic {
         )
     }
     pub fn recalculate(&self, student: &str) -> Result<Value> {
-        self.ehall.bootstrap(XYWCX_ENTRY, XYWCX_APP_ID, "学业完成查询")?;
+        self.ehall
+            .bootstrap(XYWCX_ENTRY, XYWCX_APP_ID, "学业完成查询")?;
         let row = self.context(student)?;
         if protocol::text(&row["XH"]) != student {
             return Err(Error::new(Failure::Permanent, "学业账户不匹配"));
@@ -165,10 +210,153 @@ impl Academic {
         Ok(result)
     }
     pub fn progress(&self, student: &str) -> Result<Value> {
-        self.ehall.bootstrap(XYWCX_ENTRY, XYWCX_APP_ID, "学业完成查询")?;
+        self.ehall
+            .bootstrap(XYWCX_ENTRY, XYWCX_APP_ID, "学业完成查询")?;
         self.post("byscjd", &[("ZXJDKEY".into(), format!("BYSC_{student}"))])
     }
 }
+
+impl super::Service {
+    pub fn training_plan(&self) -> Result<TrainingPlan> {
+        let _operation = self.operation.lock().unwrap();
+        let student = self.current_student()?;
+        let cached = self.cached_academic(&student)?;
+        let plan = match cached.and_then(|value| project_training_plan(&value).ok()) {
+            Some(plan) => plan,
+            None => {
+                let academic = self.academic_client()?.load(&student)?;
+                project_training_plan(&academic)?
+            }
+        };
+        self.ensure_current_student(&student)?;
+        Ok(plan)
+    }
+
+    pub fn cached_training_plan(&self) -> Result<Option<TrainingPlan>> {
+        let _operation = self.operation.lock().unwrap();
+        let student = self.current_student()?;
+        let plan = self
+            .cached_academic(&student)?
+            .as_ref()
+            .map(project_training_plan)
+            .transpose()?;
+        self.ensure_current_student(&student)?;
+        Ok(plan)
+    }
+
+    fn current_student(&self) -> Result<String> {
+        self.credentials
+            .load_profile()
+            .map_err(Error::from)?
+            .map(|profile| profile.student_id)
+            .filter(|student| !student.trim().is_empty())
+            .ok_or_else(|| Error::new(Failure::Session, "请先在应用中选择账户"))
+    }
+
+    fn ensure_current_student(&self, student: &str) -> Result<()> {
+        let current = self.current_student()?;
+        if current != student {
+            return Err(Error::new(
+                Failure::Permanent,
+                "账户已切换，已取消过时的学业结果",
+            ));
+        }
+        Ok(())
+    }
+
+    fn cached_academic(&self, student: &str) -> Result<Option<Value>> {
+        let live = self.snapshot();
+        if live.context.student == student {
+            if live.academic.is_some() {
+                return Ok(live.academic);
+            }
+        }
+        let cached: Option<super::model::Snapshot> = self
+            .cache
+            .lock()
+            .unwrap()
+            .get(student, "workspace", "latest")
+            .map_err(Error::from)?;
+        Ok(cached
+            .filter(|snapshot| snapshot.context.student == student)
+            .and_then(|snapshot| snapshot.academic))
+    }
+}
+
+fn project_training_plan(value: &Value) -> Result<TrainingPlan> {
+    let summary = value
+        .get("summary")
+        .and_then(Value::as_array)
+        .and_then(|rows| rows.first())
+        .ok_or_else(|| Error::new(Failure::Protocol, "培养方案数据格式变化"))?;
+    let modules = value
+        .get("modules")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::new(Failure::Protocol, "培养方案课组格式变化"))?;
+    let mut output = Vec::with_capacity(modules.len());
+    for entry in modules {
+        let module = entry
+            .get("module")
+            .filter(|module| module.is_object())
+            .ok_or_else(|| Error::new(Failure::Protocol, "培养方案课组格式变化"))?;
+        let courses = entry
+            .get("courses")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Error::new(Failure::Protocol, "培养方案课程格式变化"))?;
+        let courses = courses
+            .iter()
+            .map(|course| TrainingCourse {
+                code: text_field(course, &["KCH"]),
+                name: text_field(course, &["KCM"]),
+                credits: number_field(course.get("XF")),
+                nature: text_field(course, &["KCXZDM_DISPLAY", "KCLBDM_DISPLAY"]),
+            })
+            .collect();
+        output.push(TrainingModule {
+            code: optional_text_field(module, "KZH"),
+            parent_code: optional_parent_code(module.get("FKZH")),
+            name: text_field(module, &["KZM"]),
+            required_credits: number_field(module.get("YQXF")),
+            courses,
+        });
+    }
+    Ok(TrainingPlan {
+        name: {
+            let name = text_field(summary, &["PYFAMC"]);
+            if name.is_empty() {
+                "当前培养方案".into()
+            } else {
+                name
+            }
+        },
+        required_credits: number_field(summary.get("YQXF")),
+        modules: output,
+    })
+}
+
+fn text_field(value: &Value, keys: &[&str]) -> String {
+    protocol::field(value, keys).trim().to_string()
+}
+
+fn optional_text_field(value: &Value, key: &str) -> Option<String> {
+    let value = text_field(value, &[key]);
+    (!value.is_empty()).then_some(value)
+}
+
+fn optional_parent_code(value: Option<&Value>) -> Option<String> {
+    let value = value.map(protocol::text).unwrap_or_default();
+    let value = value.trim();
+    (!value.is_empty() && value != "0" && value != "-1").then(|| value.to_string())
+}
+
+fn number_field(value: Option<&Value>) -> Option<f64> {
+    let value = value?;
+    let number = value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|value| value.trim().parse().ok()))?;
+    number.is_finite().then_some(number)
+}
+
 /// 从 `dqxnxq.rows` 选当前学期。
 ///
 /// 优先使用调用方给的学期（应用内 qw 课表的当前学期）；否则找 SFDQ/CURRENT/SFSY
@@ -289,7 +477,144 @@ fn rows<'a>(v: &'a Value, key: &str) -> Result<&'a Vec<Value>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{course_clock, parse_raw_weeks, parse_weeks};
+    use super::{course_clock, parse_raw_weeks, parse_weeks, project_training_plan};
+    #[test]
+    fn training_plan_projects_only_allowlisted_plan_fields() {
+        use serde_json::{Value, json};
+
+        let raw = json!({
+            "summary": [{
+                "PYFADM": "private-plan-code",
+                "PYFAMC": "计算机科学与技术",
+                "YQXF": "160.0",
+                "WCXF": 108,
+                "XH": "private-student-id",
+                "GPA": 4.0,
+            }],
+            "modules": [{
+                "module": {
+                    "KZH": "major",
+                    "FKZH": "0",
+                    "KZM": "专业教育",
+                    "YQXF": 90,
+                    "WCXF": 70,
+                    "SFTG": "1",
+                },
+                "courses": [{
+                    "KCH": "CS101",
+                    "KCM": "数据结构",
+                    "XF": "4.0",
+                    "KCXZDM_DISPLAY": "必修",
+                    "CJ": "grade-secret",
+                    "ZSCJ": "score-secret",
+                    "XFJD": "point-secret",
+                    "JDF": "credit-point-secret",
+                    "SFTG": "1",
+                    "SFXK": "1",
+                    "XH": "private-student-id",
+                }, {
+                    "KCH": "CS201",
+                    "KCM": "操作系统",
+                    "XF": 4,
+                    "KCLBDM_DISPLAY": "专业必修",
+                    "CJ": "another-grade",
+                }],
+            }, {
+                "module": {"KZH": "elective", "FKZH": "major", "KZM": "专业选修", "YQXF": 12},
+                "courses": [],
+            }],
+            "calculatedAt": "private-calculation-time",
+            "updatedAt": 123,
+        });
+        let plan = project_training_plan(&raw).unwrap();
+        let output = serde_json::to_value(&plan).unwrap();
+        assert_eq!(
+            output,
+            json!({
+                "name": "计算机科学与技术",
+                "requiredCredits": 160.0,
+                "modules": [{
+                    "code": "major",
+                    "name": "专业教育",
+                    "requiredCredits": 90.0,
+                    "courses": [{
+                        "code": "CS101",
+                        "name": "数据结构",
+                        "credits": 4.0,
+                        "nature": "必修",
+                    }, {
+                        "code": "CS201",
+                        "name": "操作系统",
+                        "credits": 4.0,
+                        "nature": "专业必修",
+                    }],
+                }, {
+                    "code": "elective",
+                    "parentCode": "major",
+                    "name": "专业选修",
+                    "requiredCredits": 12.0,
+                    "courses": [],
+                }],
+            })
+        );
+        let encoded = output.to_string();
+        for private_field in [
+            "PYFADM",
+            "WCXF",
+            "SFTG",
+            "SFXK",
+            "CJ",
+            "ZSCJ",
+            "XFJD",
+            "JDF",
+            "GPA",
+            "XH",
+            "calculatedAt",
+            "updatedAt",
+        ] {
+            assert!(
+                !encoded.contains(private_field),
+                "unexpected field: {private_field}"
+            );
+        }
+        for private_value in [
+            "private-plan-code",
+            "private-student-id",
+            "grade-secret",
+            "score-secret",
+            "point-secret",
+            "credit-point-secret",
+            "private-calculation-time",
+        ] {
+            assert!(
+                !encoded.contains(private_value),
+                "unexpected value: {private_value}"
+            );
+        }
+        fn assert_no_identifier_keys(value: &Value) {
+            match value {
+                Value::Object(object) => {
+                    for (key, value) in object {
+                        assert!(!["student", "studentId", "studentCode"].contains(&key.as_str()));
+                        assert_no_identifier_keys(value);
+                    }
+                }
+                Value::Array(items) => items.iter().for_each(assert_no_identifier_keys),
+                _ => {}
+            }
+        }
+        assert_no_identifier_keys(&output);
+    }
+
+    #[test]
+    fn training_plan_rejects_incomplete_snapshot_shape() {
+        use serde_json::json;
+        assert!(project_training_plan(&json!({"summary": [], "modules": []})).is_err());
+        assert!(
+            project_training_plan(&json!({"summary": [{}], "modules": [{"module": {}}]})).is_err()
+        );
+    }
+
     #[test]
     fn parses_explicit_course_times() {
         assert_eq!(course_clock("830", "09:25:00"), Some([510, 565]));

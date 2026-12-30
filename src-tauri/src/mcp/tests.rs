@@ -36,6 +36,15 @@ fn test_resources_uris_and_metadata() {
         .as_deref()
         .is_some_and(|d| d.contains("不访问学校接口") && d.contains("不触发选课状态同步或持久化写入")));
     assert!(uris.contains(&"your-szu-life://data/enrollment/grades"));
+    assert!(uris.contains(&"your-szu-life://data/enrollment/training-plan"));
+    let training_plan = resources
+        .iter()
+        .find(|resource| resource.uri == "your-szu-life://data/enrollment/training-plan")
+        .unwrap();
+    assert!(training_plan
+        .description
+        .as_deref()
+        .is_some_and(|description| description.contains("缓存") && description.contains("不访问学校")));
     assert!(uris.contains(&"your-szu-life://data/enrollment/exams"));
     assert!(uris.contains(&"your-szu-life://data/evaluation/pending"));
     assert!(uris.contains(&"your-szu-life://data/uooc/courses"));
@@ -85,6 +94,12 @@ fn test_all_tools_registered() {
     assert!(tool_names.contains(&"enrollment_get_snapshot"));
     assert!(tool_names.contains(&"enrollment_get_selected_courses"));
     assert!(tool_names.contains(&"enrollment_search_courses"));
+    let training_plan = tools.iter().find(|tool| tool.name == "enrollment_get_training_plan").unwrap();
+    assert!(training_plan.output_schema.as_ref().unwrap()["properties"]["modules"].is_object());
+    let reviews = tools.iter().find(|tool| tool.name == "enrollment_set_course_reviews").unwrap();
+    for field in ["scope", "batch", "updates"] {
+        assert!(reviews.input_schema["properties"][field]["description"].is_string());
+    }
     let order = tools.iter().find(|tool| tool.name == "enrollment_set_course_order").unwrap();
     for field in ["scope", "batch", "entries"] {
         assert!(order.input_schema["properties"][field]["description"].is_string());
@@ -107,6 +122,9 @@ fn test_all_tools_registered() {
     assert!(search_courses.input_schema["properties"]["cache_only"]["description"]
         .as_str()
         .is_some_and(|d| d.contains("缓存")));
+    let catalog = search_courses.output_schema.as_ref().unwrap();
+    assert!(catalog["properties"]["studentCampus"].is_object());
+    assert!(catalog["properties"]["courses"].is_object());
     let get_grades = tools
         .iter()
         .find(|tool| tool.name == "enrollment_get_grades")

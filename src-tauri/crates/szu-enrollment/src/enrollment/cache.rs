@@ -1,5 +1,5 @@
 use super::model::{Context, Course, Query};
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use std::{cell::RefCell, collections::HashMap, path::Path};
 
 struct Recommendations {
@@ -154,8 +154,37 @@ impl Cache {
         context: &super::model::Context,
         query: &super::model::Query,
     ) -> Result<serde_json::Value, String> {
-        let (mut courses, updated, pages) =
-            self.catalog_rows(account, context, Some(&query.category))?;
+        let full = matches!(query.category.as_str(), "TJKC" | "FANKC" | "TYKC");
+        let complete_catalog = if full {
+            let canonical = super::model::Query {
+                category: query.category.clone(),
+                keyword: String::new(),
+                page: 0,
+            };
+            let scope = serde_json::to_string(&(context, canonical)).map_err(|e| e.to_string())?;
+            self.get::<(Vec<Course>, bool, i64)>(account, "catalog", &scope)?
+                .filter(|(_, complete, _)| *complete)
+        } else {
+            None
+        };
+        let (mut courses, updated, pages, stored_complete) = match complete_catalog {
+            Some((courses, complete, at)) => (courses, Some(at), 1, complete),
+            None => {
+                let (courses, updated, pages) =
+                    self.catalog_rows(account, context, Some(&query.category))?;
+                let canonical = super::model::Query {
+                    category: query.category.clone(),
+                    keyword: String::new(),
+                    page: 0,
+                };
+                let scope =
+                    serde_json::to_string(&(context, canonical)).map_err(|e| e.to_string())?;
+                let complete = self
+                    .get::<(Vec<Course>, bool, i64)>(account, "catalog", &scope)?
+                    .is_some_and(|(_, complete, _)| complete);
+                (courses, updated, pages, complete)
+            }
+        };
         if query.category != "TJKC" && !courses.is_empty() {
             self.mark_recommended(context, &mut courses)?;
         }
@@ -168,9 +197,15 @@ impl Cache {
         });
         courses.sort_by(|a, b| a.code.cmp(&b.code).then(a.id.cmp(&b.id)));
         let total = courses.len();
-        if matches!(query.category.as_str(),"TJKC"|"FANKC"|"TYKC") {
-            let total=courses.len();
-            return Ok(serde_json::json!({"courses":courses,"total":total,"complete":true,"updatedAt":updated,"cachedPages":pages,"query":query,"coverage":"complete","context":context}));
+        if full {
+            let coverage = if stored_complete {
+                "complete"
+            } else {
+                "partial"
+            };
+            return Ok(
+                serde_json::json!({"courses":courses,"total":total,"complete":stored_complete,"updatedAt":updated,"cachedPages":pages,"query":query,"coverage":coverage,"context":context}),
+            );
         }
         let start = (query.page as usize).saturating_mul(10);
         let page: Vec<_> = courses.into_iter().skip(start).take(10).collect();
@@ -374,10 +409,12 @@ mod tests {
                 .unwrap(),
             Some(json!({"updated": 0}))
         );
-        assert!(cache
-            .get::<serde_json::Value>("a", "workspace", scope)
-            .unwrap()
-            .is_none());
+        assert!(
+            cache
+                .get::<serde_json::Value>("a", "workspace", scope)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(count_rows(&mut cache.db.clone(), "a"), 1);
     }
 }

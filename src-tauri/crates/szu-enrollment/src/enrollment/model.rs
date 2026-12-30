@@ -1,5 +1,14 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(
+    schemars::JsonSchema, Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct Campus {
+    pub code: String,
+    pub name: String,
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
@@ -65,6 +74,8 @@ pub struct Course {
     pub is_mooc: bool,
     #[serde(default)]
     pub conflict: bool,
+    #[serde(default)]
+    pub teaching_campuses: Vec<Campus>,
     #[serde(default)]
     pub section: String,
     #[serde(default)]
@@ -359,6 +370,8 @@ pub enum Admission {
 pub struct Snapshot {
     pub mode: Mode,
     pub context: Context,
+    #[serde(default)]
+    pub student_campus: Option<Campus>,
     #[serde(default)]
     pub manual_batch: bool,
     pub logged_in: bool,

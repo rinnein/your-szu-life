@@ -21,6 +21,7 @@ export function CatalogFilters({
   change,
   pre,
   hasMarks,
+  hasHints,
   sort,
   notes,
   onSort,
@@ -30,6 +31,7 @@ export function CatalogFilters({
   change: (v: Filters) => void;
   pre: boolean;
   hasMarks: boolean;
+  hasHints: boolean;
   sort: boolean;
   notes: boolean;
   onSort: () => void;
@@ -98,12 +100,8 @@ export function CatalogFilters({
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-muted">显示顺序</span>
         {flag("requiredFirst", "必修优先")}
-        {hasMarks && (
-          <>
-            {toggle("外部排序", sort, onSort)}
-            {toggle("外部提示", notes, onNotes)}
-          </>
-        )}
+        {hasMarks && toggle("AI 排序", sort, onSort)}
+        {hasHints && toggle("AI 提示", notes, onNotes)}
       </div>
       {f.onlyRecommended && (
         <p className="text-xs text-muted">

@@ -7,7 +7,7 @@ import { periodClock, clockLabel } from "../timetable/periods";
 import { formatWeeks } from "../timetable/merge";
 import { useCacheMode } from "./view-mode";
 import { useEnrollment } from "./use-enrollment";
-import { Choice } from "./shared";
+import { CourseCampusWarning, Choice } from "./shared";
 import { overlapLabel, conflicts, timetable, type Course, type Snapshot, type Slot } from "./model";
 import { volunteerChoices } from "./VolunteerPlan";
 import { sameCourse } from "./course-groups";
@@ -160,12 +160,15 @@ export function Schedule({ state: s, trial }: { state: Snapshot; trial?: Course 
         </span>
       </div>
       {trial && (
-        <p className="text-sm text-primary">
-          试排 {trial.name} · {trial.teacher} · {trial.schedule || "时间待定"}
-          {!pre &&
-            selected.some((c) => sameCourse(c, trial) && c.id !== trial.id) &&
-            "（已替换原班预览）"}
-        </p>
+        <div className="text-sm text-primary">
+          <p>
+            试排 {trial.name} · {trial.teacher} · {trial.schedule || "时间待定"}
+            {!pre &&
+              selected.some((c) => sameCourse(c, trial) && c.id !== trial.id) &&
+              "（已替换原班预览）"}
+          </p>
+          <CourseCampusWarning course={trial} studentCampus={s.studentCampus} />
+        </div>
       )}
       {items.length ? (
         <TimetableGrid days={days.filter((d) => day === "all" || day === d.key)} items={items} />
@@ -196,7 +199,8 @@ export function Schedule({ state: s, trial }: { state: Snapshot; trial?: Course 
               <p>
                 {status(course)} · {course.code} · {course.section} · {course.teacher}
               </p>
-              <p>{course.schedule}</p>
+              <p>{course.schedule || "时间地点待定"}</p>
+              <CourseCampusWarning course={course} studentCampus={s.studentCampus} />
               {course.note && <p>{course.note}</p>}
               {focus.flatMap((a) =>
                 clashes(a).map((b) => (

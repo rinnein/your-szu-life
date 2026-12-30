@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Button, Dialog } from "material/react";
 import { samePreferenceGroup, saturated } from "./course-groups";
 import type { Course } from "./model";
-import { OperationError } from "./shared";
+import { CourseCampusWarning, OperationError } from "./shared";
 import { useEnrollment } from "./use-enrollment";
 
 export type EnrollmentChoiceInput = { course: Course; old?: Course; drop?: boolean };
@@ -116,6 +116,7 @@ export function EnrollmentChoice({
           {course.section || course.id} · {course.teacher || "教师待定"}
         </p>
         <p className="text-sm text-muted">{course.schedule || "时间地点未安排"}</p>
+        <CourseCampusWarning course={course} studentCampus={s?.studentCampus} />
         <OperationError
           message={
             error || errors.selectOnce || errors.drop || errors.labs || errors.volunteerRanks
