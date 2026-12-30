@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     Needs2fa,
+    CaptchaRequired,
     AdmissionRestricted,
     Session,
     Forbidden,
@@ -130,6 +131,8 @@ pub fn course(v: &Value, category: &str) -> Option<Course> {
             .find_map(|k| v[*k].as_f64().or_else(|| v[*k].as_str()?.parse().ok()))
     };
     Some(Course {
+        nature: field(v, &["courseNatureName", "KCXZDM_DISPLAY"]),
+        recommended: category == "TJKC" || text(&v["teachingClassType"]) == "TJKC",
         id,
         code: field(v, &["courseNumber", "courseCode", "KCH"]),
         name: field(v, &["courseName", "KCM"]),

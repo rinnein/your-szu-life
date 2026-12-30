@@ -1,6 +1,7 @@
 mod academic;
 mod cache;
 mod calendar;
+pub mod catalog;
 mod captcha;
 mod captcha_flow;
 mod client;
@@ -491,12 +492,10 @@ impl Service {
                 if e.kind == Failure::Needs2fa {
                     self.pause("需2FA验证，完成认证后继续任务");
                     self.resume_after_auth.store(true, Ordering::SeqCst);
-                } else if e.kind == Failure::Permanent
-                    || (e.kind == Failure::Business
-                        && !["验证码", "自动识别未成功"]
-                            .iter()
-                            .any(|part| e.message.contains(part)))
-                {
+                } else if e.kind == Failure::CaptchaRequired {
+                    self.pause(&e.message);
+                    self.resume_after_auth.store(true, Ordering::SeqCst);
+                } else if matches!(e.kind, Failure::Permanent | Failure::Business) {
                     self.pause(&e.message);
                 } else {
                     self.message(&e.message);
@@ -1059,65 +1058,24 @@ impl Service {
             }
         }
         self.message("正在识别验证码并登录");
-        let mut structural = 0;
-        for _ in 0..5 {
-            let mut c = self.client(true)?;
-            let (token, bytes) = match c.captcha() {
-                Ok(v) => v,
-                Err(e) => {
-                    if e.kind == Failure::Protocol {
-                        structural += 1;
-                        if structural < 3 {
-                            continue;
-                        }
-                    }
-                    return Err(e);
-                }
-            };
-            let points = match captcha::recognize(&bytes) {
-                Ok(p) => {
-                    structural = 0;
-                    p
-                }
-                Err(error) => {
-                    if error == captcha::RecognitionError::ModelMissing {
-                        return Err(Error::new(Failure::Protocol, "ocr_model_missing"));
-                    }
-                    if error == captcha::RecognitionError::Structure {
-                        structural += 1;
-                    } else {
-                        structural = 0;
-                    }
-                    if structural >= 3 {
-                        return Err(Error::new(
-                            Failure::Protocol,
-                            "验证码连续三次结构异常，请使用手动点选",
-                        ));
-                    }
-                    *self.challenge.lock().unwrap() = Some((c, token));
-                    continue;
-                }
-            };
-            match c.login(&profile.student_id, &profile.password, &token, &points) {
-                Ok(()) => {
-                    self.save_client(&c)?;
-                    return self.refresh_context(&c, &profile.student_id);
-                }
-                Err(e)
-                    if e.kind == Failure::Business
-                        && ["验证码", "校验码", "verifyCode", "vcode"]
-                            .iter()
-                            .any(|part| e.message.contains(part)) =>
+        let mut c = self.client(true)?;
+        let (token, bytes) = c.captcha()?;
+        let points = captcha::recognize(&bytes).map_err(|_| {
+            Error::new(Failure::CaptchaRequired, "自动识别未成功，请手动点选验证码")
+        })?;
+        c.login(&profile.student_id, &profile.password, &token, &points)
+            .map_err(|e| {
+                if e.kind == Failure::Business
+                    && ["验证码", "校验码", "verifyCode", "vcode"]
+                        .iter()
+                        .any(|part| e.message.contains(part))
                 {
-                    continue
+                    return Error::new(Failure::CaptchaRequired, "验证码未通过，请手动点选验证码");
                 }
-                Err(e) => return Err(e),
-            }
-        }
-        Err(Error::new(
-            Failure::Business,
-            "自动识别未成功，请使用手动点选验证码",
-        ))
+                e
+            })?;
+        self.save_client(&c)?;
+        self.refresh_context(&c, &profile.student_id)
     }
     fn refresh_context(&self, c: &client::Client, student: &str) -> Result<()> {
         // Login is already saved even if the school is still initializing.
@@ -1214,6 +1172,7 @@ impl Service {
                     carry: if same_term { carry } else { Vec::new() },
                     ..Default::default()
                 });
+            s.catalog_prefs = restored.as_ref().map(|v| v.catalog_prefs.clone()).unwrap_or_default();
             s.tasks = restored.map(|v| v.tasks).unwrap_or_default();
             s.running = false;
             for t in &mut s.tasks {
@@ -1752,7 +1711,8 @@ impl Service {
         }
         let _operation = self.operation.lock().unwrap();
         let profile = self.identity()?;
-        if let Action::SaveDraft { context, .. }
+        if let Action::MuteGroup { context, .. }
+        | Action::SaveDraft { context, .. }
         | Action::ApplyDraft { context }
         | Action::DiscardDraft { context }
         | Action::SelectOnce { context, .. } = &action
@@ -1965,6 +1925,13 @@ impl Service {
             } => {
                 self.require_writable_batch()?;
                 self.select_once(&self.client(false)?, course, old_course)?;
+            }
+            Action::MuteGroup { id, muted, .. } => {
+                let state = self.snapshot();
+                ensure_batch_writable(&state)?;
+                let prefs = state.catalog_prefs.toggle(&state.courses, &id, muted)?;
+                self.save_preferences(prefs)?;
+                return Ok(json!(self.snapshot()));
             }
             Action::Pin { id, pinned } => {
                 let mut s = self.state.lock().unwrap();

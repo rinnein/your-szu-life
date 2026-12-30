@@ -532,3 +532,61 @@ it("distinguishes confirmed classes from paused targets outside standard hours",
   expect(screen.queryByText("已暂停")).toBeNull();
   expect(screen.getByText("操作系统")).toBeInTheDocument();
 });
+
+it("filters required classes and independently enables matching external advice", async () => {
+  const c = snapshot.courses[2];
+  c.nature = "必修";
+  c.recommended = true;
+  snapshot.catalogPrefs = {
+    scope: "current",
+    muted: [],
+    ranking: {
+      scope: "current",
+      batch: snapshot.context.batch,
+      entries: [{ id: c.id, teacher: c.teacher, code: c.code, color: "blue", note: "演示建议" }],
+    },
+  };
+  mount();
+  const first = () => screen.getByTestId("catalog-courses").querySelector("summary")?.textContent;
+  const sort = await screen.findByRole("button", { name: "外部排序" });
+  expect(first()).toContain("中国历史与文化");
+  fireEvent.click(sort);
+  expect(first()).toContain(c.name);
+  expect(screen.queryByText(/演示建议/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "外部提示" }));
+  expect(screen.getByText(/演示建议/)).toBeInTheDocument();
+  fireEvent.click(sort);
+  fireEvent.click(screen.getByRole("button", { name: "必修优先" }));
+  expect(first()).toContain(c.name);
+  fireEvent.click(screen.getByRole("button", { name: "仅看必修" }));
+  expect(screen.queryByText("中国历史与文化")).toBeNull();
+  expect(screen.getByText(c.name)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+  expect(first()).toContain("中国历史与文化");
+});
+it("keeps muted groups last and rejects stale external advice", async () => {
+  const c = snapshot.courses[0];
+  snapshot.catalogPrefs = {
+    scope: "current",
+    muted: [c],
+    ranking: {
+      scope: "previous",
+      batch: snapshot.context.batch,
+      entries: [{ id: c.id, teacher: c.teacher, code: c.code, note: "旧建议" }],
+    },
+  };
+  mount();
+  const restore = await screen.findByRole("button", { name: "解除屏蔽" });
+  expect(screen.queryByRole("button", { name: "外部提示" })).toBeNull();
+  const rows = screen.getByTestId("catalog-courses").querySelectorAll("summary");
+  expect(rows[rows.length - 1]).toHaveTextContent(c.name);
+  fireEvent.click(restore);
+  await waitFor(() =>
+    expect(actions).toContainEqual({
+      type: "muteGroup",
+      id: c.id,
+      context: snapshot.context,
+      muted: false,
+    }),
+  );
+});

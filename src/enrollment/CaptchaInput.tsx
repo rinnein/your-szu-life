@@ -20,7 +20,6 @@ type View = {
   id?: string;
   points: Point[];
   phase: "loading" | "auto" | "manual" | "submitting";
-  retries: number;
   message: string;
 };
 const paint = () =>
@@ -38,7 +37,6 @@ export default function CaptchaInput({
   const [view, setView] = useState<View>({
     points: [],
     phase: "loading",
-    retries: 0,
     message: "正在获取验证码",
   });
   const region = useRef<HTMLDivElement>(null);
@@ -110,34 +108,33 @@ export default function CaptchaInput({
     await paint();
     return valid(r);
   };
-  const submit = async (r: number, automatic: boolean) => {
+  const submit = async (r: number) => {
     if (
       !valid(r) ||
       !current.current.id ||
       current.current.points.length !== 4 ||
       current.current.phase === "submitting"
     )
-      return "stop";
+      return;
     update({ phase: "submitting", message: "正在提交登录" });
     const reply = await request("captchaSubmit", r, {
       challengeId: current.current.id,
       points: current.current.points,
     });
-    if (!valid(r)) return "stop";
-    if (authenticated(reply)) return "stop";
+    if (!valid(r)) return;
+    if (authenticated(reply)) return;
     update({
       id: undefined,
-      phase: automatic ? "auto" : "manual",
-      message: reply?.message ?? "本次登录未完成，请重新检查登录状态",
+      image: undefined,
+      points: [],
+      phase: "manual",
+      message:
+        reply?.status === "rejected"
+          ? "验证码未通过，请点击「换一张」后重新点选"
+          : (reply?.message ?? "本次登录未完成，请重新检查登录状态"),
     });
-    if (reply?.status === "rejected") {
-      if (automatic) return "retry";
-      await prepare(r, false);
-    }
-    return "stop";
   };
   const automate = async (r: number, needsImage: boolean) => {
-    let structural = 0;
     if (needsImage && !(await prepare(r, true))) return;
     while (valid(r) && current.current.id) {
       update({ phase: "auto", message: "正在自动识别，点击图片即可接管" });
@@ -150,7 +147,6 @@ export default function CaptchaInput({
         update({ phase: "manual", message: "请先安装本地 OCR 模型" });
         return;
       }
-      let retry = false;
       if (
         reply?.status === "point" &&
         reply.challengeId === id &&
@@ -159,29 +155,17 @@ export default function CaptchaInput({
         reply.point
       ) {
         if (current.current.points.length !== accepted.length) return;
-        structural = 0;
         update({ points: [...accepted, reply.point] });
-        if (current.current.points.length === 4) retry = (await submit(r, true)) === "retry";
-        else {
-          await paint();
-          continue;
-        }
-        if (!retry) return;
-      } else if (reply?.status === "structural" || reply?.status === "uncertain") {
-        structural = reply.status === "structural" ? structural + 1 : 0;
-        retry = true;
+        if (current.current.points.length === 4) return submit(r);
+        await paint();
       } else {
-        update({ phase: "manual", message: "自动识别已停止，可手动点选" });
+        update({
+          phase: "manual",
+          message: accepted.length
+            ? "已保留标记，请继续点选剩余的字"
+            : "自动识别未完成，请手动点选",
+        });
         return;
-      }
-      if (retry) {
-        if (structural >= 3 || current.current.retries >= 4) {
-          if (!current.current.id && !(await prepare(r, false))) return;
-          update({ phase: "manual", message: "自动识别未完成，请手动点选" });
-          return;
-        }
-        update({ retries: current.current.retries + 1 });
-        if (!(await prepare(r, true))) return;
       }
     }
   };
@@ -209,7 +193,7 @@ export default function CaptchaInput({
           type="button"
           disabled={locked || !view.id}
           aria-label="点选验证码"
-          className="relative h-[80px] w-[250px] disabled:cursor-wait"
+          className="relative aspect-[25/8] w-full max-w-[375px] disabled:cursor-wait"
           onClick={(e) => {
             if (
               current.current.phase === "submitting" ||
@@ -226,15 +210,26 @@ export default function CaptchaInput({
             update({ phase: "manual", message: "手动点选：满四个点后自动登录" });
             if (current.current.points.some((p) => p[0] === point[0] && p[1] === point[1])) return;
             update({ points: [...current.current.points, point] });
-            if (current.current.points.length === 4) void submit(r, false);
+            if (current.current.points.length === 4) void submit(r);
           }}
         >
-          <img src={view.image} width={250} height={80} alt="学校点选验证码" draggable={false} />
+          <img
+            src={view.image}
+            className="size-full"
+            width={250}
+            height={80}
+            alt="学校点选验证码"
+            draggable={false}
+          />
           {view.points.map(([x, y], i) => (
             <span
               key={i}
               className="pointer-events-none absolute rounded bg-accent px-1 text-accent-foreground"
-              style={{ left: x, top: y }}
+              style={{
+                left: (x / 250) * 100 + "%",
+                top: (y / 80) * 100 + "%",
+                transform: "translate(-50%,-50%)",
+              }}
               aria-label={`标记 ${i + 1}`}
             >
               {i + 1}
@@ -248,22 +243,36 @@ export default function CaptchaInput({
         <Button
           size="xs"
           variant="tonal"
-          disabled={locked || view.phase === "auto"}
+          disabled={locked || !view.id || view.phase === "auto"}
           onClick={() => {
             const r = cancel();
-            update({ retries: 0, phase: "auto" });
-            void automate(r, !current.current.id);
+            update({ phase: "auto" });
+            void automate(r, false);
           }}
         >
           自动识别
         </Button>
-        <span aria-label="验证码重试次数" className="text-xs text-muted">
-          已重试 {view.retries} 次
-        </span>
+        {view.points.length > 0 && view.id && (
+          <Button
+            size="xs"
+            variant="text"
+            disabled={locked}
+            onClick={() => {
+              cancel();
+              update({
+                points: current.current.points.slice(0, -1),
+                phase: "manual",
+                message: "已撤销上一点，请继续点选",
+              });
+            }}
+          >
+            撤销上一点
+          </Button>
+        )}
         <Button
           size="xs"
           variant="text"
-          disabled={locked}
+          disabled={locked || !view.id}
           onClick={() => {
             cancel();
             update({ points: [], phase: "manual", message: "按顶部顺序点选四个字" });

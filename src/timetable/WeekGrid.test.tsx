@@ -81,13 +81,17 @@ describe("WeekGrid", () => {
     );
   });
 
-  it("keeps sessions that do not match a period in a separate section", () => {
+  it("positions early sessions on the minute axis", () => {
     render(
       <WeekGrid
         sessions={[session({ startMs: atToday(7, 0), endMs: atToday(7, 0) + 30 * 60_000 })]}
         semesterCourses={[]}
       />,
     );
-    expect(screen.getAllByText("其他时段").length).toBeGreaterThan(0);
+    expect(screen.queryByText("其他时段")).toBeNull();
+    const block = screen.getByRole("button", { name: /高等数学/ }).parentElement!;
+    expect(block.dataset.start).toBe("420");
+    expect(block.dataset.end).toBe("450");
+    expect(block.style.top).toBe("0%");
   });
 });

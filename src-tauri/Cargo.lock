@@ -9807,6 +9807,7 @@ dependencies = [
  "regex",
  "reqwest",
  "reqwest_cookie_store",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "soup3",

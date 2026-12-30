@@ -34,9 +34,15 @@ impl Gear {
         }
     }
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Course {
+    /// 教务返回的课程性质，如必修或选修。
+    #[serde(default)]
+    pub nature: String,
+    /// 当前批次本班推荐目录确认过的教学班。
+    #[serde(default)]
+    pub recommended: bool,
     pub id: String,
     pub code: String,
     pub name: String,
@@ -368,6 +374,8 @@ pub struct Snapshot {
     pub tasks: Vec<Task>,
     pub pins: Vec<String>,
     #[serde(default)]
+    pub catalog_prefs: super::catalog::Preferences,
+    #[serde(default)]
     pub stage: String,
     #[serde(default)]
     pub batch_name: String,
@@ -393,7 +401,7 @@ pub struct Snapshot {
     #[serde(default)]
     pub academic_recalculation: Option<i64>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Query {
     pub category: String,

@@ -46,7 +46,7 @@ export function minuteOfDay(ms: number): number {
  *
  * 上课时间按「开始时刻」匹配到最近的作息块（±15 分钟），结束时刻用来推算
  * 跨越了几个节次（±20 分钟）。一门 08:30–10:05 的课会落在第 1 节行，
- * 标签显示「第1–2节」；完全匹配不到时返回 undefined，由页面放进「其他时段」。
+ * 标签显示「第1–2节」；仅用于节次标签，网格始终使用实际时刻。
  */
 export type SessionSlot = {
   row: PeriodRow;
@@ -111,17 +111,4 @@ export function periodClock(start: number, end: number): ClockRange | undefined 
 
 export function clockLabel([start, end]: ClockRange) {
   return `${formatMinute(start)}–${formatMinute(end)}`;
-}
-
-export function standardRows(start: number, end: number, clock?: ClockRange) {
-  const first = rowIndexForPeriod(start),
-    last = rowIndexForPeriod(end);
-  if (clock) {
-    const a = PERIOD_BLOCKS.findIndex((row) => row.startMinute === clock[0]);
-    const b = PERIOD_BLOCKS.findIndex((row) => row.endMinute === clock[1]);
-    return a >= 0 && b >= a ? { startRow: a, endRow: b } : undefined;
-  }
-  return first !== undefined && last !== undefined && start <= end
-    ? { startRow: first, endRow: last }
-    : undefined;
 }

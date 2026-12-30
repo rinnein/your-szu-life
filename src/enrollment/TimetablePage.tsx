@@ -3,8 +3,8 @@ import { createPortal } from "react-dom";
 import { Button, Dialog } from "material/react";
 import { TimetableGrid } from "../timetable/TimetableGrid";
 import { courseTone } from "../timetable/colors";
-import { standardRows, clockLabel } from "../timetable/periods";
-import { placeInGrid, formatWeeks } from "../timetable/merge";
+import { periodClock, clockLabel } from "../timetable/periods";
+import { formatWeeks } from "../timetable/merge";
 import { useCacheMode } from "./view-mode";
 import { useEnrollment } from "./use-enrollment";
 import { Choice } from "./shared";
@@ -50,17 +50,6 @@ export function Schedule({ state: s, trial }: { state: Snapshot; trial?: Course 
   const clashes = (a: Slot) =>
     slots.filter((b) => conflicts(a, b) && !sameCourse(a.course, b.course));
   const count = slots.filter((a) => clashes(a).length).length;
-  const extras: Slot[] = [];
-  const groups = placeInGrid(
-    slots.flatMap((slot) => {
-      const rows = standardRows(slot.start, slot.end, slot.clock);
-      if (!rows) {
-        extras.push(slot);
-        return [];
-      }
-      return [{ slot, dayIndex: day === "all" ? slot.day - 1 : 0, ...rows }];
-    }),
-  );
   const weekLabel = (weeks: number[]) => {
     if (weeks.length === 30) return "全部周次";
     if (weeks.length >= 3 && weeks.every((w, i) => w === weeks[0] + i * 2))
@@ -69,51 +58,56 @@ export function Schedule({ state: s, trial }: { state: Snapshot; trial?: Course 
       );
     return formatWeeks(weeks);
   };
-  const card = (a: Slot, i: number, extra = false) => {
+  const items = slots.map((a, i) => {
     const c = a.course,
       tone = courseTone(c.name);
     const solid = isSelected(c);
     const time = a.clock ? clockLabel(a.clock) : a.start + "–" + a.end + "节";
-    return (
-      <button
-        key={i}
-        type="button"
-        data-selection={solid ? "confirmed" : "expected"}
-        onClick={() => setActive(c.id)}
-        className={`flex flex-1 flex-col gap-0.5 rounded-md text-left leading-tight [overflow-wrap:anywhere] ${extra ? "p-3 text-sm" : "p-1 text-[11px] lg:text-xs"} ${tone.bar} ${solid ? "border-l-[3px] " + tone.soft : "border border-dashed bg-transparent text-muted"} ${c.id === trial?.id ? "ring-2 ring-inset ring-primary" : ""}`}
-      >
-        {extra && (
-          <span>
-            {days[a.day - 1].label} {time} · {weekLabel(a.weeks)}
+    const clock = a.clock ?? periodClock(a.start, a.end);
+    return {
+      key: String(i),
+      dayIndex: day === "all" ? a.day - 1 : 0,
+      clock,
+      content: (
+        <button
+          aria-label={[
+            days[a.day - 1].label,
+            time,
+            c.name,
+            c.teacher,
+            status(c),
+            weekLabel(a.weeks),
+            clashes(a).length ? "冲突" : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+          type="button"
+          data-selection={solid ? "confirmed" : "expected"}
+          onClick={() => setActive(c.id)}
+          className={`flex flex-1 flex-col gap-0.5 rounded-md text-left leading-tight [overflow-wrap:anywhere] min-h-0 overflow-hidden p-1 text-[11px] lg:text-xs ${tone.bar} ${solid ? "border-l-[3px] " + tone.soft : "border border-dashed bg-transparent text-muted"} ${c.id === trial?.id ? "ring-2 ring-inset ring-primary" : ""}`}
+        >
+          <span
+            className={`shrink-0 font-semibold ${clock && clock[1] - clock[0] < 50 ? "line-clamp-2 text-[10px]" : "line-clamp-4"}`}
+          >
+            {c.name}
           </span>
-        )}
-        <span className="font-semibold">
-          {c.name}
-          {extra && c.teacher && " · " + c.teacher}
-        </span>
-        <span className="text-[10px]">{status(c)}</span>
-        {clashes(a).length > 0 && <strong className="text-danger">冲突</strong>}
-        {!extra && (
+          <span className="shrink-0 text-[10px]">
+            {status(c)}
+            {clashes(a).length > 0 && <strong className="text-danger"> · 冲突</strong>}
+          </span>
+          {(a.clock || !clock) && (
+            <span className={day === "all" ? "hidden text-[10px] md:block" : "text-[10px]"}>
+              {time}
+            </span>
+          )}
           <span className={day === "all" ? "hidden md:block" : ""}>
-            {c.teacher}
-            {" · " + time}
+            {c.teacher} {!a.clock && clock && time}
           </span>
-        )}
-        {day !== "all" && <span>{c.schedule}</span>}
-      </button>
-    );
-  };
-  const items = groups.map(({ entries, dayIndex, startRow, span }) => ({
-    key: dayIndex + "-" + startRow,
-    dayIndex,
-    startRow,
-    span,
-    content: (
-      <div className="flex h-full flex-col gap-1">
-        {entries.map(({ slot }, i) => card(slot, i))}
-      </div>
-    ),
-  }));
+          {day !== "all" && <span>{c.schedule}</span>}
+        </button>
+      ),
+    };
+  });
   const focus = slots.filter((a) => a.course.id === active);
   const course = focus[0]?.course;
   return (
@@ -173,19 +167,9 @@ export function Schedule({ state: s, trial }: { state: Snapshot; trial?: Course 
             "（已替换原班预览）"}
         </p>
       )}
-      {extras.length > 0 && (
-        <section aria-label="其他时段" className="grid gap-2">
-          <h3 className="text-sm font-medium">其他时段</h3>
-          {extras.map((slot, i) => card(slot, i, true))}
-        </section>
-      )}
       {items.length ? (
-        <TimetableGrid
-          flexible
-          days={days.filter((d) => day === "all" || day === d.key)}
-          items={items}
-        />
-      ) : extras.length ? null : (
+        <TimetableGrid days={days.filter((d) => day === "all" || day === d.key)} items={items} />
+      ) : (
         <p className="py-6 text-center text-muted">当前范围没有排课</p>
       )}
       {data.unscheduled.length > 0 && (

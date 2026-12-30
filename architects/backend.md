@@ -1,5 +1,9 @@
 # Rust workspace、构建与测试契约
 
+TJKC、FANKC、TYKC 全量逐页拉取并缓存，按 totalCount 或末页判断完整；XGXK、FAWKC、FXKC、MOOC 保持按页拉取。全量目录统一缓存于空关键词第 0 页，筛选在本地执行，刷新失败不覆盖旧缓存。前台轮询跳过全量目录，减少访问频率。
+
+选课目录在展开 tcList 时保留父级 courseNatureName。TJKC 目录按账户、学期、批次、校区匹配教学班 ID 和教师，推荐目录更新后使内存索引失效。工作区 catalogPrefs 持久保存随机 scope、屏蔽组和外部建议。enrollment_command 的 muteGroup 校验 context，按课程号或规范化同名关系处理整组。catalog.rs 使用 workspace 中已有的 schemars 生成 MCP 类型。独立查询只写课程缓存，不切换大厅查询；展示偏好在写入成功后推送，不提交选退或改变任务优先级。
+
 本科选课复用 `enrollment_command`。`saveDraft`、`discardDraft`、`applyDraft`、`selectOnce` 校验工作区 context。`volunteerRanks` 读取可用志愿位。`live` 按窗口标签登记可见性，通过已有 Channel 广播 Snapshot；准入初始化时保留低频批次探测。`plan` 随工作区 JSON 保存，旧快照按默认值读取。志愿比较包含关联实验班编号；异步拒绝仅在单个已受理请求可归属时解锁。手动历史批次只读，且不使用仅按学号返回的学校选课结果覆盖历史工作区；未决任务保留在历史工作区，但不阻止离开该只读批次。所有写入和草稿删除都受只读守卫约束。协议、固定志愿位和跨轮承接在 `cargo test -p szu-enrollment --manifest-path src-tauri/Cargo.toml` 验证。
 
 选课后台重登遇到验证码识别失败或提交拒绝时暂停任务，手动验证成功后可恢复。选课与 OJ 的 OCR 均对同一张图片多轮尝试变换与概率匹配，不因单次识别失败自动刷新挑战。OJ 的 `get_oj_captcha` 在 `refresh=false` 时只读缓存，缺失返回 `null`，`refresh=true` 时从站点获取新图。验证码提交消费令牌，失败后不请求替代挑战。OJ 等待手填验证码时，提醒扫描只处理缓存。

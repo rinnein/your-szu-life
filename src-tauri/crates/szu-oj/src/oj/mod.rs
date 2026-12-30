@@ -900,8 +900,8 @@ impl Service {
         e: &Entry,
         manual: Option<(String, String)>,
     ) -> Result<(), String> {
-        self.update_status(id, e, Session::Connecting, "正在连接 OJ");
         if manual.is_none() {
+            self.update_status(id, e, Session::Connecting, "正在连接 OJ");
             if let Ok(profile) = self
                 .request(
                     id,
@@ -935,11 +935,14 @@ impl Service {
                 return Err("请填写验证码".into());
             }
             let mut state = e.state.lock().unwrap();
-            let challenge = state.captcha.take().ok_or("验证码已失效，请刷新")?;
-            if challenge.0 != token {
-                return Err("验证码已变化，请重新填写".into());
+            if state.captcha.is_none() {
+                return Err("验证码已失效，请刷新".into());
             }
-            Some((challenge.1, value))
+            let (_, key, _) = state
+                .captcha
+                .take_if(|(current, _, _)| *current == token)
+                .ok_or("验证码已变化，请重新填写")?;
+            Some((key, value))
         } else {
             let options = self
                 .request(
@@ -971,6 +974,7 @@ impl Service {
                     .unwrap_or_else(|| Err("captcha_recognition_failed".into()));
                 if let Err(error) = &answer_result {
                     if error == "ocr_model_missing" || error == "ocr_model_invalid" {
+                        self.update_status(id, e, Session::CaptchaRequired, "请手填验证码");
                         return Err(error.clone());
                     }
                 }
@@ -991,8 +995,8 @@ impl Service {
                     .lock()
                     .unwrap()
                     .captcha
-                    .as_ref()
-                    .map(|c| c.1.clone())
+                    .take()
+                    .map(|(_, key, _)| key)
                     .ok_or("验证码已变化")?;
                 Some((key, answer))
             } else {
@@ -1049,12 +1053,11 @@ impl Service {
                     .err()
                     .map(|e| e.display())
                     .unwrap_or("登录返回异常".into());
-                let _ = self.challenge(id, e).await;
                 self.update_status(
                     id,
                     e,
                     Session::CaptchaRequired,
-                    "登录未完成，请检查账号密码并手填验证码",
+                    "登录未完成，请检查账号密码并重新获取验证码",
                 );
                 Err(message)
             }

@@ -135,18 +135,19 @@ it("clears points on replacement and does not resume automatically", async () =>
   expect(requests).toHaveLength(2);
   expect(imageId).toBe(2);
 });
-it.each([
-  ["structural", 3],
-  ["uncertain", 5],
-])("bounds %s retries and remains available for manual input", async (status, max) => {
+it.each(["structural", "uncertain"])("keeps the same challenge on %s", async (status) => {
   const original = run.getMockImplementation()!;
   run.mockImplementation((a) =>
     a.type === "captchaPoint" ? Promise.resolve({ status }) : original(a),
   );
   render(<CaptchaInput onAuthenticated={done} />);
   await screen.findByText("自动识别未完成，请手动点选");
-  expect(imageId).toBe(max);
-  expect(screen.getByText(`已重试 ${max - 1} 次`)).toBeVisible();
+  expect(imageId).toBe(1);
+  click(55);
+  expect(points()).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "撤销上一点" }));
+  expect(points()).toHaveLength(0);
+  expect(imageId).toBe(1);
   expect(screen.getByRole("button", { name: "点选验证码" })).toBeEnabled();
   expect(submits()).toHaveLength(0);
 });
@@ -159,7 +160,7 @@ it("discards a reply after unmount instead of submitting", async () => {
   expect(requests).toHaveLength(1);
 });
 
-it("refreshes a manually rejected challenge without restarting OCR", async () => {
+it("waits for an explicit replacement after a challenge is rejected", async () => {
   const original = run.getMockImplementation()!;
   run.mockImplementation((a) =>
     a.type === "captchaSubmit"
@@ -169,10 +170,14 @@ it("refreshes a manually rejected challenge without restarting OCR", async () =>
   render(<CaptchaInput onAuthenticated={done} />);
   await waitFor(() => expect(requests).toHaveLength(1));
   for (const x of [10, 50, 100, 150]) click(x);
-  await screen.findByText("按顶部顺序点选四个字");
+  await screen.findByText("验证码未通过，请点击「换一张」后重新点选");
   expect(submits()).toHaveLength(1);
-  expect(imageId).toBe(2);
+  expect(imageId).toBe(1);
   expect(points()).toHaveLength(0);
+  expect(screen.getByRole("button", { name: "自动识别" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "换一张" }));
+  await screen.findByText("按顶部顺序点选四个字");
+  expect(imageId).toBe(2);
   expect(requests).toHaveLength(1);
 });
 it("does not retry a network failure or password rejection", async () => {
@@ -187,4 +192,16 @@ it("does not retry a network failure or password rejection", async () => {
   expect(submits()).toHaveLength(1);
   expect(imageId).toBe(1);
   expect(done).not.toHaveBeenCalled();
+});
+
+it("hands the same image and prior marks to the user on uncertainty", async () => {
+  render(<CaptchaInput onAuthenticated={done} />);
+  await waitFor(() => expect(requests).toHaveLength(1));
+  await resolvePoint(0);
+  await waitFor(() => expect(requests).toHaveLength(2));
+  await act(async () => requests[1].resolve({ status: "uncertain" }));
+  await screen.findByText("已保留标记，请继续点选剩余的字");
+  expect(points()).toHaveLength(1);
+  expect(imageId).toBe(1);
+  expect(submits()).toHaveLength(0);
 });

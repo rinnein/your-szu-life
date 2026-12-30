@@ -3,7 +3,7 @@ import { Button } from "material/react";
 import { LuChevronLeft, LuChevronRight } from "react-icons/lu";
 import { useLogicalNavigation } from "../logical-navigation";
 import type { SemesterCourse, TimetableSession } from "./types";
-import { rowIndexForPeriod, slotForSession } from "./periods";
+import { minuteOfDay, slotForSession } from "./periods";
 import {
   addDays,
   datesOfWeek,
@@ -11,7 +11,6 @@ import {
   isPendingCheckin,
   localDateKey,
   nextSessionKey,
-  placeInGrid,
   sessionLocation,
   sessionStatus,
   shortDateLabel,
@@ -22,7 +21,6 @@ import {
   weekdayLabel,
 } from "./merge";
 import { useNow } from "./use-now";
-import { SessionCard } from "./SessionCard";
 import { SessionCell } from "./SessionCell";
 import { SessionDetailDialog } from "./SessionDetailDialog";
 import { TimetableGrid, type GridDay, type GridItem } from "./TimetableGrid";
@@ -81,58 +79,32 @@ export function WeekGrid({ sessions, semesterCourses, initialDate }: Props) {
   const hasCurrent = sessions.some((session) => session.startMs <= now && now < session.endMs);
   const nextKey = hasCurrent ? undefined : nextSessionKey(sessions, now);
 
-  const { placements, extras } = useMemo(() => {
-    const entries: {
-      session: TimetableSession;
-      dayIndex: number;
-      startRow: number;
-      endRow: number;
-    }[] = [];
-    const extras: TimetableSession[] = [];
-    for (const session of sessions) {
-      const dayIndex = dayKeys.indexOf(session.date);
-      if (dayIndex < 0) continue;
-      const slot = slotForSession(session.startMs, session.endMs);
-      const startRow = slot ? rowIndexForPeriod(slot.periods[0]) : undefined;
-      const endRow = slot ? rowIndexForPeriod(slot.periods[slot.periods.length - 1]) : undefined;
-      if (startRow === undefined || endRow === undefined) {
-        extras.push(session);
-        continue;
-      }
-      entries.push({ session, dayIndex, startRow, endRow });
-    }
-    return { placements: placeInGrid(entries), extras };
-  }, [sessions, dayKeys]);
-
-  const items: GridItem[] = useMemo(
-    () =>
-      placements.map((placement) => ({
-        key: `${placement.dayIndex}:${placement.startRow}`,
-        dayIndex: placement.dayIndex,
-        startRow: placement.startRow,
-        span: placement.span,
+  const items: GridItem[] = sessions.flatMap((session, i) => {
+    const dayIndex = dayKeys.indexOf(session.date);
+    if (dayIndex < 0) return [];
+    const start = minuteOfDay(session.startMs);
+    const end =
+      localDateKey(new Date(session.endMs)) === session.date ? minuteOfDay(session.endMs) : 1440;
+    return [
+      {
+        key: String(i),
+        dayIndex,
+        clock: end > start ? [start, end] : undefined,
         content: (
-          <div className="flex h-full min-h-0 flex-col gap-0.5">
-            {[...placement.entries]
-              .sort((a, b) => a.session.startMs - b.session.startMs)
-              .map(({ session, startRow, endRow }) => (
-                <SessionCell
-                  key={`${session.courseName}-${session.startMs}`}
-                  title={session.courseName}
-                  location={sessionLocation(session)}
-                  teacher={teacherFor(session, semesterCourses)}
-                  timeLabel={`${formatClock(session.startMs)}–${formatClock(session.endMs)}`}
-                  checkin={session.checkin}
-                  status={sessionStatus(session, now, nextKey)}
-                  span={endRow - startRow + 1}
-                  onClick={() => setActive(session)}
-                />
-              ))}
-          </div>
+          <SessionCell
+            title={session.courseName}
+            location={sessionLocation(session)}
+            teacher={teacherFor(session, semesterCourses)}
+            timeLabel={formatClock(session.startMs) + "–" + formatClock(session.endMs)}
+            checkin={session.checkin}
+            status={sessionStatus(session, now, nextKey)}
+            span={Math.max(1, Math.round((end - start) / 45))}
+            onClick={() => setActive(session)}
+          />
         ),
-      })),
-    [placements, now, nextKey, semesterCourses],
-  );
+      },
+    ];
+  });
 
   return (
     <div className="grid gap-3" data-testid="week-grid">
@@ -166,28 +138,6 @@ export function WeekGrid({ sessions, semesterCourses, initialDate }: Props) {
           </span>
         </div>
       </div>
-
-      {extras.length > 0 && (
-        <section className="grid gap-2" aria-label="其他时段">
-          <h3 className="text-sm font-medium text-muted">其他时段</h3>
-          <div className="grid gap-2 sm:grid-cols-2">
-            {extras.map((session) => (
-              <SessionCard
-                key={`${session.courseName}-${session.startMs}`}
-                title={session.courseName}
-                periodLabel="其他时段"
-                timeLabel={`${formatClock(session.startMs)}–${formatClock(session.endMs)}`}
-                teacher={teacherFor(session, semesterCourses)}
-                location={sessionLocation(session)}
-                checkin={session.checkin}
-                status={sessionStatus(session, now, nextKey)}
-                note={`${weekdayLabel(new Date(session.startMs))} ${session.date}`}
-                onClick={() => setActive(session)}
-              />
-            ))}
-          </div>
-        </section>
-      )}
 
       <TimetableGrid days={days} items={items} />
 

@@ -73,7 +73,7 @@ export function SessionCell({
       onClick={onClick}
     >
       <span
-        className={`${span >= 3 ? "line-clamp-4" : span >= 2 ? "line-clamp-3" : "line-clamp-2"} min-w-0 break-words text-[10px] lg:text-xs ${
+        className={`${span >= 3 ? "line-clamp-4" : span >= 2 ? "line-clamp-3" : "line-clamp-2"} min-w-0 shrink-0 break-words text-[10px] lg:text-xs ${
           focused ? "font-semibold" : "font-medium"
         }`}
       >

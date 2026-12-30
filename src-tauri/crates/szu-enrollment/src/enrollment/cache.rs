@@ -1,5 +1,11 @@
+use super::model::{Context, Course, Query};
 use serde::{de::DeserializeOwned, Serialize};
-use std::path::Path;
+use std::{cell::RefCell, collections::HashMap, path::Path};
+
+struct Recommendations {
+    context: Context,
+    teachers: HashMap<String, String>,
+}
 
 #[derive(Debug, toasty::Model)]
 pub struct EnrollmentSnapshot {
@@ -15,6 +21,7 @@ pub struct EnrollmentSnapshot {
 
 pub struct Cache {
     db: toasty::Db,
+    recommendations: RefCell<Option<Recommendations>>,
 }
 
 impl Cache {
@@ -26,7 +33,10 @@ impl Cache {
                 Some(&crate::enrollment::migrations::ENROLLMENT_MIGRATIONS),
             )
             .await?;
-            Ok(Self { db })
+            Ok(Self {
+                db,
+                recommendations: RefCell::new(None),
+            })
         })
     }
 
@@ -62,13 +72,38 @@ impl Cache {
             .transpose()
     }
 
-    pub fn catalog(
+    // Cache 的外层互斥锁保护索引。实时刷新时避免反复解码所有历史目录。
+    pub fn mark_recommended(
+        &self,
+        context: &Context,
+        courses: &mut [Course],
+    ) -> Result<(), String> {
+        if courses.is_empty() {
+            return Ok(());
+        }
+        let mut index = self.recommendations.borrow_mut();
+        if index.as_ref().is_none_or(|v| v.context != *context) {
+            let (rows, _, _) = self.catalog_rows(&context.student, context, Some("TJKC"))?;
+            *index = Some(Recommendations {
+                context: context.clone(),
+                teachers: rows.into_iter().map(|c| (c.id, c.teacher)).collect(),
+            });
+        }
+        if let Some(index) = index.as_ref() {
+            for c in courses {
+                c.recommended =
+                    c.category == "TJKC" || index.teachers.get(&c.id) == Some(&c.teacher);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn catalog_rows(
         &self,
         account: &str,
         context: &super::model::Context,
-        query: &super::model::Query,
-    ) -> Result<serde_json::Value, String> {
-        use super::model::{Context, Course, Query};
+        category: Option<&str>,
+    ) -> Result<(Vec<super::model::Course>, Option<i64>, usize), String> {
         let mut db = self.db.clone();
         let rows = szu_core::migrations::db::run_sync(async {
             match EnrollmentSnapshot::filter_by_account(account)
@@ -76,10 +111,8 @@ impl Cache {
                 .await
             {
                 Ok(list) => {
-                    let mut filtered: Vec<EnrollmentSnapshot> = list
-                        .into_iter()
-                        .filter(|r| r.kind == "catalog")
-                        .collect();
+                    let mut filtered: Vec<EnrollmentSnapshot> =
+                        list.into_iter().filter(|r| r.kind == "catalog").collect();
                     filtered.sort_by(|a, b| b.updated.cmp(&a.updated));
                     Ok(filtered)
                 }
@@ -98,41 +131,55 @@ impl Cache {
             else {
                 continue;
             };
-            if &stored != context || stored_query.category != query.category {
+            if &stored != context || category.is_some_and(|cat| stored_query.category != cat) {
                 continue;
             }
             let (page, _, at) = serde_json::from_str::<(Vec<Course>, bool, i64)>(&raw)
                 .map_err(|_| "选课缓存损坏")?;
             pages += 1;
             updated = Some(updated.unwrap_or(0).max(at));
-            for course in page {
+            for mut course in page {
+                course.recommended |= stored_query.category == "TJKC";
                 if seen.insert(course.id.clone()) {
                     courses.push(course);
                 }
             }
+        }
+        Ok((courses, updated, pages))
+    }
+
+    pub fn catalog(
+        &self,
+        account: &str,
+        context: &super::model::Context,
+        query: &super::model::Query,
+    ) -> Result<serde_json::Value, String> {
+        let (mut courses, updated, pages) =
+            self.catalog_rows(account, context, Some(&query.category))?;
+        if query.category != "TJKC" && !courses.is_empty() {
+            self.mark_recommended(context, &mut courses)?;
         }
         let keyword = query.keyword.trim().to_lowercase();
         courses.retain(|c| {
             keyword.is_empty()
                 || c.code.to_lowercase().contains(&keyword)
                 || c.name.to_lowercase().contains(&keyword)
+                || c.teacher.to_lowercase().contains(&keyword)
         });
         courses.sort_by(|a, b| a.code.cmp(&b.code).then(a.id.cmp(&b.id)));
         let total = courses.len();
+        if matches!(query.category.as_str(),"TJKC"|"FANKC"|"TYKC") {
+            let total=courses.len();
+            return Ok(serde_json::json!({"courses":courses,"total":total,"complete":true,"updatedAt":updated,"cachedPages":pages,"query":query,"coverage":"complete","context":context}));
+        }
         let start = (query.page as usize).saturating_mul(10);
         let page: Vec<_> = courses.into_iter().skip(start).take(10).collect();
         Ok(
-            serde_json::json!({"courses":page,"total":total,"complete":start+10>=total,"updatedAt":updated,"cachedPages":pages,"query":query,"coverage":"partial","context":context}),
+            serde_json::json!({"courses":page,"total":total,"complete":start.saturating_add(10)>=total,"updatedAt":updated,"cachedPages":pages,"query":query,"coverage":"partial","context":context}),
         )
     }
 
-    fn write(
-        &self,
-        account: &str,
-        kind: &str,
-        scopes: &[&str],
-        raw: &str,
-    ) -> Result<(), String> {
+    fn write(&self, account: &str, kind: &str, scopes: &[&str], raw: &str) -> Result<(), String> {
         let now = chrono::Utc::now().timestamp_millis();
         let mut db = self.db.clone();
         szu_core::migrations::db::run_sync(async {
@@ -149,13 +196,7 @@ impl Cache {
         })
     }
 
-    fn put_raw(
-        &self,
-        account: &str,
-        kind: &str,
-        scope: &str,
-        raw: &str,
-    ) -> Result<(), String> {
+    fn put_raw(&self, account: &str, kind: &str, scope: &str, raw: &str) -> Result<(), String> {
         self.write(account, kind, &[scope], raw)
     }
 
@@ -167,7 +208,14 @@ impl Cache {
         value: &impl Serialize,
     ) -> Result<(), String> {
         let raw = serde_json::to_string(value).map_err(|_| "选课缓存序列化失败")?;
-        self.put_raw(account, kind, scope, &raw)
+        self.put_raw(account, kind, scope, &raw)?;
+        if kind == "catalog"
+            && serde_json::from_str::<(Context, Query)>(scope)
+                .is_ok_and(|(_, q)| q.category == "TJKC")
+        {
+            self.recommendations.take();
+        }
+        Ok(())
     }
 }
 
@@ -311,8 +359,7 @@ mod tests {
                 .transaction()
                 .await
                 .map_err(|e| format!("无法开启选课缓存事务: {e}"))?;
-            put_in(&mut tx, "a", "workspace", "latest", r#"{"updated":1}"#, 1)
-                .await?;
+            put_in(&mut tx, "a", "workspace", "latest", r#"{"updated":1}"#, 1).await?;
             fail_second_scope(&mut tx, "a", "workspace", scope).await?;
             tx.commit()
                 .await

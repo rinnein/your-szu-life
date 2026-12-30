@@ -94,20 +94,19 @@ pub async fn get_oj_captcha(
     app: tauri::AppHandle,
     site_id: String,
     refresh: bool,
-) -> Result<Captcha, String> {
+) -> Result<Option<Captcha>, String> {
     local(&window)?;
     let s = service(&app)?;
     let e = s.entry(&site_id)?;
     let _guard = e.gate.lock().await;
-    if !refresh {
-        if let Some((token, _, image)) = &e.state.lock().unwrap().captcha {
-            return Ok(Captcha {
-                token: token.clone(),
-                image: image.clone(),
-            });
-        }
+    if refresh {
+        return s.challenge(&site_id, &e).await.map(Some);
     }
-    s.challenge(&site_id, &e).await
+    let state = e.state.lock().unwrap();
+    Ok(state.captcha.as_ref().map(|(token, _, image)| Captcha {
+        token: token.clone(),
+        image: image.clone(),
+    }))
 }
 #[tauri::command]
 pub async fn auto_recognize_oj_captcha(

@@ -1,5 +1,9 @@
 # MCP、深链与 WorkBuddy 集成契约
 
+外部教师比较使用 `enrollment_search_courses`，参数可省略。默认大厅展示 FANKC，TJKC 为其本班推荐子集并以推荐标识并入方案内列表；TJKC、FANKC、TYKC 返回全量缓存并在本地分页，其余目录按从 0 起的 page 分页，到 complete 为真停止。cache_only 只查本地，coverage 为 partial 时不可推定学校课程齐全。返回 scope、batch、term、campus、query、courses 和已有 ranking，不返回账号、成绩、任务或凭据。课程的 nature 表示性质，recommended 表示本班推荐已匹配，未匹配不代表已排除。
+
+`enrollment_set_course_order` 接收同一范围的 scope、batch 和按优先级排列的 entries，整份覆盖，空数组清除。每项原样回传 id、code、teacher，可选 color 和 note。颜色枚举为 green、blue、orange、red、purple，注释限 200 字单行文本。至多 500 项，重复、跨范围、未知教学班或教师已变化时整份拒绝。仅改变本地展示建议。屏蔽、置顶和真实选退仍由用户在应用内控制，外部建议不可覆盖用户的隐藏或置顶决定。
+
 `enrollment_get_snapshot` 返回批次阶段、学校记录与本地 plan。预选的 rank 表示待抽签志愿位，reserve 为本地备选；手动选定的历史批次标记为只读浏览，不会用按学号全局返回的当前选课记录核销其本地状态。未决抢课任务留在原历史工作区，不阻止切回当前批次。`enrollment_search_courses` 返回 firstCount、capacity、conflict 和 testIds 等班级信息。志愿应用、退课和换班涉及消耗选退次数或失去名额，仅通过应用内确认执行。
 
 课表资源和 `timetable_get_snapshot` 共享序列化。学期课程的可选 `clock` 为本地午夜起的起止分钟对，优先于作息推算。节次可超出 14，仅有时刻时节次可为 0。

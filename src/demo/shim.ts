@@ -397,6 +397,16 @@ const mockHandlers: Record<string, MockHandler> = {
         return mockEnrollmentSnapshot;
       if (type === "session") return { status: "ok", snapshot: mockEnrollmentSnapshot };
       if (type === "live") return null;
+      if (type === "muteGroup") {
+        const { id, muted } = action as { id: string; muted: boolean };
+        const c = mockEnrollmentSnapshot.courses.find((x) => x.id === id);
+        const prefs = mockEnrollmentSnapshot.catalogPrefs!;
+        if (c) {
+          prefs.muted = prefs.muted.filter((x) => x.code !== c.code);
+          if (muted) prefs.muted.push(c);
+        }
+        return { ...mockEnrollmentSnapshot };
+      }
       if (type === "cacheSnapshot" || type === "cache") {
         return {
           ...mockEnrollmentSnapshot,

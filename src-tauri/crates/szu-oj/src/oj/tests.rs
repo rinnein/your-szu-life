@@ -400,10 +400,7 @@ async fn forbidden_is_not_session_expiry() {
 }
 #[tokio::test]
 async fn login_failure_includes_bounded_raw_response() {
-    let (url, handle) = server(vec![
-        (403, json!({"detail":"账号被拒绝","trace":"fixture"})),
-        (200, json!({"captcha_key":"key","captcha_image":"aW1hZ2U="})),
-    ]);
+    let (url, handle) = server(vec![(403, json!({"detail":"账号被拒绝","trace":"fixture"}))]);
     let (_dir, s) = setup();
     let id = s.save_site(input(&url)).unwrap();
     let e = s.entry(&id).unwrap();
@@ -415,7 +412,12 @@ async fn login_failure_includes_bounded_raw_response() {
     assert!(error.contains("HTTP 403"));
     assert!(error.contains("账号被拒绝"));
     assert!(error.contains("原始响应"));
-    handle.join().unwrap();
+    assert_eq!(handle.join().unwrap().len(), 1);
+    assert_eq!(e.state.lock().unwrap().session, Session::CaptchaRequired);
+    s.scan(true).await;
+    let state = e.state.lock().unwrap();
+    assert_eq!(state.session, Session::CaptchaRequired);
+    assert!(state.captcha.is_none());
 }
 #[tokio::test]
 async fn failing_post_is_not_retried() {

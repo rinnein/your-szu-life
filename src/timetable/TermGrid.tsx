@@ -2,8 +2,8 @@ import { useMemo, useState } from "react";
 import { Select, SelectOption } from "material/react";
 import { Banner } from "../ui";
 import type { SemesterCourse } from "./types";
-import { clockLabel, periodClock, standardRows } from "./periods";
-import { formatWeeks, placeInGrid, semesterPeriodLabel } from "./merge";
+import { clockLabel, periodClock } from "./periods";
+import { formatWeeks, semesterPeriodLabel } from "./merge";
 import { courseTone } from "./colors";
 import { SessionDetailDialog } from "./SessionDetailDialog";
 import { TimetableGrid, type GridDay, type GridItem } from "./TimetableGrid";
@@ -39,48 +39,36 @@ export function TermGrid({ courses, message, fetchedAtMs }: Props) {
   const [week, setWeek] = useState("all");
   const [active, setActive] = useState<SemesterCourse | null>(null);
 
-  const { items, unmatched } = useMemo(() => {
-    const entries: {
-      course: SemesterCourse;
-      dayIndex: number;
-      startRow: number;
-      endRow: number;
-    }[] = [];
-    const unmatched: SemesterCourse[] = [];
-    for (const course of courses) {
-      if (week !== "all" && !course.weeks.includes(Number(week))) continue;
-      const dayIndex = course.weekday - 1;
-      const rows = standardRows(course.startPeriod, course.endPeriod, course.clock);
-      if (dayIndex < 0 || dayIndex > 6 || !rows) {
-        unmatched.push(course);
-        continue;
-      }
-      entries.push({ course, dayIndex, ...rows });
-    }
-
-    const items: GridItem[] = placeInGrid(entries).map((placement) => ({
-      key: `${placement.dayIndex}:${placement.startRow}`,
-      dayIndex: placement.dayIndex,
-      startRow: placement.startRow,
-      span: placement.span,
-      content: (
-        <div className="flex h-full min-h-0 flex-col gap-0.5">
-          {placement.entries.map(({ course, startRow, endRow }) => {
-            const tone = courseTone(course.name);
-            const span = endRow - startRow + 1;
-            const detail = [course.teacher, course.classroom].filter(Boolean).join(" · ");
-            return (
+  const items = useMemo(
+    () =>
+      courses.flatMap<GridItem>((course, i) => {
+        if (week !== "all" && !course.weeks.includes(Number(week))) return [];
+        const clock = course.clock ?? periodClock(course.startPeriod, course.endPeriod);
+        const tone = courseTone(course.name);
+        const span = clock ? Math.max(1, Math.round((clock[1] - clock[0]) / 45)) : 2;
+        const label = semesterTimeLabel(course) || semesterPeriodLabel(course);
+        const detail = [course.teacher, course.classroom].filter(Boolean).join(" · ");
+        return [
+          {
+            key: String(i),
+            dayIndex: course.weekday - 1,
+            clock,
+            content: (
               <button
+                aria-label={[label, course.name, detail, formatWeeks(course.weeks)]
+                  .filter(Boolean)
+                  .join(" · ")}
                 key={`${course.name}-${course.startPeriod}-${course.weekday}-${course.classroom}`}
                 type="button"
                 className={`flex min-h-0 w-full flex-1 flex-col gap-0.5 overflow-hidden rounded-md border-y-0 border-r-0 border-l-[3px] px-1 py-0.5 text-left leading-tight transition-colors hover:ring-1 hover:ring-primary/40 ${tone.bar} ${tone.soft}`}
                 onClick={() => setActive(course)}
               >
                 <span
-                  className={`${span >= 3 ? "line-clamp-4" : span >= 2 ? "line-clamp-3" : "line-clamp-2"} min-w-0 break-words text-[10px] font-medium lg:text-xs`}
+                  className={`${span >= 3 ? "line-clamp-4" : span >= 2 ? "line-clamp-3" : "line-clamp-2"} min-w-0 shrink-0 break-words text-[10px] font-medium lg:text-xs`}
                 >
                   {course.name}
                 </span>
+                {(course.clock || !clock) && <span className="text-[10px]">{label}</span>}
                 {detail && (
                   <span
                     className={`${span >= 2 ? "block" : "hidden lg:block"} ${
@@ -94,13 +82,12 @@ export function TermGrid({ courses, message, fetchedAtMs }: Props) {
                   {formatWeeks(course.weeks)}
                 </span>
               </button>
-            );
-          })}
-        </div>
-      ),
-    }));
-    return { items, unmatched };
-  }, [courses, week]);
+            ),
+          },
+        ];
+      }),
+    [courses, week],
+  );
 
   if (courses.length === 0) {
     return (
@@ -150,27 +137,6 @@ export function TermGrid({ courses, message, fetchedAtMs }: Props) {
         </Banner>
       )}
 
-      {unmatched.length > 0 && (
-        <section aria-label="其他时段" className="grid gap-2">
-          <h3 className="text-sm font-medium">其他时段</h3>
-          {unmatched.map((c, i) => (
-            <button
-              key={i}
-              type="button"
-              className={`rounded-lg border-l-4 p-3 text-left text-sm ${courseTone(c.name).soft} ${courseTone(c.name).bar}`}
-              onClick={() => setActive(c)}
-            >
-              <strong>
-                {DAYS[c.weekday - 1]?.label} {semesterTimeLabel(c) || semesterPeriodLabel(c)} ·{" "}
-                {c.name}
-              </strong>
-              <div>
-                {[formatWeeks(c.weeks), c.teacher, c.classroom].filter(Boolean).join(" · ")}
-              </div>
-            </button>
-          ))}
-        </section>
-      )}
       <TimetableGrid days={DAYS} items={items} />
 
       <SessionDetailDialog

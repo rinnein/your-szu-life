@@ -9,6 +9,8 @@ use std::sync::atomic::Ordering;
 use tauri::Manager;
 
 const LIVE_REFRESH_INTERVAL_MS: i64 = 20_000;
+const FULL_CATALOG_REFRESH_INTERVAL_MS:i64=30*60*1000;
+fn full_catalog(category:&str)->bool{matches!(category,"TJKC"|"FANKC"|"TYKC")}
 const LIVE_INITIALIZATION_PROBE_INTERVAL_MS: i64 = 60_000;
 
 fn live_refresh_interval(snapshot: &Snapshot) -> Option<i64> {
@@ -61,6 +63,7 @@ impl Service {
                 return Err(Error::new(Failure::Session, "账号已切换"));
             }
             let client = self.client(false)?;
+            if full_catalog(&state.query.category){return Ok(());}
             self.refresh_live(&client, &profile.student_id, state.query, true)
         })();
         if let Err(error) = result {
@@ -81,9 +84,10 @@ impl Service {
         automatic: bool,
     ) -> Result<()> {
         let current = self.snapshot();
+        let full=full_catalog(&query.category);
         if !automatic
-            && current.query == query
-            && current.updated_at.is_some_and(|t| now_ms() - t < 1500)
+            && current.query.category==query.category
+            && current.updated_at.is_some_and(|t|now_ms()-t<if full{FULL_CATALOG_REFRESH_INTERVAL_MS}else{1500})
             && current.refresh_error.is_empty()
         {
             return Ok(());
@@ -97,8 +101,10 @@ impl Service {
             if automatic && state.closed {
                 return Ok(());
             }
-            let scope = serde_json::to_string(&(&state.context, &query)).unwrap();
-            if !automatic && (state.query != query || state.updated_at.is_none()) {
+            let full=full_catalog(&query.category);
+            let stored_query=if full{Query{keyword:String::new(),page:0,category:query.category.clone()}}else{query.clone()};
+            let scope=serde_json::to_string(&(&state.context,&stored_query)).unwrap();
+            if !automatic && (state.query != stored_query || state.updated_at.is_none()) {
                 let cached = self
                     .cache
                     .lock()
@@ -110,12 +116,18 @@ impl Service {
                     s.courses = courses;
                     s.complete = complete;
                     s.updated_at = Some(updated);
-                    s.query = query.clone();
+                    s.query = stored_query.clone();
                     drop(s);
                     self.publish();
                 }
             }
-            let (courses, complete) = client.catalog(&state.context, &query)?;
+            let full=full_catalog(&query.category);
+            let (mut courses, complete) = if full {
+                (client.catalog_all(&state.context,&query)?,true)
+            }else{client.catalog(&state.context,&query)?};
+            if query.category != "TJKC" {
+                self.cache.lock().unwrap().mark_recommended(&state.context, &mut courses).map_err(Error::from)?;
+            }
             if self.identity()?.student_id != student {
                 return Err(Error::new(Failure::Session, "账号已切换"));
             }
@@ -123,12 +135,12 @@ impl Service {
             self.cache
                 .lock()
                 .unwrap()
-                .put(student, "catalog", &scope, &(&courses, complete, now))
+                .put(student,"catalog",&scope,&(&courses,complete,now))
                 .map_err(Error::from)?;
             {
                 let mut s = self.state.lock().unwrap();
                 s.courses = courses;
-                s.query = query;
+                s.query = stored_query;
                 s.complete = complete;
                 s.updated_at = Some(now);
             }

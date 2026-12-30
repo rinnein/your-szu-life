@@ -100,19 +100,12 @@ impl Service {
                 let s = e.state.lock().unwrap();
                 (s.next_sync, s.offset, s.session)
             };
-            // 登录需要人工处理时不再发通知：到点后静默把会话置回 Disabled，让
-            // `ensure` 重新走登录；打开页面/手动刷新（force）则立即重试。
-            let manual = matches!(status, Session::CaptchaRequired | Session::LoginFailed);
-            if manual && !force && now < next {
+            if status == Session::CaptchaRequired || (!force && now < next) {
                 self.tick(&site, &e, now + offset);
                 continue;
             }
-            if manual {
+            if status == Session::LoginFailed {
                 self.update_status(&site.id, &e, Session::Disabled, "正在重试登录");
-            }
-            if !force && now < next {
-                self.tick(&site, &e, now + offset);
-                continue;
             }
             let result = async {
                 self.ensure(&site.id, &e).await?;
@@ -175,11 +168,8 @@ impl Service {
                 Err(message) => {
                     let mut s = e.state.lock().unwrap();
                     s.failures = s.failures.saturating_add(1);
-                    let manual =
-                        matches!(s.session, Session::CaptchaRequired | Session::LoginFailed);
                     s.next_sync = now
-                        + if manual {
-                            // 登录需要人工处理：按固定间隔静默重试，不再弹通知。
+                        + if s.session == Session::LoginFailed {
                             MANUAL_RETRY_MS
                         } else {
                             (30_000_i64 * (1_i64 << s.failures.min(5))).min(900_000)

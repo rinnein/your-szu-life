@@ -1,7 +1,16 @@
 import { periodClock, clockLabel, type ClockRange } from "../timetable/periods";
 export type Mode = "campus" | "webvpn";
 export type Gear = "low" | "medium" | "high" | "ultra";
+export type CourseMark = {
+  id: string;
+  code: string;
+  teacher: string;
+  color?: "green" | "blue" | "orange" | "red" | "purple" | null;
+  note?: string | null;
+};
 export type Course = {
+  nature?: string;
+  recommended?: boolean;
   id: string;
   code: string;
   name: string;
@@ -132,6 +141,11 @@ export type Snapshot = {
   selected: Course[];
   tasks: Task[];
   pins: string[];
+  catalogPrefs?: {
+    scope: string;
+    muted: Course[];
+    ranking?: { scope: string; batch: string; entries: CourseMark[] } | null;
+  };
   stage?: "preselect" | "direct" | "unknown";
   batchName?: string;
   manualBatch?: boolean;

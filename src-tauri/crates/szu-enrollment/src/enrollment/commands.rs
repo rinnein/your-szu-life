@@ -95,6 +95,11 @@ pub enum Action {
         course: Course,
         old_course: Option<Course>,
     },
+    MuteGroup {
+        context: Context,
+        id: String,
+        muted: bool,
+    },
     Pin {
         id: String,
         pinned: bool,

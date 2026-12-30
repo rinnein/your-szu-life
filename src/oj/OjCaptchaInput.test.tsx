@@ -107,7 +107,7 @@ describe("OjCaptchaInput layout and interaction", () => {
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("auto_recognize_oj_captcha", { siteId: "szu-oj" });
       expect(input).toHaveValue("a8b2");
-      expect(successSpy).toHaveBeenCalledWith("自动识别完成：a8b2");
+      expect(successSpy).toHaveBeenCalledWith("自动识别完成");
     });
 
     // Login button is enabled now
@@ -156,4 +156,49 @@ describe("OjCaptchaInput layout and interaction", () => {
       expect(invoke).not.toHaveBeenCalledWith("auto_recognize_oj_captcha", expect.anything());
     });
   });
+});
+
+it("offers an explicit fetch when there is no cached image", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation((command, args) =>
+    command === "get_oj_captcha" && args && "refresh" in args && args.refresh === false
+      ? Promise.resolve(null)
+      : original(command, args),
+  );
+  render(<OjCaptchaInput site={mockSite} />);
+  await screen.findByText("点击「换一张」获取验证码");
+  expect(screen.queryByAltText("OJ 登录验证码")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /换一张/ }));
+  await screen.findByAltText("OJ 登录验证码");
+  expect(invoke).toHaveBeenCalledWith("get_oj_captcha", { siteId: "szu-oj", refresh: true });
+});
+
+it("does not request a replacement when the submitted challenge fails", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation((command, args) =>
+    command === "login_oj" ? Promise.reject("验证码错误") : original(command, args),
+  );
+  render(<OjCaptchaInput site={mockSite} />);
+  await screen.findByAltText("OJ 登录验证码");
+  const input = screen.getByLabelText("验证码");
+  typeInto(input, "a8b2");
+  fireEvent.click(screen.getByRole("button", { name: /登录/ }));
+  await screen.findByText("登录未完成，点击「换一张」后重新输入验证码");
+  expect(input).toBeDisabled();
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "get_oj_captcha")).toHaveLength(1);
+});
+
+it("keeps the current image after an uncertain local result", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation((command, args) =>
+    command === "auto_recognize_oj_captcha"
+      ? Promise.reject("captcha_recognition_failed")
+      : original(command, args),
+  );
+  render(<OjCaptchaInput site={mockSite} />);
+  const image = await screen.findByAltText("OJ 登录验证码");
+  fireEvent.click(screen.getByRole("button", { name: /自动识别/ }));
+  await screen.findByText("自动识别未完成，请手动输入验证码");
+  expect(screen.getByAltText("OJ 登录验证码")).toBe(image);
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "get_oj_captcha")).toHaveLength(1);
 });

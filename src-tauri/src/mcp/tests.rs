@@ -85,6 +85,10 @@ fn test_all_tools_registered() {
     assert!(tool_names.contains(&"enrollment_get_snapshot"));
     assert!(tool_names.contains(&"enrollment_get_selected_courses"));
     assert!(tool_names.contains(&"enrollment_search_courses"));
+    let order = tools.iter().find(|tool| tool.name == "enrollment_set_course_order").unwrap();
+    for field in ["scope", "batch", "entries"] {
+        assert!(order.input_schema["properties"][field]["description"].is_string());
+    }
     assert!(tool_names.contains(&"enrollment_get_grades"));
     assert!(tool_names.contains(&"enrollment_get_academic_record"));
     assert!(tool_names.contains(&"enrollment_get_academic_progress"));

@@ -573,6 +573,19 @@ fn cache_catalog_search_is_account_scoped_and_merges_existing_pages() {
     assert_eq!(result["total"], 1);
     assert_eq!(result["coverage"], "partial");
     assert_eq!(db.catalog("b", &context, &query).unwrap()["total"], 0);
+    let mut other = courses.clone();
+    db.mark_recommended(&context, &mut other).unwrap();
+    assert!(other[0].recommended);
+    other[0].teacher = "新教师".into();
+    db.mark_recommended(&context, &mut other).unwrap();
+    assert!(!other[0].recommended);
+    db.put("a", "catalog", &scope, &(&other, true, 456_i64)).unwrap();
+    db.mark_recommended(&context, &mut other).unwrap();
+    assert!(other[0].recommended);
+    let mut next = context.clone();
+    next.batch = "next".into();
+    db.mark_recommended(&next, &mut other).unwrap();
+    assert!(!other[0].recommended);
 }
 #[test]
 fn official_selection_satisfies_swap_without_an_additional_drop() {

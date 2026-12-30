@@ -11,7 +11,8 @@ const course = (
   code,
   name,
   teacher,
-  category: "专业选修",
+  category: "FANKC",
+  nature: "选修",
   credits: 3,
   schedule: "周一 3-4节; 周三 5-6节",
   capacity: 120,
@@ -24,10 +25,21 @@ const course = (
 
 export const mockEnrollmentCourses: Course[] = [
   course("e-1", "CS301", "编译原理", "演示教师甲", 12),
-  course("e-2", "CS302", "计算机网络", "演示教师乙", 45),
+  {
+    ...course("e-2", "CS302", "计算机网络", "演示教师乙", 45),
+    nature: "必修",
+    recommended: true,
+    section: "01",
+  },
   {
     ...course("e-3", "MA210", "概率论与数理统计", "演示教师丙", 0),
     schedule: "周二 1-2节；2-16周(双) 星期四 12:45-13:20",
+  },
+  {
+    ...course("e-4", "CS302", "计算机网络", "演示教师丁", 8),
+    nature: "必修",
+    section: "02",
+    schedule: "周四 3-4节；周五 7-8节",
   },
 ];
 
@@ -299,5 +311,22 @@ export const mockEnrollmentSnapshot: Snapshot = {
   academic: null,
   grades: mockEnrollmentGrades,
   exams: mockEnrollmentExams,
-  query: { category: "", keyword: "", page: 1 },
+  query: { category: "FANKC", keyword: "", page: 0 },
+  catalogPrefs: {
+    scope: "demo",
+    muted: [],
+    ranking: {
+      scope: "demo",
+      batch: "2026级",
+      entries: [
+        {
+          id: "e-4",
+          teacher: "演示教师丁",
+          code: "CS302",
+          color: "green",
+          note: "周四、周五上课，与已选课程时间错开。",
+        },
+      ],
+    },
+  },
 };
