@@ -183,8 +183,10 @@ export function useWatchSources(liveId: string, isLive: boolean) {
         if (urlRefreshRef.current !== shared || list.length === 0) return null;
         const url = list.find((angle) => angle.key === key)?.playUrl;
         if (isLive && !url) {
-          // 保留同名画面，按显示顺序让备用画面接替失效的槽位。
-          const fallback = list.map((angle) => angle.key);
+          // 保留同名画面，优先用已保存的机位补位，其余按接口顺序补齐。
+          const fallback = [
+            ...new Set([...initialVisible(list), ...list.map((angle) => angle.key)]),
+          ];
           setAngles(list);
           setSlots((current) => {
             const replacements = fallback.filter((k) => !current.some((slot) => slot.key === k));

@@ -41,12 +41,17 @@ describe("WatchPage", () => {
 
   afterEach(() => {
     cleanup();
+    localStorage.removeItem("jxxk-last-streams");
   });
 
-  it("直播切换到不同名称的备用源后更新可见画面和地址", async () => {
+  it("直播机位换名后优先用已保存的机位补位并保留播放器", async () => {
+    localStorage.setItem("jxxk-last-streams", JSON.stringify(["主码流"]));
     const sources = [
       [{ label: "主画面", url: "direct.m3u8" }],
-      [{ label: "主码流", url: "fallback.m3u8" }],
+      [
+        { label: "电脑画面", url: "pc.m3u8" },
+        { label: "主码流", url: "fallback.m3u8" },
+      ],
     ];
     invokeMock.mockImplementation(async (cmd) =>
       cmd === "jxxk_live_stream" ? sources.shift() : null,
@@ -60,6 +65,7 @@ describe("WatchPage", () => {
     expect(result.current.visible).toEqual(["主码流"]);
     expect(result.current.slots[0].id).toBe(slot);
     expect(result.current.angles).toEqual([
+      { key: "电脑画面", name: "电脑画面", playUrl: "pc.m3u8" },
       { key: "主码流", name: "主码流", playUrl: "fallback.m3u8" },
     ]);
   });
