@@ -350,6 +350,8 @@ pub enum Admission {
 pub struct Snapshot {
     pub mode: Mode,
     pub context: Context,
+    #[serde(default)]
+    pub manual_batch: bool,
     pub logged_in: bool,
     #[serde(default)]
     pub authentication: Authentication,

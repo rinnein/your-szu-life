@@ -15,7 +15,7 @@ import { useEnrollment } from "./use-enrollment";
 import { useWebvpnGate } from "./webvpn-gate";
 import { Choice, ModuleHeader, OperationError } from "./shared";
 import { enrollmentPages } from "./navigation";
-import { useCacheMode, cachePath, livePath, canSelect } from "./view-mode";
+import { useCacheMode, cachePath, livePath, canRefreshLive, canSelect } from "./view-mode";
 import { OnlineUsers } from "./SchoolInfo";
 import type { Snapshot } from "./model";
 import { useLiveEnrollment } from "./use-live-enrollment";
@@ -41,7 +41,7 @@ export default function EnrollmentLayout() {
   }, []);
   const login = location.pathname === "/study/enrollment/login";
   const path = location.pathname.replace(/\/$/, "");
-  useLiveEnrollment(!cacheOnly && !login && canSelect(snapshot));
+  useLiveEnrollment(!cacheOnly && !login && canRefreshLive(snapshot));
   const pages = enrollmentPages
     .map((p, i) => ({
       ...p,

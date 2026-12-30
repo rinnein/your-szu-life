@@ -3,7 +3,7 @@ import { Card, Button } from "material/react";
 import { Table } from "../ui";
 import { useCacheMode, canSelect } from "./view-mode";
 import { useEnrollment } from "./use-enrollment";
-import { OperationError } from "./shared";
+import { OperationError, categories } from "./shared";
 import { EnrollmentChoice, type EnrollmentChoiceInput } from "./EnrollmentChoice";
 import { useVolunteerPlan, VolunteerPlan } from "./VolunteerPlan";
 import { useLogicalNavigation } from "../logical-navigation";
@@ -87,7 +87,10 @@ export default function SelectedPage() {
                             variant="text"
                             onClick={() =>
                               void nav.push(
-                                `/study/enrollment?keyword=${encodeURIComponent(c.code || c.name)}`,
+                                `/study/enrollment?${new URLSearchParams({
+                                  keyword: c.code || c.name,
+                                  category: categories[c.category] ? c.category : "unknown",
+                                }).toString()}`,
                               )
                             }
                           >

@@ -20,3 +20,7 @@ export function canSelect(snapshot: Snapshot | undefined) {
     (snapshot.admission ?? "ready") === "ready"
   );
 }
+
+export function canRefreshLive(snapshot: Snapshot | undefined) {
+  return !!snapshot?.loggedIn && (snapshot.authentication ?? "authenticated") === "authenticated";
+}

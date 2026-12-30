@@ -118,6 +118,40 @@ it("opens functional child pages and replaces sibling navigation", async () => {
       ),
   ).toBe(false);
 });
+it("uses the selected course category and keyword when comparing sections", async () => {
+  snapshot.stage = "direct";
+  snapshot.selected = [
+    { ...snapshot.courses[0], id: "selected", name: "测试体育课", code: "TY101", category: "TYKC" },
+  ];
+  const router = mount("/study/enrollment/selected");
+  await screen.findByText("测试体育课");
+  fireEvent.click(await screen.findByRole("button", { name: "比较换班" }));
+  await waitFor(() => expect(router.state.location.searchStr).toContain("category=TYKC"));
+  await waitFor(() =>
+    expect(
+      actions.some(
+        (action) =>
+          action.type === "refresh" &&
+          (action.query as Snapshot["query"])?.category === "TYKC" &&
+          (action.query as Snapshot["query"])?.keyword === "TY101",
+      ),
+    ).toBe(true),
+  );
+});
+it("asks for a catalog when the selected course category is unavailable", async () => {
+  snapshot.stage = "direct";
+  snapshot.selected = [
+    { ...snapshot.courses[0], id: "selected", name: "类别未知课程", category: "" },
+  ];
+  mount("/study/enrollment/selected");
+  await screen.findByText("类别未知课程");
+  fireEvent.click(await screen.findByRole("button", { name: "比较换班" }));
+  expect(
+    await screen.findByText("已选课程类别未知。请选择课程目录后查找可换教学班。"),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "查找课程" })).toBeDisabled();
+  expect(actions.some((action) => action.type === "refresh")).toBe(false);
+});
 it("migrates legacy tab links without stacking an extra route", async () => {
   const router = mount("/study/enrollment?tab=tasks&keyword=CS101");
   await screen.findByRole("heading", { name: "抢课助手" });
@@ -369,8 +403,15 @@ it("tracks visible live updates and shows the backend refresh state", async () =
   expect(actions).toContainEqual({ type: "live", active: false });
 });
 
+it("keeps the visible live lease while the authenticated batch initializes", async () => {
+  snapshot.admission = "initializing";
+  mount();
+  await waitFor(() => expect(actions).toContainEqual({ type: "live", active: true }));
+});
+
 it("submits ordinary selection once without creating a task", async () => {
   mount();
+  await screen.findByText("中国历史与文化");
   fireEvent.click((await screen.findAllByRole("button", { name: "选课" }))[0]);
   expect(screen.queryByText("执行优先级")).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: "确认选课" }));

@@ -1,6 +1,6 @@
 use super::{
     client::Client,
-    model::{Course, Query},
+    model::{Authentication, Course, Query, Snapshot},
     now_ms,
     protocol::{Error, Failure, Result},
     Service,
@@ -8,11 +8,29 @@ use super::{
 use std::sync::atomic::Ordering;
 use tauri::Manager;
 
+const LIVE_REFRESH_INTERVAL_MS: i64 = 20_000;
+const LIVE_INITIALIZATION_PROBE_INTERVAL_MS: i64 = 60_000;
+
+fn live_refresh_interval(snapshot: &Snapshot) -> Option<i64> {
+    if !snapshot.logged_in || snapshot.authentication != Authentication::Authenticated {
+        return None;
+    }
+    if snapshot.can_select() && !snapshot.closed {
+        Some(LIVE_REFRESH_INTERVAL_MS)
+    } else {
+        Some(LIVE_INITIALIZATION_PROBE_INTERVAL_MS)
+    }
+}
+
 impl Service {
     pub(super) fn set_live(&self, label: &str, active: bool) {
         let mut views = self.live_views.lock().unwrap();
         if active {
+            let wake = views.is_empty() && !views.contains_key(label);
             views.insert(label.to_owned(), now_ms() + 45_000);
+            if wake {
+                self.next_live.store(0, Ordering::Relaxed);
+            }
         } else {
             views.remove(label);
         }
@@ -33,13 +51,13 @@ impl Service {
             return;
         };
         let state = self.snapshot();
-        if !state.can_select() {
+        let Some(interval) = live_refresh_interval(&state) else {
             return;
-        }
-        self.next_live.store(now + 20_000, Ordering::Relaxed);
+        };
+        self.next_live.store(now + interval, Ordering::Relaxed);
         let result = (|| {
             let profile = self.identity()?;
-            if profile.student_id != state.context.student {
+            if !state.context.student.is_empty() && profile.student_id != state.context.student {
                 return Err(Error::new(Failure::Session, "账号已切换"));
             }
             let client = self.client(false)?;
@@ -124,8 +142,57 @@ impl Service {
             .map(|err| err.message.clone())
             .unwrap_or_default();
         drop(state);
-        self.next_live.store(now_ms() + 20_000, Ordering::Relaxed);
+        if let Some(interval) = live_refresh_interval(&self.snapshot()) {
+            self.next_live.store(now_ms() + interval, Ordering::Relaxed);
+        }
         self.publish();
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::enrollment::model::Admission;
+
+    #[test]
+    fn authenticated_initialization_keeps_a_slow_live_probe() {
+        let initializing = Snapshot {
+            logged_in: true,
+            authentication: Authentication::Authenticated,
+            admission: Admission::Initializing,
+            ..Default::default()
+        };
+        assert_eq!(
+            live_refresh_interval(&initializing),
+            Some(LIVE_INITIALIZATION_PROBE_INTERVAL_MS)
+        );
+
+        let ready = Snapshot {
+            admission: Admission::Ready,
+            ..initializing.clone()
+        };
+        assert_eq!(
+            live_refresh_interval(&ready),
+            Some(LIVE_REFRESH_INTERVAL_MS)
+        );
+
+        let closed = Snapshot {
+            closed: true,
+            ..ready
+        };
+        assert_eq!(
+            live_refresh_interval(&closed),
+            Some(LIVE_INITIALIZATION_PROBE_INTERVAL_MS)
+        );
+
+        let restricted = Snapshot {
+            admission: Admission::Restricted,
+            ..initializing.clone()
+        };
+        assert_eq!(
+            live_refresh_interval(&restricted),
+            Some(LIVE_INITIALIZATION_PROBE_INTERVAL_MS)
+        );
     }
 }

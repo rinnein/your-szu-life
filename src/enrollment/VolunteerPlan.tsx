@@ -3,9 +3,9 @@ import { Button, Card, Dialog } from "material/react";
 import { createPortal } from "react-dom";
 import { useEnrollment } from "./use-enrollment";
 import type { Course, Snapshot } from "./model";
+import { sameVolunteer } from "./course-groups";
 import { OperationError } from "./shared";
 
-const equal = (a: Course, b: Course) => a.id === b.id && a.rank === b.rank;
 export const volunteerChoices = (s?: Snapshot) =>
   s?.plan?.draft?.choices ?? s?.selected.filter((c) => c.rank != null) ?? [];
 
@@ -72,13 +72,15 @@ export function VolunteerPlan({
   if (state?.stage !== "preselect") return null;
   const draft = state.plan?.draft;
   const pending = state.plan?.pending;
-  const removed = draft?.baseline.filter((c) => !draft.choices.some((d) => equal(c, d))) ?? [];
-  const added = draft?.choices.filter((c) => !draft.baseline.some((d) => equal(c, d))) ?? [];
+  const removed =
+    draft?.baseline.filter((c) => !draft.choices.some((d) => sameVolunteer(c, d))) ?? [];
+  const added =
+    draft?.choices.filter((c) => !draft.baseline.some((d) => sameVolunteer(c, d))) ?? [];
   const actual = state.selected.filter((c) => c.rank);
   const externalChange =
     draft &&
     (actual.length !== draft.baseline.length ||
-      actual.some((c) => !draft.baseline.some((d) => equal(c, d))));
+      actual.some((c) => !draft.baseline.some((d) => sameVolunteer(c, d))));
   const writes = [...removed, ...added];
   const byClass = new Map<string, { course: Course; count: number }>();
   for (const course of writes) {
@@ -111,9 +113,14 @@ export function VolunteerPlan({
               .sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))
               .map((course) => {
                 const dropping = !plan.choices.some((c) => c.id === course.id);
+                const previous = removed.find((old) => old.id === course.id);
+                const labSummary =
+                  previous && !sameVolunteer({ ...previous, rank: course.rank }, course)
+                    ? `实验班 ${previous.testIds.join("、") || "未选择"} → ${course.testIds.join("、") || "未选择"}`
+                    : `实验班 ${course.testIds.join("、") || "未选择"}`;
                 const status = dropping
                   ? "待撤回"
-                  : added.some((c) => equal(course, c))
+                  : added.some((c) => sameVolunteer(course, c))
                     ? removed.some((c) => c.id === course.id)
                       ? "待调序"
                       : "待新增"
@@ -125,6 +132,9 @@ export function VolunteerPlan({
                   >
                     <span className="min-w-0 flex-1">
                       第 {course.rank} 志愿 · {course.name} · {course.teacher} · {status}
+                      {course.hasTest && (
+                        <span className="block text-sm text-muted">{labSummary}</span>
+                      )}
                     </span>
                     <Button
                       size="xs"

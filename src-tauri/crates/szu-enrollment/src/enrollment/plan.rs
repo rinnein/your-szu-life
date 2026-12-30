@@ -12,6 +12,8 @@ pub struct Plan {
     pub draft: Option<Draft>,
     pub reserve: Vec<Course>,
     pub pending: Option<Change>,
+    #[serde(default)]
+    pub pending_accepted: bool,
     pub day: String,
     pub operations: std::collections::HashMap<String, u8>,
     pub carry: Vec<Course>,
@@ -74,8 +76,16 @@ fn same_slot(a: &Course, b: &Course) -> bool {
     }
 }
 
+pub(super) fn same_test_ids(a: &Course, b: &Course) -> bool {
+    let mut a_ids = a.test_ids.clone();
+    let mut b_ids = b.test_ids.clone();
+    a_ids.sort();
+    b_ids.sort();
+    a_ids == b_ids
+}
+
 fn matches(a: &Course, b: &Course) -> bool {
-    a.id == b.id && a.rank == b.rank
+    a.id == b.id && a.rank == b.rank && same_test_ids(a, b)
 }
 
 fn ranked(selected: &[Course]) -> Vec<Course> {
@@ -287,14 +297,41 @@ impl Service {
                 return Err(Error::new(Failure::Full, "目标班已满，已保留原班"));
             }
             old.rank = None;
-            self.write_once(
+            if let Err(error) = self.write_once(
                 client,
                 &state.context,
                 Change {
                     course: old.clone(),
                     drop: true,
                 },
-            )?;
+            ) {
+                if self.snapshot().plan.pending.is_some() {
+                    return Err(error);
+                }
+                let selected = client.selected(&state.context)?;
+                self.record_volunteers(selected.clone())?;
+                if !selected.iter().any(|course| course.id == old.id) {
+                    self.write_once(
+                        client,
+                        &state.context,
+                        Change {
+                            course: old.clone(),
+                            drop: false,
+                        },
+                    )
+                    .map_err(|restore| {
+                        Error::new(
+                            restore.kind,
+                            format!("换班失败，原班恢复失败：{}", restore.message),
+                        )
+                    })?;
+                    return Err(Error::new(
+                        error.kind,
+                        format!("换班失败，已恢复原班：{}", error.message),
+                    ));
+                }
+                return Err(error);
+            }
             if let Err(error) = self.write_once(
                 client,
                 &state.context,
@@ -342,7 +379,11 @@ impl Service {
         if self.identity()?.student_id != ctx.student {
             return Err(Error::new(Failure::Session, "账户已切换"));
         }
-        self.state.lock().unwrap().plan.pending = Some(change.clone());
+        {
+            let mut state = self.state.lock().unwrap();
+            state.plan.pending = Some(change.clone());
+            state.plan.pending_accepted = false;
+        }
         self.persist()?;
         self.publish();
         if let Err(e) = client.submit(ctx, &change.course, change.drop) {
@@ -350,12 +391,18 @@ impl Service {
                 e.kind,
                 Failure::Business | Failure::Full | Failure::Permanent
             ) {
-                self.state.lock().unwrap().plan.pending = None;
+                let mut state = self.state.lock().unwrap();
+                state.plan.pending = None;
+                state.plan.pending_accepted = false;
+                drop(state);
                 self.persist()?;
                 self.publish();
             }
             return Err(e);
         }
+        self.state.lock().unwrap().plan.pending_accepted = true;
+        self.persist()?;
+        self.publish();
         for _ in 0..3 {
             self.reconcile(client)?;
             if self.snapshot().plan.pending.is_none() {
@@ -518,6 +565,7 @@ impl Service {
                     .entry(change.course.id.clone())
                     .or_default() += 1;
                 state.plan.pending = Some(change.clone());
+                state.plan.pending_accepted = false;
             }
             self.persist()?;
             self.publish();
@@ -526,14 +574,23 @@ impl Service {
                     e.kind,
                     Failure::Business | Failure::Permanent | Failure::Full
                 ) {
-                    self.state.lock().unwrap().plan.pending = None;
+                    let mut state = self.state.lock().unwrap();
+                    state.plan.pending = None;
+                    state.plan.pending_accepted = false;
+                    drop(state);
                     self.persist()?;
                     self.publish();
                 }
                 return Err(e);
             }
+            {
+                let mut state = self.state.lock().unwrap();
+                state.plan.pending_accepted = true;
+            }
+            self.persist()?;
+            self.publish();
             for _ in 0..3 {
-                self.record_volunteers(client.selected(&initial.context)?)?;
+                self.reconcile(client)?;
                 if self.snapshot().plan.pending.is_none() {
                     break;
                 }
@@ -602,6 +659,7 @@ impl Plan {
                 selected.iter().any(|c| {
                     c.id == change.course.id
                         && (change.course.rank.is_none() || c.rank == change.course.rank)
+                        && same_test_ids(c, &change.course)
                 })
             };
             if reached {
@@ -615,8 +673,17 @@ impl Plan {
                     }
                 }
                 self.pending = None;
+                self.pending_accepted = false;
             }
         }
+    }
+
+    pub(super) fn reject_pending(&mut self) -> Option<Change> {
+        if !self.pending_accepted {
+            return None;
+        }
+        self.pending_accepted = false;
+        self.pending.take()
     }
 }
 
@@ -627,10 +694,27 @@ fn day() -> String {
 }
 
 pub fn stage(info: &serde_json::Value) -> &'static str {
-    match super::protocol::text(&info["electiveBatch"]["typeCode"]).as_str() {
+    stage_from_batch(&info["electiveBatch"])
+}
+
+pub fn stage_from_batch(batch: &serde_json::Value) -> &'static str {
+    let code = super::protocol::field(batch, &["typeCode", "batchTypeCode", "electiveTypeCode"]);
+    match code.as_str() {
         "01" => "preselect",
         "02" => "direct",
-        _ => "unknown",
+        _ => {
+            let name = super::protocol::field(batch, &["typeName", "batchName", "name"]);
+            if name.contains("预选") {
+                "preselect"
+            } else if ["直选", "复选", "补选"]
+                .iter()
+                .any(|word| name.contains(word))
+            {
+                "direct"
+            } else {
+                "unknown"
+            }
+        }
     }
 }
 pub fn open(info: &serde_json::Value) -> bool {
@@ -664,6 +748,31 @@ mod tests {
                 ("b", false, Some(1))
             ]
         );
+    }
+    #[test]
+    fn lab_section_changes_require_withdrawal_and_reapplication() {
+        let mut original = class("course", 3);
+        original.has_test = true;
+        original.test_ids = vec!["lab-a".into()];
+        let mut replacement = original.clone();
+        replacement.test_ids = vec!["lab-b".into()];
+
+        let writes = changes(&[original.clone()], &[replacement.clone()]);
+        assert_eq!(writes.len(), 2);
+        assert!(writes[0].drop);
+        assert_eq!(writes[0].course.test_ids, vec!["lab-a"]);
+        assert!(!writes[1].drop);
+        assert_eq!(writes[1].course.test_ids, vec!["lab-b"]);
+
+        let mut plan = Plan {
+            pending: Some(writes[1].clone()),
+            pending_accepted: true,
+            ..Default::default()
+        };
+        plan.observe(&[original]);
+        assert!(plan.pending.is_some());
+        plan.observe(&[replacement]);
+        assert!(plan.pending.is_none());
     }
     #[test]
     fn candidates_preserve_holes_and_queue_only_unsettled_courses() {
@@ -742,6 +851,14 @@ mod tests {
         assert!(open(&info));
         assert_eq!(
             stage(&serde_json::json!({"electiveBatch":{"typeCode":"02"}})),
+            "direct"
+        );
+        assert_eq!(
+            stage_from_batch(&serde_json::json!({"typeName":"第一轮预选"})),
+            "preselect"
+        );
+        assert_eq!(
+            stage_from_batch(&serde_json::json!({"typeName":"复选"})),
             "direct"
         );
     }

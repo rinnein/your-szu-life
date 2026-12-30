@@ -310,7 +310,15 @@ export function LogicalNavigationProvider({ children }: { children: ReactNode })
           targetPathname.startsWith("/study/enrollment"));
       const shouldReset = options?.resetScroll ?? !sameModule;
       resetScrollOnReplaceRef.current = shouldReset;
-      await router.navigate({ to: path, replace: true, resetScroll: shouldReset });
+      const target = new URL(path, "https://tauri.localhost");
+      const search = Object.fromEntries(target.searchParams.entries());
+      await router.navigate({
+        to: target.pathname,
+        search: Object.keys(search).length ? (search as never) : undefined,
+        hash: target.hash ? (target.hash.slice(1) as never) : undefined,
+        replace: true,
+        resetScroll: shouldReset,
+      });
     },
     [back, child, record, router, saveCurrentScroll],
   );
@@ -326,7 +334,13 @@ export function LogicalNavigationProvider({ children }: { children: ReactNode })
         if (nativeRuntime() && window.SzuApplicationBack && (await supportsMultipleWindows())) {
           await openLogicalWindow(path);
         } else {
-          await router.navigate({ to: path });
+          const target = new URL(path, "https://tauri.localhost");
+          const search = Object.fromEntries(target.searchParams.entries());
+          await router.navigate({
+            to: target.pathname,
+            search: Object.keys(search).length ? (search as never) : undefined,
+            hash: target.hash ? (target.hash.slice(1) as never) : undefined,
+          });
         }
       } catch {
         toast.danger("页面未打开", {

@@ -49,6 +49,134 @@ fn pending(t: &mut Task, phase: Phase, dropping: bool) {
         accepted: true,
     });
 }
+
+#[test]
+fn process_results_are_attributed_only_to_one_unobserved_accepted_write() {
+    let pending_course = Course {
+        id: "direct".into(),
+        ..Default::default()
+    };
+    let mut snapshot = Snapshot::default();
+    snapshot.plan.pending = Some(super::plan::Change {
+        course: pending_course.clone(),
+        drop: false,
+    });
+    snapshot.plan.pending_accepted = true;
+    assert_eq!(
+        super::process_target(&snapshot, &[]),
+        Some(super::ProcessTarget::Plan)
+    );
+    assert_eq!(
+        super::process_target(&snapshot, &[pending_course]),
+        None,
+        "a visible selection result supersedes the process endpoint"
+    );
+
+    let mut pending_task = task();
+    pending(&mut pending_task, Phase::Selecting, false);
+    pending_task.pending.as_mut().unwrap().accepted = false;
+    snapshot.tasks.push(pending_task);
+    assert_eq!(
+        super::process_target(&snapshot, &[]),
+        None,
+        "an uncertain second write makes the process response ambiguous"
+    );
+    snapshot.tasks[0].pending.as_mut().unwrap().accepted = true;
+    assert_eq!(
+        super::process_target(&snapshot, &[]),
+        None,
+        "the uncorrelated process response must not be assigned to two writes"
+    );
+}
+
+#[test]
+fn manually_selected_batches_are_preserved_only_while_available_for_the_term() {
+    let snapshot = Snapshot {
+        manual_batch: true,
+        context: Context {
+            student: "student".into(),
+            term: "term-1".into(),
+            batch: "preselect-1".into(),
+            campus: "campus".into(),
+        },
+        ..Default::default()
+    };
+    let available = json!({
+        "code": "preselect-1",
+        "schoolTerm": "term-1",
+        "typeCode": "01"
+    });
+    assert_eq!(
+        super::manual_batch_row(&snapshot, "student", &[available.clone()]),
+        Some(&available)
+    );
+    assert!(super::manual_batch_row(&snapshot, "other", &[available.clone()]).is_none());
+
+    let other_term = json!({
+        "code": "preselect-1",
+        "schoolTerm": "term-2",
+        "typeCode": "01"
+    });
+    assert!(super::manual_batch_row(&snapshot, "student", &[other_term]).is_none());
+
+    let missing_term = json!({"code": "preselect-1", "typeCode": "01"});
+    assert!(super::manual_batch_row(&snapshot, "student", &[missing_term]).is_none());
+
+    let mut unknown_term = snapshot;
+    unknown_term.context.term.clear();
+    assert!(super::manual_batch_row(&unknown_term, "student", &[available]).is_none());
+}
+
+#[test]
+fn a_selected_sibling_stops_retries_but_preserves_swap_recovery() {
+    let sibling = Course {
+        id: "sibling".into(),
+        code: "SAME".into(),
+        ..Default::default()
+    };
+    let mut ordinary = task();
+    ordinary.old_course = None;
+    ordinary.course.code = "SAME".into();
+    ordinary.phase = Phase::Selecting;
+    assert!(super::blocked_by_selected_course(
+        &ordinary,
+        &[sibling.clone()]
+    ));
+
+    pending(&mut ordinary, Phase::Selecting, false);
+    assert!(!super::blocked_by_selected_course(
+        &ordinary,
+        &[sibling.clone()]
+    ));
+
+    let mut swap = task();
+    swap.course.code = "SAME".into();
+    swap.phase = Phase::Restoring;
+    assert!(!super::blocked_by_selected_course(&swap, &[sibling]));
+}
+
+#[test]
+fn plan_rejection_only_clears_a_confirmed_submission() {
+    let change = super::plan::Change {
+        course: Course {
+            id: "direct".into(),
+            ..Default::default()
+        },
+        drop: false,
+    };
+    let mut plan = super::plan::Plan {
+        pending: Some(change),
+        ..Default::default()
+    };
+    assert!(plan.reject_pending().is_none());
+    assert!(plan.pending.is_some());
+
+    plan.pending_accepted = true;
+    assert_eq!(plan.reject_pending().unwrap().course.id, "direct");
+    assert!(plan.pending.is_none());
+    assert!(!plan.pending_accepted);
+}
+
 #[test]
 fn downgrade_only_at_exact_boundaries() {
     let mut t = task();

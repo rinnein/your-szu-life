@@ -1,4 +1,4 @@
-import { courseGroups, samePreferenceGroup, saturated } from "./course-groups";
+import { courseGroups, samePreferenceGroup, sameVolunteer, saturated } from "./course-groups";
 import { describe, it, expect } from "vite-plus/test";
 import {
   defaultMode,
@@ -54,6 +54,13 @@ describe("enrollment decisions", () => {
     ).toBe(true);
     expect(saturated({ ...a, firstCount: 40, capacity: 40 })).toBe(true);
     expect(saturated({ ...a, firstCount: null, capacity: 40 })).toBe(false);
+  });
+  it("treats a lab-section change as a volunteer change", () => {
+    const original = { ...course("A", ""), rank: 3, hasTest: true, testIds: ["lab-a"] };
+    const reorderedLabs = { ...original, testIds: ["lab-a"] };
+    const replacement = { ...original, testIds: ["lab-b"] };
+    expect(sameVolunteer(original, reorderedLabs)).toBe(true);
+    expect(sameVolunteer(original, replacement)).toBe(false);
   });
   it("does not match same names with different course codes", () => {
     const a = {

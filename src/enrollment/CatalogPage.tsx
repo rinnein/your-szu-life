@@ -33,7 +33,13 @@ export default function CatalogPage() {
     : s;
   const search = useSearch({ from: "/study/enrollment/" });
   const [keyword, setKeyword] = useState(search.keyword ?? s?.query.keyword ?? "");
-  const [category, setCategory] = useState(s?.query.category ?? "TJKC");
+  const [category, setCategory] = useState(
+    search.category === undefined
+      ? (s?.query.category ?? "TJKC")
+      : categories[search.category]
+        ? search.category
+        : "",
+  );
   const [moreFilters, setMoreFilters] = useState(false);
   const [teacher, setTeacher] = useState("");
   const [time, setTime] = useState("");
@@ -44,6 +50,7 @@ export default function CatalogPage() {
   const [assistant, setAssistant] = useState<EnrollmentChoiceInput>();
   const plan = useVolunteerPlan(s);
   const pre = s?.stage === "preselect";
+  const needsCategorySelection = search.category !== undefined && !categories[category];
   useEffect(() => {
     setSelection(undefined);
     setAssistant(undefined);
@@ -54,6 +61,7 @@ export default function CatalogPage() {
   const initial = useRef("");
   const formAccount = useRef("");
   const refresh = (page = 0, directory = category) => {
+    if (!categories[directory]) return;
     const query = { category: directory, keyword, page };
     if (cacheOnly)
       void run<NonNullable<typeof cached>>({ type: "cache", query }).then((v) => v && setCached(v));
@@ -69,12 +77,24 @@ export default function CatalogPage() {
     const query = { category, keyword, page: 0 };
     if (formAccount.current !== s.context.student) {
       formAccount.current = s.context.student;
-      query.category = s.query.category;
+      query.category =
+        search.category === undefined
+          ? s.query.category
+          : categories[search.category]
+            ? search.category
+            : "";
       query.keyword = search.keyword ?? s.query.keyword;
       setCategory(query.category);
       setKeyword(query.keyword);
     }
-    const key = `${cacheOnly}:${s.context.student}`;
+    if (search.category !== undefined) {
+      query.category = categories[search.category] ? search.category : "";
+      query.keyword = search.keyword ?? keyword;
+      setCategory(query.category);
+      setKeyword(query.keyword);
+    }
+    const key = `${cacheOnly}:${s.context.student}:${s.context.batch}:${s.context.campus}:${query.category}:${query.keyword}`;
+    if (!categories[query.category]) return;
     if ((cacheOnly || canSelect(s)) && initial.current !== key) {
       initial.current = key;
       if (cacheOnly)
@@ -83,7 +103,16 @@ export default function CatalogPage() {
         );
       else void run({ type: "refresh", query });
     }
-  }, [s?.context.student, s?.loggedIn, s?.admission, cacheOnly]);
+  }, [
+    s?.context.student,
+    s?.context.batch,
+    s?.context.campus,
+    s?.loggedIn,
+    s?.admission,
+    search.category,
+    search.keyword,
+    cacheOnly,
+  ]);
   const academicIndex = useMemo(
     () =>
       new Map(
@@ -120,12 +149,17 @@ export default function CatalogPage() {
           />
           <Button
             className="self-end"
-            disabled={!!(pending.refresh || pending.cache)}
+            disabled={!!(pending.refresh || pending.cache) || !categories[category]}
             onClick={resetFilters}
           >
             <LuSearch />
             {cacheOnly ? "检索缓存" : "查找课程"}
           </Button>
+          {needsCategorySelection && (
+            <p role="status" className="text-sm text-muted md:col-span-3">
+              已选课程类别未知。请选择课程目录后查找可换教学班。
+            </p>
+          )}
           <Button
             className="md:hidden"
             variant="text"

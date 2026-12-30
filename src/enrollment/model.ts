@@ -133,6 +133,7 @@ export type Snapshot = {
   pins: string[];
   stage?: "preselect" | "direct" | "unknown";
   batchName?: string;
+  manualBatch?: boolean;
   deadline?: string;
   closed?: boolean;
   refreshing?: boolean;

@@ -91,6 +91,91 @@ fn write_ready(
         .then_some(index)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProcessTarget {
+    Plan,
+    Task(String),
+}
+
+fn plan_pending_reached(change: &plan::Change, selected: &[Course]) -> bool {
+    let selected_course = selected.iter().find(|course| course.id == change.course.id);
+    if change.drop {
+        selected_course.is_none()
+    } else {
+        selected_course.is_some_and(|course| {
+            (change.course.rank.is_none() || course.rank == change.course.rank)
+                && plan::same_test_ids(course, &change.course)
+        })
+    }
+}
+
+fn task_pending_reached(task: &Task, selected: &[Course]) -> bool {
+    let Some(pending) = &task.pending else {
+        return false;
+    };
+    let present = selected.iter().any(|course| course.id == pending.class_id);
+    present != pending.dropping
+}
+
+fn blocked_by_selected_course(task: &Task, selected: &[Course]) -> bool {
+    task.pending.is_none()
+        && task.old_course.is_none()
+        && !matches!(task.phase, Phase::Completed | Phase::Stopped)
+        && selected
+            .iter()
+            .any(|course| plan::competes(course, &task.course))
+}
+
+fn process_target(snapshot: &Snapshot, selected: &[Course]) -> Option<ProcessTarget> {
+    let mut target = None;
+    let mut accepted = false;
+    if snapshot
+        .plan
+        .pending
+        .as_ref()
+        .is_some_and(|change| !plan_pending_reached(change, selected))
+    {
+        target = Some(ProcessTarget::Plan);
+        accepted = snapshot.plan.pending_accepted;
+    }
+    for task in &snapshot.tasks {
+        let Some(pending) = &task.pending else {
+            continue;
+        };
+        if task_pending_reached(task, selected) {
+            continue;
+        }
+        if target.is_some() {
+            return None;
+        }
+        target = Some(ProcessTarget::Task(task.id.clone()));
+        accepted = pending.accepted;
+    }
+    if accepted {
+        target
+    } else {
+        None
+    }
+}
+
+fn manual_batch_row<'a>(
+    snapshot: &Snapshot,
+    student: &str,
+    batches: &'a [Value],
+) -> Option<&'a Value> {
+    if !snapshot.manual_batch
+        || snapshot.context.student != student
+        || snapshot.context.term.is_empty()
+    {
+        return None;
+    }
+    batches.iter().find(|batch| {
+        let code = protocol::text(&batch["code"]);
+        let term = protocol::field(batch, &["schoolTerm", "schoolTermCode"]);
+        code == snapshot.context.batch && !term.is_empty() && term == snapshot.context.term
+    })
+}
+
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -1016,7 +1101,7 @@ impl Service {
     }
     fn refresh_context(&self, c: &client::Client, student: &str) -> Result<()> {
         // Login is already saved even if the school is still initializing.
-        let (mut context, info) = match c.batch_info(student) {
+        let (mut active_context, active_info) = match c.batch_info(student) {
             Ok(v) => v,
             Err(e) => {
                 self.record_admission_error(&e)?;
@@ -1034,9 +1119,55 @@ impl Service {
             state.admission_message.clear();
         }
         let old = self.snapshot();
-        if old.context.batch == context.batch && !old.context.campus.is_empty() {
-            context.campus = old.context.campus.clone();
-        }
+        let manual_row = if old.manual_batch
+            && old.context.student == student
+            && old.context.batch != active_context.batch
+        {
+            let options = c.options()?;
+            options["batches"]
+                .as_array()
+                .and_then(|batches| manual_batch_row(&old, student, batches))
+                .cloned()
+        } else {
+            None
+        };
+        let (context, stage, closed, batch_name, deadline, manual_batch) = if old.manual_batch
+            && old.context.student == student
+            && old.context.batch == active_context.batch
+        {
+            if !old.context.campus.is_empty() {
+                active_context.campus = old.context.campus.clone();
+            }
+            (
+                active_context,
+                plan::stage(&active_info),
+                !plan::open(&active_info),
+                protocol::text(&active_info["electiveBatch"]["name"]),
+                protocol::text(&active_info["electiveBatch"]["endTime"]),
+                true,
+            )
+        } else if let Some(batch) = manual_row {
+            (
+                old.context.clone(),
+                plan::stage_from_batch(&batch),
+                true,
+                protocol::field(&batch, &["name", "batchName", "typeName"]),
+                protocol::field(&batch, &["endTime", "endDate"]),
+                true,
+            )
+        } else {
+            if old.context.batch == active_context.batch && !old.context.campus.is_empty() {
+                active_context.campus = old.context.campus.clone();
+            }
+            (
+                active_context,
+                plan::stage(&active_info),
+                !plan::open(&active_info),
+                protocol::text(&active_info["electiveBatch"]["name"]),
+                protocol::text(&active_info["electiveBatch"]["endTime"]),
+                false,
+            )
+        };
         let changed = !old.context.batch.is_empty() && old.context != context;
         let restored = if changed {
             let scope = serde_json::to_string(&context).unwrap();
@@ -1073,7 +1204,6 @@ impl Service {
             s.updated_at = None;
             s.complete = false;
         }
-        let stage = plan::stage(&info);
         if !changed && s.stage == "preselect" && stage == "direct" && s.plan.pending.is_none() {
             s.plan.carry = s.plan.candidates(&s.selected);
             s.plan.draft = None;
@@ -1081,10 +1211,11 @@ impl Service {
             s.running = false;
         }
         s.context = context;
+        s.manual_batch = manual_batch;
         s.stage = stage.into();
-        s.closed = !plan::open(&info);
-        s.batch_name = protocol::text(&info["electiveBatch"]["name"]);
-        s.deadline = protocol::text(&info["electiveBatch"]["endTime"]);
+        s.closed = closed;
+        s.batch_name = batch_name;
+        s.deadline = deadline;
         s.message.clear();
         drop(s);
         let _ = contract::discover(c);
@@ -1096,16 +1227,23 @@ impl Service {
         let s = self.snapshot();
         let selected = c.selected(&s.context)?;
         // A shared official page may overwrite the school's uncorrelated process result.
-        // Only selected membership or this request's own response is authoritative then.
-        let process = if !self.official_windows.lock().unwrap().contains_key(&s.mode)
-            && s.tasks
-                .iter()
-                .any(|t| t.pending.as_ref().is_some_and(|p| p.accepted))
-        {
-            c.process().err()
-        } else {
+        // Only inspect it when one accepted app write can own the response.
+        let target = if self.official_windows.lock().unwrap().contains_key(&s.mode) {
             None
+        } else {
+            process_target(&s, &selected)
         };
+        let process = target.and_then(|target| {
+            c.process()
+                .err()
+                .filter(|error| {
+                    matches!(
+                        error.kind,
+                        Failure::Full | Failure::Business | Failure::Permanent
+                    )
+                })
+                .map(|error| (target, error))
+        });
         if self.identity()?.student_id != s.context.student {
             return Err(Error::new(Failure::Session, "账户已切换，已忽略旧选课结果"));
         }
@@ -1113,19 +1251,20 @@ impl Service {
         for task in &mut s.tasks {
             reconcile_membership(task, &selected);
         }
-        if let Some(e) = process {
-            if e.kind != Failure::Protocol
-                && matches!(
-                    e.kind,
-                    Failure::Full | Failure::Business | Failure::Permanent
-                )
-            {
-                for t in &mut s.tasks {
-                    if t.pending.as_ref().is_some_and(|p| p.accepted) {
-                        t.rejected(
-                            e.kind == Failure::Full,
-                            e.kind == Failure::Permanent,
-                            e.message.clone(),
+        let mut plan_rejection = None;
+        if let Some((target, error)) = process {
+            match target {
+                ProcessTarget::Plan => {
+                    if s.plan.reject_pending().is_some() {
+                        plan_rejection = Some(error);
+                    }
+                }
+                ProcessTarget::Task(id) => {
+                    if let Some(task) = s.tasks.iter_mut().find(|task| task.id == id) {
+                        task.rejected(
+                            error.kind == Failure::Full,
+                            error.kind == Failure::Permanent,
+                            error.message,
                         );
                     }
                 }
@@ -1150,10 +1289,7 @@ impl Service {
         s.plan.observe(&selected);
         s.inherit_candidates(&selected);
         for task in &mut s.tasks {
-            if task.pending.is_none()
-                && task.phase == Phase::Pending
-                && selected.iter().any(|c| plan::competes(c, &task.course))
-            {
+            if blocked_by_selected_course(task, &selected) {
                 task.phase = Phase::Stopped;
                 task.enabled = false;
                 task.message = "同课程组已有选中班级".into();
@@ -1163,7 +1299,11 @@ impl Service {
         drop(s);
         self.persist()?;
         self.publish();
-        Ok(())
+        if let Some(error) = plan_rejection {
+            Err(error)
+        } else {
+            Ok(())
+        }
     }
     fn tick(&self) -> Result<()> {
         if !self.snapshot().running {
@@ -1654,9 +1794,10 @@ impl Service {
                     return Err(Error::new(Failure::Protocol, "校区无效"));
                 }
                 self.pause("批次或校区已切换，任务暂停");
+                let manual_batch = old.manual_batch || batch != old.context.batch;
                 let context = Context {
                     student: profile.student_id.clone(),
-                    term: protocol::text(&selected["schoolTerm"]),
+                    term: protocol::field(&selected, &["schoolTerm", "schoolTermCode"]),
                     batch,
                     campus,
                 };
@@ -1678,6 +1819,7 @@ impl Service {
                     next.plan.carry = old.plan.candidates(&old.selected);
                 }
                 next.context = context;
+                next.manual_batch = manual_batch;
                 next.mode = old.mode;
                 next.logged_in = old.logged_in;
                 next.authentication = old.authentication;

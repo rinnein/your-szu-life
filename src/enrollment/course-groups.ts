@@ -22,6 +22,17 @@ export function samePreferenceGroup(a: Course, b: Course) {
   return sameCourse(a, b);
 }
 
+export function sameVolunteer(a: Course, b: Course) {
+  const aLabs = [...a.testIds].sort();
+  const bLabs = [...b.testIds].sort();
+  return (
+    a.id === b.id &&
+    a.rank === b.rank &&
+    aLabs.length === bLabs.length &&
+    aLabs.every((id, index) => id === bLabs[index])
+  );
+}
+
 export function courseGroups(courses: Course[]) {
   const groups: Course[][] = [];
   for (const course of courses) {
