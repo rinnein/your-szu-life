@@ -31,43 +31,45 @@ export default function SettingsPage() {
     );
   return (
     <div className="grid gap-5">
-      <Card
-        variant="outlined"
-        headline="新任务默认配置"
-        subhead="仅用于之后创建的任务，不改变正在运行的课程。"
-      >
-        <div className="grid gap-4 sm:grid-cols-2 p-4 pt-0">
-          <Choice
-            label="默认挡位"
-            value={prefs.gear}
-            onChange={(gear) => setPrefs((p) => ({ ...p, gear: gear as Gear }))}
-            items={Object.entries(gears).map(([id, label]) => ({ id, label }))}
-          />
-          <TextField
-            label="默认预约时间"
-            value={prefs.startAt}
-            {...bindField((value) => setPrefs((p) => ({ ...p, startAt: value })))}
-            type="datetime-local"
-          />
-        </div>
-        <div slot="actions" className="flex items-center gap-3">
-          <Button
-            onClick={() => {
-              try {
-                savePreferences(prefs);
-                setMessage("已保存");
-              } catch {
-                setMessage("保存失败，请检查本地存储");
-              }
-            }}
-          >
-            保存配置
-          </Button>
-          <span role="status" className="text-sm text-muted">
-            {message}
-          </span>
-        </div>
-      </Card>
+      {s?.stage === "direct" && (
+        <Card
+          variant="outlined"
+          headline="新任务默认配置"
+          subhead="仅用于之后创建的任务，不改变正在运行的课程。"
+        >
+          <div className="grid gap-4 sm:grid-cols-2 p-4 pt-0">
+            <Choice
+              label="默认挡位"
+              value={prefs.gear}
+              onChange={(gear) => setPrefs((p) => ({ ...p, gear: gear as Gear }))}
+              items={Object.entries(gears).map(([id, label]) => ({ id, label }))}
+            />
+            <TextField
+              label="默认预约时间"
+              value={prefs.startAt}
+              {...bindField((value) => setPrefs((p) => ({ ...p, startAt: value })))}
+              type="datetime-local"
+            />
+          </div>
+          <div slot="actions" className="flex items-center gap-3">
+            <Button
+              onClick={() => {
+                try {
+                  savePreferences(prefs);
+                  setMessage("已保存");
+                } catch {
+                  setMessage("保存失败，请检查本地存储");
+                }
+              }}
+            >
+              保存配置
+            </Button>
+            <span role="status" className="text-sm text-muted">
+              {message}
+            </span>
+          </div>
+        </Card>
+      )}
       <Card
         variant="outlined"
         headline="批次与校区"

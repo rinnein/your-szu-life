@@ -15,9 +15,10 @@ import { useEnrollment } from "./use-enrollment";
 import { useWebvpnGate } from "./webvpn-gate";
 import { Choice, ModuleHeader, OperationError } from "./shared";
 import { enrollmentPages } from "./navigation";
-import { useCacheMode, cachePath, livePath, canSelect } from "./view-mode";
+import { useCacheMode, cachePath, livePath, canRefreshLive, canSelect } from "./view-mode";
 import { OnlineUsers } from "./SchoolInfo";
 import type { Snapshot } from "./model";
+import { useLiveEnrollment } from "./use-live-enrollment";
 const icons = [LuBookOpen, LuCheckCheck, LuListOrdered, LuCalendarDays, LuSettings];
 export default function EnrollmentLayout() {
   const cacheOnly = useCacheMode();
@@ -40,6 +41,17 @@ export default function EnrollmentLayout() {
   }, []);
   const login = location.pathname === "/study/enrollment/login";
   const path = location.pathname.replace(/\/$/, "");
+  useLiveEnrollment(!cacheOnly && !login && canRefreshLive(snapshot));
+  const pages = enrollmentPages
+    .map((p, i) => ({
+      ...p,
+      Icon: icons[i],
+      label:
+        p.path === "/study/enrollment/selected" && snapshot?.stage === "preselect"
+          ? "我的志愿"
+          : p.label,
+    }))
+    .filter((p) => p.path !== "/study/enrollment/tasks" || snapshot?.stage === "direct");
   const verify = () => {
     if (cacheOnly) {
       setChecked(true);
@@ -92,7 +104,7 @@ export default function EnrollmentLayout() {
     else void nav.replace(destination, { resetScroll: false });
   };
   if (login) return <Outlet />;
-  const page = enrollmentPages.find((p) => p.path === path) ?? enrollmentPages[0];
+  const page = pages.find((p) => p.path === path) ?? pages[0];
   return (
     <PageShell>
       <div className="mx-auto w-full max-w-[1440px] min-w-0">
@@ -104,7 +116,13 @@ export default function EnrollmentLayout() {
         <ModuleHeader
           title={page.label}
           backLabel={path === "/study/enrollment" ? "返回上一页" : "返回选课"}
-          description="选课工作台"
+          description={[
+            snapshot?.batchName,
+            snapshot?.deadline ? `截止 ${snapshot.deadline}` : "",
+            snapshot?.closed ? "当前已关闭" : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
           actions={
             <>
               <Chip size="sm" variant="soft">
@@ -177,7 +195,7 @@ export default function EnrollmentLayout() {
               label="选课导航"
               value={path}
               onChange={change}
-              items={enrollmentPages.map((p) => ({ id: p.path, label: p.label }))}
+              items={pages.map((p) => ({ id: p.path, label: p.label }))}
             />
           </div>
           <div className="grid min-w-0 gap-6 lg:grid-cols-[184px_minmax(0,1fr)]">
@@ -185,8 +203,8 @@ export default function EnrollmentLayout() {
               className="hidden self-start rounded-2xl bg-surface p-2 lg:block"
               aria-label="选课导航"
             >
-              {enrollmentPages.map((p, i) => {
-                const Icon = icons[i];
+              {pages.map((p) => {
+                const { Icon } = p;
                 return (
                   <Button
                     key={p.path}

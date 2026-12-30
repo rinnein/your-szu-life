@@ -60,6 +60,7 @@ export const courseFixture: Course = {
   testIds: [],
 };
 export const snapshotFixture: Snapshot = {
+  stage: "direct",
   mode: "campus",
   context: { student: "synthetic", term: "2026-2027-1", batch: "batch-demo", campus: "01" },
   loggedIn: true,

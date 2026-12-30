@@ -10,7 +10,7 @@ export default function CourseActionDialog({
   selection,
   onClose,
 }: {
-  selection: { course: Course; drop?: boolean } | undefined;
+  selection: { course: Course; old?: Course; drop?: boolean } | undefined;
   onClose: () => void;
 }) {
   const { snapshot: s, run, busy, errors } = useEnrollment();
@@ -29,7 +29,7 @@ export default function CourseActionDialog({
     const defaults = loadPreferences();
     setGear(defaults.gear);
     setStart(defaults.startAt);
-    setOldId("");
+    setOldId(selection.old?.id ?? "");
     setThreshold("2");
     setGroup("");
     setPriority("0");
@@ -128,33 +128,6 @@ export default function CourseActionDialog({
         <Button variant="tonal" onClick={() => setDialog()}>
           取消
         </Button>
-        {!dialog?.drop && !oldId && (
-          <Button
-            disabled={
-              busy ||
-              !!(dialog?.course.hasTest && (!labs.length || labs.some((_, i) => !labIds[i])))
-            }
-            onClick={() => {
-              if (!dialog) return;
-              void run({
-                type: "add",
-                input: {
-                  course: { ...dialog.course, testIds: Object.values(labIds) },
-                  oldCourse: null,
-                  threshold: 2,
-                  group: group || null,
-                  priority: Number(priority),
-                  gear,
-                  startAt: start ? new Date(start).getTime() : null,
-                  riskConfirmed: false,
-                  oneShot: true,
-                },
-              }).then((v) => v && setDialog());
-            }}
-          >
-            立即选课一次
-          </Button>
-        )}
         <Button
           disabled={
             busy ||

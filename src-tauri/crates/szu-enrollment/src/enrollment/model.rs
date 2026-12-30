@@ -51,6 +51,18 @@ pub struct Course {
     pub has_test: bool,
     #[serde(default)]
     pub test_ids: Vec<String>,
+    #[serde(default)]
+    pub rank: Option<u8>,
+    #[serde(default)]
+    pub first_count: Option<u32>,
+    #[serde(default)]
+    pub is_mooc: bool,
+    #[serde(default)]
+    pub conflict: bool,
+    #[serde(default)]
+    pub section: String,
+    #[serde(default)]
+    pub note: String,
 }
 
 /// 教务固定课表中的一个排课槽（eHall `wdkb/xskcb`）。
@@ -338,6 +350,8 @@ pub enum Admission {
 pub struct Snapshot {
     pub mode: Mode,
     pub context: Context,
+    #[serde(default)]
+    pub manual_batch: bool,
     pub logged_in: bool,
     #[serde(default)]
     pub authentication: Authentication,
@@ -350,7 +364,21 @@ pub struct Snapshot {
     pub selected: Vec<Course>,
     pub tasks: Vec<Task>,
     pub pins: Vec<String>,
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default)]
+    pub batch_name: String,
+    #[serde(default)]
+    pub deadline: String,
+    #[serde(default)]
+    pub closed: bool,
+    #[serde(default)]
+    pub plan: super::plan::Plan,
     pub updated_at: Option<i64>,
+    #[serde(default, skip_deserializing)]
+    pub refreshing: bool,
+    #[serde(default, skip_deserializing)]
+    pub refresh_error: String,
     pub complete: bool,
     pub running: bool,
     pub query: Query,
@@ -362,7 +390,7 @@ pub struct Snapshot {
     #[serde(default)]
     pub academic_recalculation: Option<i64>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Query {
     pub category: String,

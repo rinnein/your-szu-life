@@ -145,6 +145,9 @@ impl Client {
         Ok(data)
     }
     pub fn context(&self, student: &str) -> Result<Context> {
+        self.batch_info(student).map(|(ctx, _)| ctx)
+    }
+    pub fn batch_info(&self, student: &str) -> Result<(Context, Value)> {
         let value = self.student_info(student)?;
         let data = &value;
         let batch = &data["electiveBatch"];
@@ -159,12 +162,32 @@ impl Client {
         if !id.is_empty() && id != student {
             return Err(Error::new(Failure::Permanent, "选课账户与当前账户不一致"));
         }
-        Ok(Context {
-            student: student.into(),
-            batch: batch_id,
-            term: protocol::field(batch, &["schoolTerm", "schoolTermCode"]),
-            campus: protocol::field(data, &["campus"]),
-        })
+        Ok((
+            Context {
+                student: student.into(),
+                batch: batch_id,
+                term: protocol::field(batch, &["schoolTerm", "schoolTermCode"]),
+                campus: protocol::field(data, &["campus"]),
+            },
+            value,
+        ))
+    }
+    pub fn ranks(&self, ctx: &Context, course: &Course) -> Result<Vec<u8>> {
+        let param = json!({"data":{"studentCode":ctx.student,"electiveBatchCode":ctx.batch,"courseNumber":course.code,"teachingClassType":course.category}});
+        let v = self.post(
+            "elective/course/volunteer.do",
+            &[("queryParam".into(), param.to_string())],
+        )?;
+        v["dataList"]
+            .as_array()
+            .ok_or_else(|| Error::new(Failure::Protocol, "可选志愿数据缺失"))?
+            .iter()
+            .map(|row| {
+                protocol::text(&row["grade"])
+                    .parse()
+                    .map_err(|_| Error::new(Failure::Protocol, "无法识别志愿位"))
+            })
+            .collect()
     }
     pub fn options(&self) -> Result<Value> {
         let batches = self.post("elective/batch.do", &[])?;

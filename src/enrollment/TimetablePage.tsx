@@ -5,11 +5,20 @@ import { useCacheMode } from "./view-mode";
 import { useEnrollment } from "./use-enrollment";
 import { Choice } from "./shared";
 import { conflicts, timetable } from "./model";
+import { volunteerChoices } from "./VolunteerPlan";
 export default function TimetablePage() {
   const cacheOnly = useCacheMode();
   const { snapshot: s } = useEnrollment(cacheOnly);
   const [week, setWeek] = useState("all");
-  const data = s ? timetable(s.selected, s.tasks) : { slots: [], unscheduled: [] };
+  const pre = s?.stage === "preselect";
+  const choices = volunteerChoices(s);
+  const data = s
+    ? timetable(
+        pre ? [...s.selected.filter((c) => !c.rank), ...choices] : s.selected,
+        pre ? [] : s.tasks,
+      )
+    : { slots: [], unscheduled: [] };
+  if (pre) for (const slot of data.slots) slot.pending = !!slot.course.rank;
   const slots = data.slots.filter((slot) => week === "all" || slot.weeks.includes(Number(week)));
   return (
     <div className="grid gap-4">
@@ -18,7 +27,7 @@ export default function TimetablePage() {
           <Chip variant="soft" color="accent">
             已选课程
           </Chip>
-          <Chip variant="soft">待抢课程</Chip>
+          <Chip variant="soft">{pre ? "志愿预览" : "待抢课程"}</Chip>
           <p className="self-center text-sm text-muted">重叠课程保留显示</p>
         </div>
         <div className="w-44">
@@ -62,7 +71,8 @@ export default function TimetablePage() {
                               >
                                 <p className="font-semibold">{a.course.name}</p>
                                 <p>
-                                  {a.pending ? "待抢" : "已选"} · {a.start}–{a.end}节
+                                  {a.pending ? (pre ? `第 ${a.course.rank} 志愿` : "待抢") : "已选"}{" "}
+                                  · {a.start}–{a.end}节
                                 </p>
                                 <p className="text-muted">{a.course.teacher}</p>
                                 {slots.some((b) => conflicts(a, b)) && (

@@ -49,6 +49,184 @@ fn pending(t: &mut Task, phase: Phase, dropping: bool) {
         accepted: true,
     });
 }
+
+#[test]
+fn process_results_are_attributed_only_to_one_unobserved_accepted_write() {
+    let pending_course = Course {
+        id: "direct".into(),
+        ..Default::default()
+    };
+    let mut snapshot = Snapshot::default();
+    snapshot.plan.pending = Some(super::plan::Change {
+        course: pending_course.clone(),
+        drop: false,
+    });
+    snapshot.plan.pending_accepted = true;
+    assert_eq!(
+        super::process_target(&snapshot, &[]),
+        Some(super::ProcessTarget::Plan)
+    );
+    assert_eq!(
+        super::process_target(&snapshot, &[pending_course]),
+        None,
+        "a visible selection result supersedes the process endpoint"
+    );
+
+    let mut pending_task = task();
+    pending(&mut pending_task, Phase::Selecting, false);
+    pending_task.pending.as_mut().unwrap().accepted = false;
+    snapshot.tasks.push(pending_task);
+    assert_eq!(
+        super::process_target(&snapshot, &[]),
+        None,
+        "an uncertain second write makes the process response ambiguous"
+    );
+    snapshot.tasks[0].pending.as_mut().unwrap().accepted = true;
+    assert_eq!(
+        super::process_target(&snapshot, &[]),
+        None,
+        "the uncorrelated process response must not be assigned to two writes"
+    );
+}
+
+#[test]
+fn manually_selected_batches_are_preserved_only_while_available_for_the_term() {
+    let snapshot = Snapshot {
+        manual_batch: true,
+        context: Context {
+            student: "student".into(),
+            term: "term-1".into(),
+            batch: "preselect-1".into(),
+            campus: "campus".into(),
+        },
+        ..Default::default()
+    };
+    let available = json!({
+        "code": "preselect-1",
+        "schoolTerm": "term-1",
+        "typeCode": "01"
+    });
+    assert_eq!(
+        super::manual_batch_row(&snapshot, "student", &[available.clone()]),
+        Some(&available)
+    );
+    assert!(super::manual_batch_row(&snapshot, "other", &[available.clone()]).is_none());
+
+    let other_term = json!({
+        "code": "preselect-1",
+        "schoolTerm": "term-2",
+        "typeCode": "01"
+    });
+    assert!(super::manual_batch_row(&snapshot, "student", &[other_term]).is_none());
+
+    let missing_term = json!({"code": "preselect-1", "typeCode": "01"});
+    assert!(super::manual_batch_row(&snapshot, "student", &[missing_term]).is_none());
+
+    let mut unknown_term = snapshot;
+    unknown_term.context.term.clear();
+    assert!(super::manual_batch_row(&unknown_term, "student", &[available]).is_none());
+}
+
+#[test]
+fn historical_manual_batches_skip_selected_result_reconciliation() {
+    let historical = Snapshot {
+        manual_batch: true,
+        closed: true,
+        ..Default::default()
+    };
+    assert!(super::manual_batch_read_only(&historical));
+    assert!(super::ensure_batch_writable(&historical).is_err());
+
+    let active_manual = Snapshot {
+        manual_batch: true,
+        closed: false,
+        admission: Admission::Ready,
+        ..Default::default()
+    };
+    assert!(!super::manual_batch_read_only(&active_manual));
+    assert!(super::ensure_batch_writable(&active_manual).is_ok());
+
+    let closed_current = Snapshot {
+        manual_batch: false,
+        closed: true,
+        admission: Admission::Ready,
+        ..Default::default()
+    };
+    assert!(!super::manual_batch_read_only(&closed_current));
+    assert!(super::ensure_batch_writable(&closed_current).is_ok());
+}
+
+#[test]
+fn historical_pending_tasks_do_not_block_switching_to_current_batch() {
+    let mut pending_task = task();
+    pending(&mut pending_task, Phase::Selecting, true);
+
+    let historical = Snapshot {
+        manual_batch: true,
+        closed: true,
+        tasks: vec![pending_task],
+        ..Default::default()
+    };
+    assert!(super::can_switch_context(&historical));
+    assert!(historical.tasks[0].pending.is_some());
+
+    let current = Snapshot {
+        tasks: historical.tasks.clone(),
+        ..Default::default()
+    };
+    assert!(!super::can_switch_context(&current));
+}
+
+#[test]
+fn a_selected_sibling_stops_retries_but_preserves_swap_recovery() {
+    let sibling = Course {
+        id: "sibling".into(),
+        code: "SAME".into(),
+        ..Default::default()
+    };
+    let mut ordinary = task();
+    ordinary.old_course = None;
+    ordinary.course.code = "SAME".into();
+    ordinary.phase = Phase::Selecting;
+    assert!(super::blocked_by_selected_course(
+        &ordinary,
+        &[sibling.clone()]
+    ));
+
+    pending(&mut ordinary, Phase::Selecting, false);
+    assert!(!super::blocked_by_selected_course(
+        &ordinary,
+        &[sibling.clone()]
+    ));
+
+    let mut swap = task();
+    swap.course.code = "SAME".into();
+    swap.phase = Phase::Restoring;
+    assert!(!super::blocked_by_selected_course(&swap, &[sibling]));
+}
+
+#[test]
+fn plan_rejection_only_clears_a_confirmed_submission() {
+    let change = super::plan::Change {
+        course: Course {
+            id: "direct".into(),
+            ..Default::default()
+        },
+        drop: false,
+    };
+    let mut plan = super::plan::Plan {
+        pending: Some(change),
+        ..Default::default()
+    };
+    assert!(plan.reject_pending().is_none());
+    assert!(plan.pending.is_some());
+
+    plan.pending_accepted = true;
+    assert_eq!(plan.reject_pending().unwrap().course.id, "direct");
+    assert!(plan.pending.is_none());
+    assert!(!plan.pending_accepted);
+}
+
 #[test]
 fn downgrade_only_at_exact_boundaries() {
     let mut t = task();
@@ -186,9 +364,20 @@ fn selection_uses_szu_form_and_lab_case() {
     };
     let add = protocol::selection(&c, &course, false);
     assert_eq!(add["data"]["testTeachingClassID"], "lab1,lab2");
+    assert!(add["data"].get("chooseVolunteer").is_none());
+    let ranked = protocol::selection(
+        &c,
+        &Course {
+            rank: Some(3),
+            ..course.clone()
+        },
+        false,
+    );
+    assert_eq!(ranked["data"]["chooseVolunteer"], "3");
     let drop = protocol::selection(&c, &course, true);
     assert_eq!(drop["data"]["operationType"], "2");
     assert!(drop["data"].get("testTeachingClassID").is_none());
+    assert!(drop["data"].get("chooseVolunteer").is_none());
 }
 #[test]
 fn sqlite_isolates_accounts_and_scopes() {
@@ -454,15 +643,24 @@ fn write_ready_requires_current_account_session_and_task() {
     mode_changed.mode = Mode::Webvpn;
     assert_ready(&mode_changed, &client, 7, None);
     assert!(super::task_by_id(&s, "missing").is_none());
-    assert_eq!(super::task_by_id(&s, &task.id).map(|t| t.id.as_str()), Some(task.id.as_str()));
+    assert_eq!(
+        super::task_by_id(&s, &task.id).map(|t| t.id.as_str()),
+        Some(task.id.as_str())
+    );
 }
 #[test]
 fn pending_timeout_preserves_pending_and_stops_retry() {
     let mut t = task();
     pending(&mut t, Phase::Selecting, false);
     let sent_at = t.pending.as_ref().unwrap().sent_at;
-    assert!(!super::pending_expired(t.pending.as_ref().unwrap(), sent_at + 59_999));
-    assert!(super::pending_expired(t.pending.as_ref().unwrap(), sent_at + 60_000));
+    assert!(!super::pending_expired(
+        t.pending.as_ref().unwrap(),
+        sent_at + 59_999
+    ));
+    assert!(super::pending_expired(
+        t.pending.as_ref().unwrap(),
+        sent_at + 60_000
+    ));
     assert_eq!(super::PENDING_TIMEOUT_MS, 60_000);
     let mut zero = task();
     zero.pending = Some(PendingWrite {
@@ -472,7 +670,10 @@ fn pending_timeout_preserves_pending_and_stops_retry() {
         sent_at: 0,
         accepted: false,
     });
-    assert!(!super::pending_expired(zero.pending.as_ref().unwrap(), sent_at + 60_000));
+    assert!(!super::pending_expired(
+        zero.pending.as_ref().unwrap(),
+        sent_at + 60_000
+    ));
 }
 
 #[test]

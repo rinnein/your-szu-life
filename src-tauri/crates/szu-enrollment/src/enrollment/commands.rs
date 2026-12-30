@@ -19,6 +19,9 @@ pub struct OnlineUsersEvent {
 )]
 pub enum Action {
     Snapshot,
+    Live {
+        active: bool,
+    },
     CacheSnapshot,
     Cache {
         query: Query,
@@ -73,6 +76,25 @@ pub enum Action {
         query: Query,
     },
     Selected,
+    SaveDraft {
+        context: Context,
+        choices: Vec<Course>,
+        reserve: Vec<Course>,
+    },
+    DiscardDraft {
+        context: Context,
+    },
+    ApplyDraft {
+        context: Context,
+    },
+    VolunteerRanks {
+        course: Course,
+    },
+    SelectOnce {
+        context: Context,
+        course: Course,
+        old_course: Option<Course>,
+    },
     Pin {
         id: String,
         pinned: bool,
@@ -108,7 +130,8 @@ pub enum Action {
 fn trusted_source(label: &str) -> bool {
     label == "main" || label.starts_with("feature-")
 }
-pub(super) fn local(window: &tauri::WebviewWindow) -> Result<(), String> {    if !trusted_source(window.label()) {
+pub(super) fn local(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if !trusted_source(window.label()) {
         return Err("当前窗口无法访问本地服务，请从工作台重新打开".into());
     }
     Ok(())
@@ -118,7 +141,12 @@ mod source_tests {
     use super::trusted_source;
     #[test]
     fn accepts_logical_route_timing_and_nested_pages() {
-        for _path in ["/", "/study/enrollment", "/study/enrollment/tasks", "/study/academic/"] {
+        for _path in [
+            "/",
+            "/study/enrollment",
+            "/study/enrollment/tasks",
+            "/study/academic/",
+        ] {
             assert!(trusted_source("main"));
             assert!(trusted_source("feature-test"));
         }
@@ -138,6 +166,10 @@ pub async fn enrollment_command(
 ) -> Result<Value, String> {
     local(&window)?;
     let service = window.state::<Store>().0.clone();
+    if let Action::Live { active } = action {
+        service.set_live(window.label(), active);
+        return Ok(Value::Null);
+    }
     tauri::async_runtime::spawn_blocking(move || service.execute(action).map_err(|e| e.message))
         .await
         .map_err(|_| "选课任务异常".to_owned())?
@@ -243,12 +275,11 @@ pub async fn recalculate_academic(
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         let poll = service.clone();
-        let value = tauri::async_runtime::spawn_blocking(move || {
-            poll.execute(Action::AcademicProgress)
-        })
-        .await
-        .map_err(|_| "选课任务异常".to_owned())?
-        .map_err(|e| e.message)?;
+        let value =
+            tauri::async_runtime::spawn_blocking(move || poll.execute(Action::AcademicProgress))
+                .await
+                .map_err(|_| "选课任务异常".to_owned())?
+                .map_err(|e| e.message)?;
         if on_progress.send(value.clone()).is_err() {
             return Err("学业进度订阅已关闭".into());
         }

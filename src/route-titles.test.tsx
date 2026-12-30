@@ -43,7 +43,7 @@ it("sets the document title from each route and updates it on tab replacement an
     ["/study/academic", "学业完成查询"],
     ["/study/grades", "成绩查询"],
     ["/study/evaluation", "教学评价"],
-    ["/study/enrollment", "查找课程"],
+    ["/study/enrollment", "选课大厅"],
     ["/life/campus-network", "校园网"],
     ["/life/campus-payments/card", "校园卡"],
     ["/life/campus-payments/network", "网费"],

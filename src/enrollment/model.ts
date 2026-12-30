@@ -14,6 +14,12 @@ export type Course = {
   mainSelect: boolean | null;
   hasTest: boolean;
   testIds: string[];
+  rank?: number | null;
+  firstCount?: number | null;
+  isMooc?: boolean;
+  conflict?: boolean;
+  section?: string;
+  note?: string;
 };
 export type Task = {
   id: string;
@@ -125,6 +131,20 @@ export type Snapshot = {
   selected: Course[];
   tasks: Task[];
   pins: string[];
+  stage?: "preselect" | "direct" | "unknown";
+  batchName?: string;
+  manualBatch?: boolean;
+  deadline?: string;
+  closed?: boolean;
+  refreshing?: boolean;
+  refreshError?: string;
+  plan?: {
+    draft: { baseline: Course[]; choices: Course[] } | null;
+    reserve: Course[];
+    pending: { course: Course; drop: boolean } | null;
+    day: string;
+    operations: Record<string, number>;
+  };
   updatedAt: number | null;
   complete: boolean;
   running: boolean;
@@ -135,14 +155,9 @@ export type Snapshot = {
 };
 export type Probe = { mode: Mode; latency: number | null; needs2fa: boolean; message: string };
 export function defaultMode(probes: Probe[]): Mode {
-  return (
-    probes
-      .filter((p) => p.latency !== null && !p.needs2fa)
-      .sort(
-        (a, b) =>
-          (a.latency ?? Infinity) - (b.latency ?? Infinity) || (a.mode === "campus" ? -1 : 1),
-      )[0]?.mode ?? "campus"
-  );
+  const available = (mode: Mode) =>
+    probes.some((p) => p.mode === mode && p.latency !== null && !p.needs2fa);
+  return available("campus") || !available("webvpn") ? "campus" : "webvpn";
 }
 export const gears: Record<Gear, string> = {
   low: "low · 60秒",
