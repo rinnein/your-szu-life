@@ -46,7 +46,7 @@ pub struct ExamParams {
 impl UnifiedSzuMcpService {
     #[tool(
         name = "enrollment_get_snapshot",
-        description = "获取深大选课系统整体状态快照（当前开放选课批次、个人学分限制、抢课监控任务列表）。Android Cookie 验证与恢复使用共享原生服务，支持缺失完整 Cookie API 的内核和可序列化分区；不返回 Cookie。"
+        description = "获取深大选课系统整体状态快照（批次、阶段 stage、截止时间、学校选课记录、本地志愿草稿 plan 和任务列表）。Android Cookie 验证与恢复使用共享原生服务，支持缺失完整 Cookie API 的内核和可序列化分区；不返回 Cookie。"
     )]
     pub async fn enrollment_get_snapshot(&self) -> Result<String, String> {
         let store = self.app.try_state::<Store>().ok_or("选课服务存储不可用")?;
@@ -62,7 +62,7 @@ impl UnifiedSzuMcpService {
 
     #[tool(
         name = "enrollment_get_selected_courses",
-        description = "获取学生当前学期已成功选上的所有课程明细与授课教师、上课地点及学分"
+        description = "获取学校返回的课程明细、教师和学分。预选阶段 rank 为志愿位，有志愿号的记录仍待抽签。"
     )]
     pub async fn enrollment_get_selected_courses(&self) -> Result<String, String> {
         let store = self.app.try_state::<Store>().ok_or("选课服务存储不可用")?;
@@ -78,7 +78,7 @@ impl UnifiedSzuMcpService {
 
     #[tool(
         name = "enrollment_search_courses",
-        description = "检索全校可选开课信息（课程名称、课程代码、授课教师、校区、容量与余量）。默认访问学校选课接口并缓存结果；cache_only=true 时仅检索本地缓存，coverage=partial 表示缓存不完整。"
+        description = "检索全校可选开课信息（课程名称、课程代码、授课教师、校区、容量、余量、一志愿人数 firstCount、志愿位 rank、冲突和备注）。默认访问学校选课接口并缓存结果；cache_only=true 时仅检索本地缓存，coverage=partial 表示缓存不完整。"
     )]
     pub async fn enrollment_search_courses(
         &self,

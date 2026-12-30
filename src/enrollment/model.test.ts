@@ -1,3 +1,4 @@
+import { courseGroups, samePreferenceGroup, saturated } from "./course-groups";
 import { describe, it, expect } from "vite-plus/test";
 import {
   defaultMode,
@@ -38,7 +39,21 @@ describe("enrollment decisions", () => {
         { mode: "webvpn", needs2fa: false, latency: 20, message: "" },
         { mode: "campus", needs2fa: false, latency: 100, message: "" },
       ]),
-    ).toBe("webvpn");
+    ).toBe("campus");
+    expect(defaultMode([{ mode: "webvpn", needs2fa: false, latency: 20, message: "" }])).toBe(
+      "webvpn",
+    );
+  });
+  it("groups alternate course codes and online sections without changing academic matching", () => {
+    const a = { ...course("A", ""), name: "大学英语" };
+    const b = { ...course("B", ""), name: "大学英语（MOOC）", isMooc: true };
+    const c = { ...course("C", ""), code: a.code };
+    expect(courseGroups([a, b, c])).toEqual([[a, b, c]]);
+    expect(
+      samePreferenceGroup({ ...a, category: "TYKC" }, { ...course("D", ""), category: "TYKC" }),
+    ).toBe(true);
+    expect(saturated({ ...a, firstCount: 40, capacity: 40 })).toBe(true);
+    expect(saturated({ ...a, firstCount: null, capacity: 40 })).toBe(false);
   });
   it("does not match same names with different course codes", () => {
     const a = {

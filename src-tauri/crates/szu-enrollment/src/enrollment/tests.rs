@@ -186,9 +186,20 @@ fn selection_uses_szu_form_and_lab_case() {
     };
     let add = protocol::selection(&c, &course, false);
     assert_eq!(add["data"]["testTeachingClassID"], "lab1,lab2");
+    assert!(add["data"].get("chooseVolunteer").is_none());
+    let ranked = protocol::selection(
+        &c,
+        &Course {
+            rank: Some(3),
+            ..course.clone()
+        },
+        false,
+    );
+    assert_eq!(ranked["data"]["chooseVolunteer"], "3");
     let drop = protocol::selection(&c, &course, true);
     assert_eq!(drop["data"]["operationType"], "2");
     assert!(drop["data"].get("testTeachingClassID").is_none());
+    assert!(drop["data"].get("chooseVolunteer").is_none());
 }
 #[test]
 fn sqlite_isolates_accounts_and_scopes() {
@@ -454,15 +465,24 @@ fn write_ready_requires_current_account_session_and_task() {
     mode_changed.mode = Mode::Webvpn;
     assert_ready(&mode_changed, &client, 7, None);
     assert!(super::task_by_id(&s, "missing").is_none());
-    assert_eq!(super::task_by_id(&s, &task.id).map(|t| t.id.as_str()), Some(task.id.as_str()));
+    assert_eq!(
+        super::task_by_id(&s, &task.id).map(|t| t.id.as_str()),
+        Some(task.id.as_str())
+    );
 }
 #[test]
 fn pending_timeout_preserves_pending_and_stops_retry() {
     let mut t = task();
     pending(&mut t, Phase::Selecting, false);
     let sent_at = t.pending.as_ref().unwrap().sent_at;
-    assert!(!super::pending_expired(t.pending.as_ref().unwrap(), sent_at + 59_999));
-    assert!(super::pending_expired(t.pending.as_ref().unwrap(), sent_at + 60_000));
+    assert!(!super::pending_expired(
+        t.pending.as_ref().unwrap(),
+        sent_at + 59_999
+    ));
+    assert!(super::pending_expired(
+        t.pending.as_ref().unwrap(),
+        sent_at + 60_000
+    ));
     assert_eq!(super::PENDING_TIMEOUT_MS, 60_000);
     let mut zero = task();
     zero.pending = Some(PendingWrite {
@@ -472,7 +492,10 @@ fn pending_timeout_preserves_pending_and_stops_retry() {
         sent_at: 0,
         accepted: false,
     });
-    assert!(!super::pending_expired(zero.pending.as_ref().unwrap(), sent_at + 60_000));
+    assert!(!super::pending_expired(
+        zero.pending.as_ref().unwrap(),
+        sent_at + 60_000
+    ));
 }
 
 #[test]

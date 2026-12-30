@@ -1,5 +1,7 @@
 # MCP、深链与 WorkBuddy 集成契约
 
+`enrollment_get_snapshot` 返回批次阶段、学校记录与本地 plan。预选的 rank 表示待抽签志愿位，reserve 为本地备选。`enrollment_search_courses` 返回 firstCount、capacity、conflict 等班级信息。志愿应用、退课和换班涉及消耗选退次数或失去名额，仅通过应用内确认执行。
+
 > 本文件是 AGENTS.md 的强制专项规范。阅读 [INDEX.md](INDEX.md) 定位相关源码；修改相应实现时同步维护本文。
 
 ## MCP 服务规范与检查清单

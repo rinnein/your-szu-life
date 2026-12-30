@@ -2,7 +2,7 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
 import CatalogPage from "../../enrollment/CatalogPage";
 import { legacyDestination } from "../../enrollment/navigation";
 export const Route = createFileRoute("/study/enrollment/")({
-  head: () => ({ meta: [{ title: "查找课程" }] }),
+  head: () => ({ meta: [{ title: "选课大厅" }] }),
   validateSearch: (s: Record<string, unknown>): { keyword?: string; tab?: string } => ({
     keyword: typeof s.keyword === "string" ? s.keyword : undefined,
     tab: typeof s.tab === "string" ? s.tab : undefined,

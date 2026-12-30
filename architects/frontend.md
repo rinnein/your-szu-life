@@ -1,5 +1,7 @@
 # 前端 UI、逻辑导航与平台界面契约
 
+`/study/enrollment` 默认进入选课大厅。预选阶段展示我的志愿和草稿课表，直选阶段提供一次性选课、换班和独立抢课助手。培养方案与冲突在当前页面弹窗内查看，课程号优先匹配，异号同名只提示可能相关。`use-live-enrollment.ts` 在可见页面续租，刷新状态来自共享快照。只读缓存模式关闭续租和写入口。
+
 > 本文件是 AGENTS.md 的强制专项规范。阅读 [INDEX.md](INDEX.md) 定位相关源码；修改相应实现时同步维护本文。
 
 前端实现过程中，尽量使用 TanStack、material（floor/material，Material 3 Web Components）与 motion 等已有的库，最好不要自行通过写CSS和原生HTML来实现UI组件。

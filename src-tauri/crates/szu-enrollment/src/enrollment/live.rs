@@ -1,0 +1,131 @@
+use super::{
+    client::Client,
+    model::{Course, Query},
+    now_ms,
+    protocol::{Error, Failure, Result},
+    Service,
+};
+use std::sync::atomic::Ordering;
+use tauri::Manager;
+
+impl Service {
+    pub(super) fn set_live(&self, label: &str, active: bool) {
+        let mut views = self.live_views.lock().unwrap();
+        if active {
+            views.insert(label.to_owned(), now_ms() + 45_000);
+        } else {
+            views.remove(label);
+        }
+    }
+
+    pub(super) fn tick_live(&self) {
+        let now = now_ms();
+        {
+            let mut views = self.live_views.lock().unwrap();
+            views.retain(|label, expires| {
+                *expires > now && self.app.get_webview_window(label).is_some()
+            });
+            if views.is_empty() || now < self.next_live.load(Ordering::Relaxed) {
+                return;
+            }
+        }
+        let Ok(_guard) = self.operation.try_lock() else {
+            return;
+        };
+        let state = self.snapshot();
+        if !state.can_select() {
+            return;
+        }
+        self.next_live.store(now + 20_000, Ordering::Relaxed);
+        let result = (|| {
+            let profile = self.identity()?;
+            if profile.student_id != state.context.student {
+                return Err(Error::new(Failure::Session, "账号已切换"));
+            }
+            let client = self.client(false)?;
+            self.refresh_live(&client, &profile.student_id, state.query, true)
+        })();
+        if let Err(error) = result {
+            if matches!(
+                error.kind,
+                Failure::Session | Failure::AdmissionRestricted | Failure::Initializing
+            ) {
+                let _ = self.record_admission_error(&error);
+            }
+        }
+    }
+
+    pub(super) fn refresh_live(
+        &self,
+        client: &Client,
+        student: &str,
+        query: Query,
+        automatic: bool,
+    ) -> Result<()> {
+        let current = self.snapshot();
+        if !automatic
+            && current.query == query
+            && current.updated_at.is_some_and(|t| now_ms() - t < 1500)
+            && current.refresh_error.is_empty()
+        {
+            return Ok(());
+        }
+        self.state.lock().unwrap().refreshing = true;
+        self.publish();
+        let result: Result<()> = (|| {
+            self.refresh_context(client, student)?;
+            self.require_admission()?;
+            let state = self.snapshot();
+            if automatic && state.closed {
+                return Ok(());
+            }
+            let scope = serde_json::to_string(&(&state.context, &query)).unwrap();
+            if !automatic && (state.query != query || state.updated_at.is_none()) {
+                let cached = self
+                    .cache
+                    .lock()
+                    .unwrap()
+                    .get::<(Vec<Course>, bool, i64)>(student, "catalog", &scope)
+                    .map_err(Error::from)?;
+                if let Some((courses, complete, updated)) = cached {
+                    let mut s = self.state.lock().unwrap();
+                    s.courses = courses;
+                    s.complete = complete;
+                    s.updated_at = Some(updated);
+                    s.query = query.clone();
+                    drop(s);
+                    self.publish();
+                }
+            }
+            let (courses, complete) = client.catalog(&state.context, &query)?;
+            if self.identity()?.student_id != student {
+                return Err(Error::new(Failure::Session, "账号已切换"));
+            }
+            let now = now_ms();
+            self.cache
+                .lock()
+                .unwrap()
+                .put(student, "catalog", &scope, &(&courses, complete, now))
+                .map_err(Error::from)?;
+            {
+                let mut s = self.state.lock().unwrap();
+                s.courses = courses;
+                s.query = query;
+                s.complete = complete;
+                s.updated_at = Some(now);
+            }
+            self.reconcile(client)
+        })();
+        let mut state = self.state.lock().unwrap();
+        state.refreshing = false;
+        state.refresh_error = result
+            .as_ref()
+            .err()
+            .map(|err| err.message.clone())
+            .unwrap_or_default();
+        drop(state);
+        self.next_live.store(now_ms() + 20_000, Ordering::Relaxed);
+        self.publish();
+        result
+    }
+}

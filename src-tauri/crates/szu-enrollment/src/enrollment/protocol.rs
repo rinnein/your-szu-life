@@ -134,7 +134,7 @@ pub fn course(v: &Value, category: &str) -> Option<Course> {
         code: field(v, &["courseNumber", "courseCode", "KCH"]),
         name: field(v, &["courseName", "KCM"]),
         teacher: field(v, &["teacherName", "SKJS"]),
-        category: field(v, &["teachingClassType"]).chars().collect::<String>(),
+        category: field(v, &["teachingClassType"]),
         credits: number(&["credit", "credits", "XF"]),
         schedule: field(v, &["teachingPlace", "teachingTime", "schedule"]),
         capacity: number(&["classCapacity", "capacity"]).map(|n| n as i64),
@@ -146,7 +146,19 @@ pub fn course(v: &Value, category: &str) -> Option<Course> {
             _ => None,
         },
         has_test: text(&v["hasTest"]) == "1",
-        test_ids: vec![],
+        test_ids: field(v, &["testTeachingClassID"])
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect(),
+        rank: text(&v["chooseVolunteer"]).parse().ok().filter(|n| *n > 0),
+        first_count: text(&v["numberOfFirstVolunteer"]).parse().ok(),
+        is_mooc: category == "MOOC"
+            || text(&v["teachingClassType"]) == "MOOC"
+            || text(&v["isMooc"]) == "1",
+        conflict: text(&v["isConflict"]) == "1",
+        section: text(&v["courseIndex"]),
+        note: text(&v["extInfo"]),
     })
     .map(|mut c| {
         if c.category.is_empty() {
@@ -160,7 +172,12 @@ pub fn selection(context: &Context, c: &Course, dropping: bool) -> Value {
     if !dropping {
         data["campus"] = json!(context.campus);
         data["teachingClassType"] = json!(c.category);
-        data["chooseVolunteer"] = json!("1");
+        if c.category == "FXKC" {
+            data["isMajor"] = json!("0");
+        }
+        if let Some(rank) = c.rank {
+            data["chooseVolunteer"] = json!(rank.to_string());
+        }
         if !c.test_ids.is_empty() {
             data["testTeachingClassID"] = json!(c.test_ids.join(","));
         }

@@ -9,19 +9,21 @@ pub use commands::Action;
 mod contract;
 mod ehall;
 pub mod evaluation;
+mod exams;
 mod grades;
 #[cfg(target_os = "linux")]
 mod linux_cookies;
+mod live;
 mod maintenance;
+pub mod migrations;
 pub mod model;
-mod exams;
 mod official;
+mod plan;
 mod platform;
 pub mod portal;
 mod protocol;
 mod school_cookies;
 pub mod session;
-pub mod migrations;
 #[cfg(test)]
 mod tests;
 use model::*;
@@ -104,6 +106,8 @@ pub struct Service {
     challenge: Mutex<Option<(client::Client, String)>>,
     captcha_flows: Mutex<HashMap<String, captcha_flow::Flow>>,
     next_tick: AtomicI64,
+    live_views: Mutex<HashMap<String, i64>>,
+    next_live: AtomicI64,
     resume_after_auth: AtomicBool,
     restart_attempt: AtomicU32,
     restart_retry_at: AtomicI64,
@@ -146,6 +150,8 @@ pub fn initialize(
         challenge: Mutex::new(None),
         captcha_flows: Mutex::new(HashMap::new()),
         next_tick: AtomicI64::new(0),
+        live_views: Mutex::new(HashMap::new()),
+        next_live: AtomicI64::new(0),
         resume_after_auth: AtomicBool::new(false),
         restart_attempt: AtomicU32::new(0),
         restart_retry_at: AtomicI64::new(0),
@@ -231,6 +237,7 @@ pub fn initialize(
             };
             let now = std::time::Instant::now();
             cadence.clamp(now, interval);
+            s.tick_live();
             if cadence.due(now, interval) {
                 s.keepalive();
             }
@@ -449,7 +456,11 @@ impl Service {
         }
         if matches!(
             e.kind,
-            Failure::Session | Failure::Initializing | Failure::Network | Failure::Forbidden | Failure::Throttled
+            Failure::Session
+                | Failure::Initializing
+                | Failure::Network
+                | Failure::Forbidden
+                | Failure::Throttled
         ) {
             if !self.restart_armed.load(Ordering::SeqCst)
                 && self
@@ -591,9 +602,10 @@ impl Service {
             };
         }
         *self.secrets.lock().unwrap() = secrets;
-        let current_exams = state.exams.clone().filter(|report| {
-            state.context.term.is_empty() || report.term_id == state.context.term
-        });
+        let current_exams = state
+            .exams
+            .clone()
+            .filter(|report| state.context.term.is_empty() || report.term_id == state.context.term);
         *self.state.lock().unwrap() = state;
         *self.current_exams.lock().unwrap() = current_exams;
         *self.challenge.lock().unwrap() = None;
@@ -823,13 +835,16 @@ impl Service {
 
         if let Some(term) = requested.as_deref() {
             if !force {
-                let cached = self.snapshot().exams.filter(|report| report.term_id == term);
+                let cached = self
+                    .snapshot()
+                    .exams
+                    .filter(|report| report.term_id == term);
                 if let Some(report) = cached.filter(|report| age(report) < EXAMS_CACHE_TTL_MS) {
                     return Ok(report);
                 }
             }
-            let report = exams::Exams::from_app(&self.app)?
-                .load(&profile.student_id, Some(term))?;
+            let report =
+                exams::Exams::from_app(&self.app)?.load(&profile.student_id, Some(term))?;
             let is_current = context_term.is_empty() || context_term == report.term_id;
             {
                 let mut state = self.state.lock().unwrap();
@@ -837,7 +852,11 @@ impl Service {
                     *self.current_exams.lock().unwrap() = Some(report.clone());
                     self.exams_failed.store(false, Ordering::Release);
                     state.exams = Some(report.clone());
-                } else if state.exams.as_ref().is_none_or(|current| current.term_id == term) {
+                } else if state
+                    .exams
+                    .as_ref()
+                    .is_none_or(|current| current.term_id == term)
+                {
                     state.exams = Some(report.clone());
                 }
             }
@@ -846,17 +865,14 @@ impl Service {
 
         if !force {
             if let Some(report) = self.current_exams() {
-                let matches_context =
-                    context_term.is_empty() || context_term == report.term_id;
+                let matches_context = context_term.is_empty() || context_term == report.term_id;
                 if matches_context && age(&report) < EXAMS_CACHE_TTL_MS {
                     return Ok(report);
                 }
             }
         }
         let preferred = (!context_term.is_empty()).then_some(context_term.as_str());
-        let report = match exams::Exams::from_app(&self.app)?
-            .load(&profile.student_id, preferred)
-        {
+        let report = match exams::Exams::from_app(&self.app)?.load(&profile.student_id, preferred) {
             Ok(report) => {
                 self.exams_failed.store(false, Ordering::Release);
                 report
@@ -1000,7 +1016,7 @@ impl Service {
     }
     fn refresh_context(&self, c: &client::Client, student: &str) -> Result<()> {
         // Login is already saved even if the school is still initializing.
-        let mut context = match c.context(student) {
+        let (mut context, info) = match c.batch_info(student) {
             Ok(v) => v,
             Err(e) => {
                 self.record_admission_error(&e)?;
@@ -1017,28 +1033,58 @@ impl Service {
             state.admission = Admission::Ready;
             state.admission_message.clear();
         }
-        let old = self.snapshot().context;
-        if old.student == context.student && !old.batch.is_empty() && old.term == context.term {
-            if let Ok(options) = c.options() {
-                if options["batches"].as_array().is_some_and(|rows| {
-                    rows.iter().any(|b| protocol::text(&b["code"]) == old.batch)
-                }) {
-                    context.batch = old.batch;
-                    context.campus = old.campus;
-                }
-            }
+        let old = self.snapshot();
+        if old.context.batch == context.batch && !old.context.campus.is_empty() {
+            context.campus = old.context.campus.clone();
+        }
+        let changed = !old.context.batch.is_empty() && old.context != context;
+        let restored = if changed {
+            let scope = serde_json::to_string(&context).unwrap();
+            self.cache
+                .lock()
+                .unwrap()
+                .get::<Snapshot>(student, "workspace", &scope)
+                .map_err(Error::from)?
+        } else {
+            None
+        };
+        if changed {
+            self.persist()?;
+            self.pause("已进入新选课批次，任务已暂停");
         }
         let mut s = self.state.lock().unwrap();
-        if !s.context.batch.is_empty() && s.context.batch != context.batch {
+        if changed {
+            let carry = s.plan.candidates(&s.selected);
+            let same_term = !context.term.is_empty() && s.context.term == context.term;
+            s.plan = restored
+                .as_ref()
+                .map(|v| v.plan.clone())
+                .unwrap_or_else(|| plan::Plan {
+                    carry: if same_term { carry } else { Vec::new() },
+                    ..Default::default()
+                });
+            s.tasks = restored.map(|v| v.tasks).unwrap_or_default();
             s.running = false;
             for t in &mut s.tasks {
                 t.enabled = false;
             }
             s.courses.clear();
             s.selected.clear();
+            s.updated_at = None;
             s.complete = false;
         }
+        let stage = plan::stage(&info);
+        if !changed && s.stage == "preselect" && stage == "direct" && s.plan.pending.is_none() {
+            s.plan.carry = s.plan.candidates(&s.selected);
+            s.plan.draft = None;
+            s.plan.reserve.clear();
+            s.running = false;
+        }
         s.context = context;
+        s.stage = stage.into();
+        s.closed = !plan::open(&info);
+        s.batch_name = protocol::text(&info["electiveBatch"]["name"]);
+        s.deadline = protocol::text(&info["electiveBatch"]["endTime"]);
         s.message.clear();
         drop(s);
         let _ = contract::discover(c);
@@ -1060,6 +1106,9 @@ impl Service {
         } else {
             None
         };
+        if self.identity()?.student_id != s.context.student {
+            return Err(Error::new(Failure::Session, "账户已切换，已忽略旧选课结果"));
+        }
         let mut s = self.state.lock().unwrap();
         for task in &mut s.tasks {
             reconcile_membership(task, &selected);
@@ -1096,6 +1145,18 @@ impl Service {
                 t.enabled = false;
                 t.phase = Phase::Stopped;
                 t.message = "备选组已有课程选中".into();
+            }
+        }
+        s.plan.observe(&selected);
+        s.inherit_candidates(&selected);
+        for task in &mut s.tasks {
+            if task.pending.is_none()
+                && task.phase == Phase::Pending
+                && selected.iter().any(|c| plan::competes(c, &task.course))
+            {
+                task.phase = Phase::Stopped;
+                task.enabled = false;
+                task.message = "同课程组已有选中班级".into();
             }
         }
         s.selected = selected;
@@ -1154,6 +1215,10 @@ impl Service {
         if !s.running {
             return Ok(());
         }
+        if self.require_direct().is_err() {
+            self.pause("当前批次未开放直选，任务已暂停");
+            return Ok(());
+        }
         if !s.tasks.iter().any(Task::active) {
             self.pause("本轮任务已结束，请查看各课程结果");
             return Ok(());
@@ -1203,13 +1268,12 @@ impl Service {
             .collect();
         let eligible = candidates.clone();
         candidates.retain(|(index, t)| {
-            t.group.as_ref().is_none_or(|group| {
-                !eligible.iter().any(|(other, c)| {
-                    other != index
-                        && c.group.as_ref() == Some(group)
-                        && (c.attempts, std::cmp::Reverse(c.priority), *other)
-                            < (t.attempts, std::cmp::Reverse(t.priority), *index)
-                })
+            !eligible.iter().any(|(other, c)| {
+                other != index
+                    && (plan::competes(&c.course, &t.course)
+                        || (t.group.is_some() && c.group == t.group))
+                    && (c.attempts, std::cmp::Reverse(c.priority), *other)
+                        < (t.attempts, std::cmp::Reverse(t.priority), *index)
             })
         });
         candidates.sort_by_key(|(_, t)| {
@@ -1252,6 +1316,20 @@ impl Service {
             return Ok(());
         };
         let mut task = s.tasks[index].clone();
+        if matches!(task.phase, Phase::Pending | Phase::Monitoring)
+            && s.selected.iter().any(|c| {
+                plan::competes(c, &task.course)
+                    && task.old_course.as_ref().is_none_or(|old| old.id != c.id)
+            })
+        {
+            task.phase = Phase::Stopped;
+            task.enabled = false;
+            task.message = "同课程组已有选中班级".into();
+            self.state.lock().unwrap().tasks[index] = task;
+            self.persist()?;
+            self.publish();
+            return Ok(());
+        }
         if task.phase == Phase::Monitoring {
             match c.capacity(&s.context, &task.course) {
                 Ok(n) if n >= task.threshold as i64 => {
@@ -1390,9 +1468,9 @@ impl Service {
                 drop(s);
                 self.persist()?;
                 self.publish();
-                if task_by_id(&self.snapshot(), &task_id).is_some_and(|t| {
-                    t.phase == Phase::Restoring && t.pending.is_none()
-                }) {
+                if task_by_id(&self.snapshot(), &task_id)
+                    .is_some_and(|t| t.phase == Phase::Restoring && t.pending.is_none())
+                {
                     self.next_tick.store(now + 250, Ordering::SeqCst);
                 }
                 return Err(e);
@@ -1511,6 +1589,18 @@ impl Service {
         }
         let _operation = self.operation.lock().unwrap();
         let profile = self.identity()?;
+        if let Action::SaveDraft { context, .. }
+        | Action::ApplyDraft { context }
+        | Action::DiscardDraft { context }
+        | Action::SelectOnce { context, .. } = &action
+        {
+            if *context != self.snapshot().context {
+                return Err(Error::new(
+                    Failure::Business,
+                    "账户或选课批次已变化，请重新选择",
+                ));
+            }
+        }
         match action {
             Action::CaptchaCancel { .. }
             | Action::CaptchaPrepare { .. }
@@ -1578,6 +1668,15 @@ impl Service {
                     .get(&profile.student_id, "workspace", &scope)
                     .map_err(Error::from)?
                     .unwrap_or_default();
+                if old.context.term == context.term
+                    && !context.term.is_empty()
+                    && old.context.batch != context.batch
+                    && next.plan.draft.is_none()
+                    && next.plan.reserve.is_empty()
+                    && next.tasks.is_empty()
+                {
+                    next.plan.carry = old.plan.candidates(&old.selected);
+                }
                 next.context = context;
                 next.mode = old.mode;
                 next.logged_in = old.logged_in;
@@ -1662,52 +1761,44 @@ impl Service {
                 });
                 return Ok(json!(probes));
             }
+            Action::Live { .. } => return Ok(Value::Null),
             Action::Refresh { query } => {
                 let c = self.client(false)?;
-                self.check_admission(&c, &profile.student_id)?;
-                if self.snapshot().context.batch.is_empty() {
-                    self.refresh_context(&c, &profile.student_id)?;
-                }
-                let context = self.snapshot().context;
-                let scope = serde_json::to_string(&(context.clone(), query.clone())).unwrap();
-                if let Some((courses, complete, updated)) = self
-                    .cache
-                    .lock()
-                    .unwrap()
-                    .get::<(Vec<Course>, bool, i64)>(&profile.student_id, "catalog", &scope)
-                    .map_err(Error::from)?
-                {
-                    let mut s = self.state.lock().unwrap();
-                    s.courses = courses;
-                    s.complete = complete;
-                    s.updated_at = Some(updated);
-                    s.query = query.clone();
-                    drop(s);
-                    self.publish();
-                }
-                let (courses, complete) = c.catalog(&context, &query)?;
-                let now = chrono::Utc::now().timestamp_millis();
-                self.cache
-                    .lock()
-                    .unwrap()
-                    .put(
-                        &profile.student_id,
-                        "catalog",
-                        &scope,
-                        &(&courses, complete, now),
-                    )
-                    .map_err(Error::from)?;
-                let mut s = self.state.lock().unwrap();
-                s.courses = courses;
-                s.complete = complete;
-                s.updated_at = Some(now);
-                s.query = query;
-                s.message.clear();
+                self.refresh_live(&c, &profile.student_id, query, false)?;
             }
             Action::Selected => {
                 let c = self.client(false)?;
                 self.check_admission(&c, &profile.student_id)?;
                 self.reconcile(&c)?;
+            }
+            Action::SaveDraft {
+                choices, reserve, ..
+            } => {
+                self.require_admission()?;
+                self.save_draft(choices, reserve)?;
+            }
+            Action::DiscardDraft { .. } => {
+                let mut state = self.state.lock().unwrap();
+                if state.plan.pending.is_some() {
+                    return Err(Error::new(Failure::Business, "先核验上次选退结果"));
+                }
+                state.plan.draft = None;
+            }
+            Action::ApplyDraft { .. } => {
+                self.require_admission()?;
+                self.apply_draft(&self.client(false)?)?;
+            }
+            Action::VolunteerRanks { course } => {
+                self.require_admission()?;
+                return Ok(json!(self
+                    .client(false)?
+                    .ranks(&self.snapshot().context, &course)?));
+            }
+            Action::SelectOnce {
+                course, old_course, ..
+            } => {
+                self.require_admission()?;
+                self.select_once(&self.client(false)?, course, old_course)?;
             }
             Action::Pin { id, pinned } => {
                 let mut s = self.state.lock().unwrap();
@@ -1716,8 +1807,13 @@ impl Service {
                     s.pins.push(id);
                 }
             }
-            Action::Add { input } => {
+            Action::Add { mut input } => {
                 self.require_admission()?;
+                self.require_direct()?;
+                input.course.rank = None;
+                if let Some(old) = &mut input.old_course {
+                    old.rank = None;
+                }
                 if input.one_shot && input.old_course.is_some() {
                     return Err(Error::new(Failure::Protocol, "立即选课不能包含自动换课"));
                 }
@@ -1832,6 +1928,7 @@ impl Service {
                     let c = self.client(false)?;
                     self.refresh_context(&c, &profile.student_id)?;
                     self.require_admission()?;
+                    self.require_direct()?;
                     self.reconcile(&c)?;
                     let mut s = self.state.lock().unwrap();
                     if s.tasks.iter().any(|t| t.pending.is_some()) {
@@ -1877,6 +1974,7 @@ impl Service {
             }
             Action::Drop { course, confirmed } => {
                 self.require_admission()?;
+                self.require_direct()?;
                 if !confirmed {
                     return Err(Error::new(Failure::Permanent, "请确认退课"));
                 }
@@ -1885,6 +1983,16 @@ impl Service {
                 }
                 let context = self.snapshot().context;
                 let c = self.client(false)?;
+                let (current, info) = c.batch_info(&context.student)?;
+                if current.batch != context.batch
+                    || !plan::open(&info)
+                    || plan::stage(&info) != "direct"
+                {
+                    return Err(Error::new(
+                        Failure::Business,
+                        "直选批次已变化，请刷新后再退课",
+                    ));
+                }
                 if !c
                     .selected(&context)?
                     .iter()
@@ -2007,8 +2115,7 @@ impl Service {
                 let report = self.snapshot().exams.ok_or_else(|| {
                     Error::new(Failure::Business, "请先加载考试安排后再添加到日历")
                 })?;
-                let (count, path) =
-                    calendar::export_and_open(&self.app, &report, ids.as_deref())?;
+                let (count, path) = calendar::export_and_open(&self.app, &report, ids.as_deref())?;
                 return Ok(json!({
                     "count": count,
                     "term": report.term_id,
@@ -2016,9 +2123,7 @@ impl Service {
                 }));
             }
             Action::AcademicProgress => {
-                let value = self
-                    .academic_client()?
-                    .progress(&profile.student_id)?;
+                let value = self.academic_client()?.progress(&profile.student_id)?;
                 if let Some(row) = value["datas"]["byscjd"]["rows"]
                     .as_array()
                     .and_then(|r| r.first())

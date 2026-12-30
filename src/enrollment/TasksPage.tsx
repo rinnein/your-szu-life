@@ -8,6 +8,7 @@ import { gears } from "./model";
 export default function TasksPage() {
   const cacheOnly = useCacheMode();
   const { snapshot: s, run, errors, pending } = useEnrollment(cacheOnly);
+  if (s?.stage === "preselect") return <p>预选期间请在选课大厅填写志愿。</p>;
   const control = (
     action: string,
     id: string | null = null,
@@ -49,61 +50,63 @@ export default function TasksPage() {
           {s.message}
         </p>
       )}
-      {s?.tasks.map((t) => (
-        <Card key={t.id} variant="outlined">
-          <div className="flex items-start justify-between gap-3 p-4 pb-2">
-            <div>
-              <h3 className="font-semibold text-base">{t.course.name}</h3>
-              <p className="text-xs text-muted">
-                {t.oldCourse
-                  ? `从「${t.oldCourse.name}」换入 · 余量达到 ${t.threshold} 时触发`
-                  : t.group
-                    ? `备选组：${t.group}`
-                    : "独立目标"}
-              </p>
+      {[...(s?.tasks ?? [])]
+        .sort((a, b) => b.priority - a.priority)
+        .map((t) => (
+          <Card key={t.id} variant="outlined">
+            <div className="flex items-start justify-between gap-3 p-4 pb-2">
+              <div>
+                <h3 className="font-semibold text-base">{t.course.name}</h3>
+                <p className="text-xs text-muted">
+                  {t.oldCourse
+                    ? `从「${t.oldCourse.name}」换入 · 余量达到 ${t.threshold} 时触发`
+                    : t.group
+                      ? `备选组：${t.group}`
+                      : `同组互斥 · ${t.course.code} · ${t.course.teacher}`}
+                </p>
+              </div>
+              <Chip size="sm" variant="soft">
+                {phases[t.phase] ?? t.phase}
+              </Chip>
             </div>
-            <Chip size="sm" variant="soft">
-              {phases[t.phase] ?? t.phase}
-            </Chip>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-[180px_1fr] p-4 pt-0">
-            <Choice
-              label="执行挡位"
-              disabled={cacheOnly}
-              value={t.gear}
-              onChange={(g) => control("configure", t.id, g)}
-              items={Object.entries(gears).map(([id, label]) => ({ id, label }))}
-            />
-            <div className="text-sm text-muted">
-              <p>
-                优先级 {t.priority} · 当前挡位已失败 {t.failures} 次
-              </p>
-              {t.startedAt && <p>预约时间 {new Date(t.startedAt).toLocaleString()}</p>}
-              <p>{t.message}</p>
+            <div className="grid gap-3 sm:grid-cols-[180px_1fr] p-4 pt-0">
+              <Choice
+                label="执行挡位"
+                disabled={cacheOnly}
+                value={t.gear}
+                onChange={(g) => control("configure", t.id, g)}
+                items={Object.entries(gears).map(([id, label]) => ({ id, label }))}
+              />
+              <div className="text-sm text-muted">
+                <p>
+                  优先级 {t.priority} · 当前挡位已失败 {t.failures} 次
+                </p>
+                {t.startedAt && <p>预约时间 {new Date(t.startedAt).toLocaleString()}</p>}
+                <p>{t.message}</p>
+              </div>
             </div>
-          </div>
-          <div slot="actions" className="flex flex-wrap gap-2">
-            <Button
-              size="xs"
-              variant="tonal"
-              onClick={() => control("configure", t.id, null, t.priority + 1)}
-            >
-              提高优先级
-            </Button>
-            <Button size="xs" variant="tonal" onClick={() => control("stop", t.id)}>
-              停止此项
-            </Button>
-            <Button
-              size="xs"
-              variant="text"
-              disabled={cacheOnly || !!t.pending}
-              onClick={() => control("remove", t.id)}
-            >
-              移除
-            </Button>
-          </div>
-        </Card>
-      ))}
+            <div slot="actions" className="flex flex-wrap gap-2">
+              <Button
+                size="xs"
+                variant="tonal"
+                onClick={() => control("configure", t.id, null, t.priority + 1)}
+              >
+                提高优先级
+              </Button>
+              <Button size="xs" variant="tonal" onClick={() => control("stop", t.id)}>
+                停止此项
+              </Button>
+              <Button
+                size="xs"
+                variant="text"
+                disabled={cacheOnly || !!t.pending}
+                onClick={() => control("remove", t.id)}
+              >
+                移除
+              </Button>
+            </div>
+          </Card>
+        ))}
       {!s?.tasks.length && (
         <Card variant="outlined">
           <div className="py-12 text-center text-muted p-4">

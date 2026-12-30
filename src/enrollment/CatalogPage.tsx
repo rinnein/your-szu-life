@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearch } from "@tanstack/react-router";
 import { Card, TextField, Button } from "material/react";
-import { Chip, bindField } from "../ui";
+import { bindField } from "../ui";
 import { LuPin, LuSearch, LuRefreshCw } from "react-icons/lu";
 import { EmptyState } from "../components";
 import { useCacheMode, canSelect } from "./view-mode";
 import { useEnrollment } from "./use-enrollment";
 import { Choice, OperationError, categories } from "./shared";
-import { academicStatus, type Course } from "./model";
+import { conflicts, timetable, type Course } from "./model";
+import { courseGroups, sameCourse, saturated } from "./course-groups";
+import { CourseDetails } from "./CourseDetails";
+import { EnrollmentChoice, type EnrollmentChoiceInput } from "./EnrollmentChoice";
+import { useVolunteerPlan, VolunteerPlan } from "./VolunteerPlan";
 import { aggregateCourses, buildTree } from "./academic/tree";
 import CourseActionDialog from "./CourseActionDialog";
 export default function CatalogPage() {
@@ -33,11 +37,24 @@ export default function CatalogPage() {
   const [moreFilters, setMoreFilters] = useState(false);
   const [teacher, setTeacher] = useState("");
   const [time, setTime] = useState("");
-  const [selection, setSelection] = useState<{ course: Course }>();
+  const [selection, setSelection] = useState<EnrollmentChoiceInput>();
+  const [details, setDetails] = useState<{ type: "plan" | "conflict"; courses: Course[] }>();
+  const [laterRank, setLaterRank] = useState(false);
+  const [hideSaturated, setHideSaturated] = useState(false);
+  const [assistant, setAssistant] = useState<EnrollmentChoiceInput>();
+  const plan = useVolunteerPlan(s);
+  const pre = s?.stage === "preselect";
+  useEffect(() => {
+    setSelection(undefined);
+    setAssistant(undefined);
+    setDetails(undefined);
+  }, [s?.context.student, s?.context.batch, s?.context.campus, s?.stage]);
+  const live = !cacheOnly && canSelect(s) && !s?.closed;
+  const refreshing = !!(pending.refresh || (!cacheOnly && s?.refreshing));
   const initial = useRef("");
   const formAccount = useRef("");
-  const refresh = (page = 0) => {
-    const query = { category, keyword, page };
+  const refresh = (page = 0, directory = category) => {
+    const query = { category: directory, keyword, page };
     if (cacheOnly)
       void run<NonNullable<typeof cached>>({ type: "cache", query }).then((v) => v && setCached(v));
     else void run({ type: "refresh", query });
@@ -88,7 +105,7 @@ export default function CatalogPage() {
             value={category}
             onChange={(v) => {
               setCategory(v);
-              refresh();
+              refresh(0, v);
             }}
             items={Object.entries(categories).map(([id, label]) => ({ id, label }))}
           />
@@ -134,7 +151,13 @@ export default function CatalogPage() {
         </div>
       </Card>
       <OperationError
-        message={errors.refresh || errors.cache || errors.cacheSnapshot || errors.pin}
+        message={
+          errors.refresh ||
+          (!cacheOnly && s?.refreshError) ||
+          errors.cache ||
+          errors.cacheSnapshot ||
+          errors.pin
+        }
         onRetry={() => refresh(shown?.query.page ?? 0)}
       />
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted">
@@ -144,9 +167,14 @@ export default function CatalogPage() {
             ? `缓存更新于 ${new Date(shown.updatedAt).toLocaleString()}`
             : "尚未加载课程"}
         </span>
-        <Button size="xs" variant="text" onClick={() => refresh(shown?.query.page ?? 0)}>
-          <LuRefreshCw />
-          {cacheOnly ? "重新读取缓存" : "刷新"}
+        <Button
+          size="xs"
+          variant="text"
+          disabled={refreshing}
+          onClick={() => refresh(shown?.query.page ?? 0)}
+        >
+          <LuRefreshCw className={refreshing ? "animate-spin" : undefined} />
+          {cacheOnly ? "重新读取缓存" : refreshing ? "刷新中" : "刷新"}
         </Button>
       </div>
       {cacheOnly && (
@@ -154,67 +182,187 @@ export default function CatalogPage() {
           已缓存 {cached?.total ?? 0} 个匹配教学班；仅检索已缓存内容，未缓存页面不会自动联网补齐。
         </p>
       )}
-      <div className="grid gap-3 xl:grid-cols-2" data-testid="catalog-courses">
-        {courses.map((c) => {
-          const a = academicIndex.get(c.code);
-          return (
-            <Card
-              key={c.id}
-              variant="outlined"
-              className="hover:shadow-lg hover:-translate-y-1 transition-all duration-200 flex flex-col justify-between"
+      {pre && (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            size="xs"
+            variant={laterRank ? "tonal" : "text"}
+            aria-pressed={laterRank}
+            onClick={() => setLaterRank((v) => !v)}
+          >
+            比较第二及以后志愿
+          </Button>
+          {laterRank && (
+            <Button
+              size="xs"
+              variant="text"
+              aria-pressed={hideSaturated}
+              onClick={() => setHideSaturated((v) => !v)}
             >
-              <div className="flex items-start justify-between gap-3 p-4 pb-2">
-                <div className="min-w-0">
-                  <h3 className="font-semibold text-base">{c.name}</h3>
-                  <p className="text-xs text-muted">
-                    {c.code} · {c.teacher || "教师待定"}
-                  </p>
+              {hideSaturated ? "显示满一志愿班" : "隐藏满一志愿班"}
+            </Button>
+          )}
+        </div>
+      )}
+      <div className="grid gap-3" data-testid="catalog-courses">
+        {courseGroups(courses).map((group) => {
+          const c = group[0];
+          const codes = [...new Set(group.map((x) => x.code).filter(Boolean))];
+          const matches = codes.flatMap((code) => academicIndex.get(code) ?? []);
+          const statuses = [...new Set(matches.flatMap((a) => a.statuses))];
+          const classes = group.filter(
+            (x) =>
+              !pre ||
+              !laterRank ||
+              !hideSaturated ||
+              !saturated(x) ||
+              x.id === selection?.course.id ||
+              s?.selected.some((y) => y.id === x.id) ||
+              plan.choices.some((y) => y.id === x.id),
+          );
+          return (
+            <Card key={c.id} variant="outlined">
+              <details open className="p-4">
+                <summary className="cursor-pointer">
+                  <span className="font-semibold">{c.name}</span>
+                  <span className="ml-2 inline-flex flex-wrap gap-2 text-sm text-muted">
+                    {codes.join(" / ")} · {c.credits ?? "未知"} 学分 ·{" "}
+                    {categories[c.category] ?? c.category}
+                    {statuses.length > 0 && ` · ${statuses.join(" / ")}`}
+                    {matches
+                      .filter((m) => m.conflict)
+                      .map((m) => (
+                        <span key={m.id}>
+                          <span>学业记录有差异</span> · <span>{m.credits.join("、")} 学分</span>
+                        </span>
+                      ))}
+                    {" · "}
+                    {classes.length}/{group.length} 班
+                  </span>
+                </summary>
+                <div className="mt-2">
+                  <Button
+                    size="xs"
+                    variant="text"
+                    onClick={() => setDetails({ type: "plan", courses: group })}
+                  >
+                    培养方案
+                  </Button>
                 </div>
-                <Button
-                  disabled={cacheOnly}
-                  size="xs"
-                  variant={s?.pins.includes(c.id) ? "tonal" : "text"}
-                  aria-label={`${s?.pins.includes(c.id) ? "取消" : ""}置顶 ${c.name}`}
-                  onClick={() =>
-                    void run({ type: "pin", id: c.id, pinned: !s?.pins.includes(c.id) })
-                  }
-                >
-                  <LuPin />
-                </Button>
-              </div>
-              <div className="grid gap-3 p-4 pt-0">
-                <div className="flex flex-wrap gap-2">
-                  <Chip size="sm" variant="soft">
-                    {a ? a.credits.join("、") : (c.credits ?? "未知")} 学分
-                  </Chip>
-                  <Chip size="sm" variant="soft">
-                    {a ? a.types.join(" / ") : (categories[c.category] ?? c.category)}
-                  </Chip>
-                  <Chip size="sm" variant="soft">
-                    {a?.conflict ? "学业记录有差异" : academicStatus(a?.records[0])}
-                  </Chip>
-                </div>
-                <p className="text-sm leading-relaxed text-muted">
-                  {c.schedule || "上课时间尚未安排"}
-                </p>
-                {a && (
-                  <p className="text-xs text-muted">
-                    学业记录优先 · 选课系统记录 {c.credits ?? "未知"} 学分
-                  </p>
+                {!classes.length && (
+                  <p className="px-2 py-3 text-muted">本组教学班的一志愿人数均已满。</p>
                 )}
-              </div>
-              <div slot="actions" className="flex items-center justify-between w-full">
-                <span className="text-sm">
-                  余量 {c.remaining ?? "待刷新"} / {c.capacity ?? "未知"}
-                </span>
-                <Button
-                  size="xs"
-                  disabled={cacheOnly || !canSelect(s)}
-                  onClick={() => setSelection({ course: c })}
-                >
-                  选课 / 加入待抢
-                </Button>
-              </div>
+                <div className="hidden items-center gap-3 border-b border-separator p-2 text-xs text-muted md:grid md:grid-cols-[minmax(6rem,1fr)_minmax(9rem,2fr)_minmax(6rem,1fr)_minmax(6rem,1fr)]">
+                  <span>班级 / 教师</span>
+                  <span>时间、地点与备注</span>
+                  <span>{pre ? "一志愿 / 容量" : "余量 / 容量"}</span>
+                  <span>我的选课</span>
+                </div>
+                {classes.map((x) => {
+                  const rank = plan.choices.find((y) => y.id === x.id)?.rank;
+                  const selected = s?.selected.find(
+                    (y) => sameCourse(x, y) && (!pre || y.rank == null),
+                  );
+                  const school = s?.selected.find((y) => y.id === x.id);
+                  const dim = pre && laterRank && saturated(x) && (!rank || rank > 1);
+                  const scheduled = pre
+                    ? [...(s?.selected.filter((y) => y.rank == null) ?? []), ...plan.choices]
+                    : (s?.selected ?? []);
+                  const slots = timetable([x], []).slots;
+                  const clash =
+                    x.conflict ||
+                    timetable(
+                      scheduled.filter((other) => other.id !== x.id),
+                      [],
+                    ).slots.some((a) => slots.some((b) => conflicts(a, b)));
+                  return (
+                    <div
+                      key={x.id}
+                      className="grid grid-cols-[1fr_auto] items-start gap-2 border-b border-separator p-2 last:border-b-0 md:grid-cols-[minmax(6rem,1fr)_minmax(9rem,2fr)_minmax(6rem,1fr)_minmax(6rem,1fr)] md:gap-3"
+                    >
+                      <div className={dim ? "opacity-60" : undefined}>
+                        <p className="font-medium">{x.teacher || "教师待定"}</p>
+                        <p className="text-xs text-muted">
+                          {x.section || x.id}
+                          {x.isMooc && " · MOOC"}
+                        </p>
+                      </div>
+                      <div
+                        className={`order-3 col-span-2 text-sm md:order-none md:col-auto ${dim ? "opacity-60" : ""}`}
+                      >
+                        <p>{x.schedule || "时间地点待定"}</p>
+                        {x.note && <p className="text-sm text-muted">{x.note}</p>}
+                        {x.hasTest && <p className="text-xs text-muted">关联实验班</p>}
+                        {clash && (
+                          <Button
+                            size="xs"
+                            variant="text"
+                            onClick={() => setDetails({ type: "conflict", courses: [x] })}
+                          >
+                            查看时间冲突
+                          </Button>
+                        )}
+                      </div>
+                      <div className="text-sm tabular-nums">
+                        <p>
+                          {(pre ? x.firstCount : x.remaining) ?? "未知"} / {x.capacity ?? "未知"}
+                        </p>
+                        {pre && saturated(x) && <p className="text-xs text-muted">一志愿满容</p>}
+                      </div>
+                      <div className="order-4 col-span-2 flex flex-wrap gap-1 md:order-none md:col-auto">
+                        {rank && (
+                          <span className="basis-full text-xs">
+                            第 {rank} 志愿 · {school?.rank === rank ? "已报" : "待应用"}
+                          </span>
+                        )}
+                        {school && selected?.id !== x.id && !rank && (
+                          <span className="basis-full text-xs">待撤回</span>
+                        )}
+                        {selected?.id === x.id ? (
+                          <span className="text-sm">已选</span>
+                        ) : (
+                          <Button
+                            size="xs"
+                            variant="tonal"
+                            disabled={
+                              !live ||
+                              plan.busy ||
+                              !!s?.plan?.pending ||
+                              (!pre && s?.stage !== "direct") ||
+                              (pre && !!selected)
+                            }
+                            onClick={() =>
+                              setSelection({ course: x, old: pre ? undefined : selected })
+                            }
+                          >
+                            {pre ? (rank ? "调整" : "选择志愿") : selected ? "换班" : "选课"}
+                          </Button>
+                        )}
+                        {!pre && live && s?.stage === "direct" && selected?.id !== x.id && (
+                          <Button
+                            size="xs"
+                            variant="text"
+                            onClick={() => setAssistant({ course: x, old: selected })}
+                          >
+                            {selected ? "自动换班" : "加入队列"}
+                          </Button>
+                        )}
+                        <Button
+                          disabled={cacheOnly}
+                          size="xs"
+                          variant={s?.pins.includes(x.id) ? "tonal" : "text"}
+                          aria-label={`${s?.pins.includes(x.id) ? "取消" : ""}置顶 ${x.name}`}
+                          onClick={() =>
+                            void run({ type: "pin", id: x.id, pinned: !s?.pins.includes(x.id) })
+                          }
+                        >
+                          <LuPin />
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </details>
             </Card>
           );
         })}
@@ -258,7 +406,36 @@ export default function CatalogPage() {
         </Button>
       </div>
       {!cacheOnly && (
-        <CourseActionDialog selection={selection} onClose={() => setSelection(undefined)} />
+        <>
+          <VolunteerPlan
+            state={s}
+            plan={plan}
+            onEdit={(course, drop) => setSelection({ course, drop })}
+          />
+          {selection && (
+            <EnrollmentChoice
+              key={selection.course.id}
+              selection={selection}
+              onClose={() => setSelection(undefined)}
+              onSave={plan.save}
+            />
+          )}
+          {assistant && (
+            <CourseActionDialog selection={assistant} onClose={() => setAssistant(undefined)} />
+          )}
+        </>
+      )}
+      {details && (
+        <CourseDetails
+          detail={details}
+          academic={s?.academic}
+          scheduled={
+            pre
+              ? [...(s?.selected.filter((x) => x.rank == null) ?? []), ...plan.choices]
+              : (s?.selected ?? [])
+          }
+          close={() => setDetails(undefined)}
+        />
       )}
     </div>
   );

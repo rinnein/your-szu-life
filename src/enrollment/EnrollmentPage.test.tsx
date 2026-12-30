@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { routeTree } from "../routeTree.gen";
 import { initialLogicalEntries } from "../logical-navigation";
 import { snapshotFixture } from "./testing/fixtures";
-import { hostOf, typeInto } from "../ui/testing";
+import { hostOf } from "../ui/testing";
 import type { Snapshot } from "./model";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -68,6 +68,7 @@ beforeEach(() => {
       auth = "ready";
       return { status: "authenticated", snapshot: { ...snapshot, loggedIn: true } };
     }
+    if (a.type === "volunteerRanks") return [1, 3];
     if (a.type === "options") return { batches: [], campuses: [] };
     if (a.type === "probe")
       return [
@@ -85,7 +86,7 @@ afterEach(() => {
 });
 it("uses the existing arrow header and keeps authentication out of the catalog", async () => {
   mount();
-  await screen.findByRole("heading", { name: "查找课程" });
+  await screen.findByRole("heading", { name: "选课大厅" });
   expect(await screen.findByRole("button", { name: "返回上一页" })).toHaveAttribute(
     "data-webview-navigation",
   );
@@ -97,8 +98,8 @@ it("opens functional child pages and replaces sibling navigation", async () => {
   const router = mount();
   await screen.findByText("中国历史与文化");
   const initial = router.history.length;
-  fireEvent.click(screen.getByRole("button", { name: "抢课任务" }));
-  await screen.findByRole("heading", { name: "抢课任务" });
+  fireEvent.click(screen.getByRole("button", { name: "抢课助手" }));
+  await screen.findByRole("heading", { name: "抢课助手" });
   expect(router.history.length).toBe(initial + 1);
   await waitFor(() => expect(screen.queryByLabelText("搜索课程")).toBeNull());
   fireEvent.click(screen.getByRole("button", { name: "选课设置" }));
@@ -119,7 +120,7 @@ it("opens functional child pages and replaces sibling navigation", async () => {
 });
 it("migrates legacy tab links without stacking an extra route", async () => {
   const router = mount("/study/enrollment?tab=tasks&keyword=CS101");
-  await screen.findByRole("heading", { name: "抢课任务" });
+  await screen.findByRole("heading", { name: "抢课助手" });
   expect(router.state.location.pathname).toBe("/study/enrollment/tasks");
   expect(router.state.location.searchStr).toContain("CS101");
 });
@@ -129,7 +130,7 @@ it("redirects an invalid session to dedicated login and replaces it after login"
   // 会话探测是异步的：布局在拿到结果前先渲染页面内容，随后才 replace 到登录页。
   await screen.findByRole("heading", { name: "登录选课系统" });
   fireEvent.click(await screen.findByRole("button", { name: "登录并进入选课" }));
-  await screen.findByRole("heading", { name: "查找课程" });
+  await screen.findByRole("heading", { name: "选课大厅" });
   expect(router.state.location.pathname.replace(/\/$/, "")).toBe("/study/enrollment");
   fireEvent.click(screen.getByRole("button", { name: "返回上一页" }));
   await waitFor(() => expect(router.state.location.pathname).toBe("/study"));
@@ -229,12 +230,10 @@ it("reads and navigates cache without any enrollment network commands", async ()
   await screen.findByText("中国历史与文化");
   expect(screen.getByRole("button", { name: "检索缓存" })).toBeInTheDocument();
   expect(
-    screen
-      .getAllByRole("button", { name: "选课 / 加入待抢" })
-      .every((b) => (b as HTMLButtonElement).disabled),
+    screen.getAllByRole("button", { name: "选课" }).every((b) => (b as HTMLButtonElement).disabled),
   ).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "抢课任务" }));
-  await screen.findByRole("heading", { name: "抢课任务" });
+  fireEvent.click(screen.getByRole("button", { name: "抢课助手" }));
+  await screen.findByRole("heading", { name: "抢课助手" });
   expect(router.state.location.searchStr).toContain("view=cache");
   expect(screen.getByRole("button", { name: "开始 / 继续" })).toBeDisabled();
   const calls = vi
@@ -360,26 +359,44 @@ it("sends confirmed when dropping a selected course", async () => {
   );
 });
 
-it("applies dialog gear and priority to immediate one-shot enrollment", async () => {
+it("tracks visible live updates and shows the backend refresh state", async () => {
+  snapshot.refreshing = true;
   mount();
-  fireEvent.click((await screen.findAllByRole("button", { name: "选课 / 加入待抢" }))[0]);
-  const priority = await screen.findByRole("spinbutton", { name: "执行优先级" });
-  typeInto(priority, "7");
-  fireEvent.click(screen.getByRole("button", { name: "ultra · 0.25秒" }));
-  fireEvent.click(screen.getByRole("button", { name: "立即选课一次" }));
+  expect(await screen.findByRole("button", { name: "刷新中" })).toBeDisabled();
+  await waitFor(() => expect(actions).toContainEqual({ type: "live", active: true }));
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  fireEvent(document, new Event("visibilitychange"));
+  expect(actions).toContainEqual({ type: "live", active: false });
+});
+
+it("submits ordinary selection once without creating a task", async () => {
+  mount();
+  fireEvent.click((await screen.findAllByRole("button", { name: "选课" }))[0]);
+  expect(screen.queryByText("执行优先级")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "确认选课" }));
+  await waitFor(() => expect(actions.some((a) => a.type === "selectOnce")).toBe(true));
+  expect(actions.some((a) => a.type === "add")).toBe(false);
+});
+
+it("keeps missing ranks empty and edits only a local draft", async () => {
+  snapshot.stage = "preselect";
+  mount();
+  fireEvent.click((await screen.findAllByRole("button", { name: "选择志愿" }))[0]);
+  expect(screen.queryByText("抢课助手")).toBeNull();
+  const third = await screen.findByRole("button", { name: /第 3 志愿/ });
+  await waitFor(() => expect(third).toBeEnabled());
+  expect(screen.getByRole("button", { name: /第 2 志愿/ })).toBeDisabled();
+  fireEvent.click(third);
+  fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
   await waitFor(() =>
-    expect(actions).toContainEqual({
-      type: "add",
-      input: expect.objectContaining({
-        course: { ...snapshot.courses[0], testIds: [] },
-        group: null,
-        priority: 7,
-        gear: "ultra",
-        startAt: null,
-        oneShot: true,
+    expect(actions).toContainEqual(
+      expect.objectContaining({
+        type: "saveDraft",
+        choices: [expect.objectContaining({ rank: 3 })],
       }),
-    }),
+    ),
   );
+  expect(actions.some((a) => ["selectOnce", "applyDraft", "add"].includes(a.type))).toBe(false);
 });
 
 it("resets catalog page to the first page when search filters change", async () => {

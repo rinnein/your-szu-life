@@ -4,27 +4,43 @@ import { Table } from "../ui";
 import { useCacheMode, canSelect } from "./view-mode";
 import { useEnrollment } from "./use-enrollment";
 import { OperationError } from "./shared";
-import CourseActionDialog from "./CourseActionDialog";
-import type { Course } from "./model";
+import { EnrollmentChoice, type EnrollmentChoiceInput } from "./EnrollmentChoice";
+import { useVolunteerPlan, VolunteerPlan } from "./VolunteerPlan";
 import { useLogicalNavigation } from "../logical-navigation";
 export default function SelectedPage() {
   const cacheOnly = useCacheMode();
   const { snapshot: s, run, pending, errors } = useEnrollment(cacheOnly);
   const nav = useLogicalNavigation();
-  const [selection, setSelection] = useState<{ course: Course; drop: boolean }>();
+  const [selection, setSelection] = useState<EnrollmentChoiceInput>();
+  const plan = useVolunteerPlan(s);
+  const pre = s?.stage === "preselect";
+  useEffect(() => {
+    setSelection(undefined);
+  }, [s?.context.student, s?.context.batch, s?.context.campus, s?.stage]);
+  const selected = s?.selected.filter((c) => !pre || c.rank == null);
   useEffect(() => {
     if (cacheOnly || canSelect(s)) void run({ type: "selected" });
   }, [s?.loggedIn, s?.admission, cacheOnly, run]);
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-muted">已选 {s?.selected.length ?? 0} 个教学班</p>
+        <p className="text-muted">
+          已选 {selected?.length ?? 0} 个教学班 ·{" "}
+          {selected?.filter((c) => !c.isMooc).reduce((n, c) => n + (c.credits ?? 0), 0) ?? 0} 学分
+        </p>
         <div className="flex gap-2">
           <Button variant="tonal" onClick={() => void nav.back()}>
-            查找新课 / 配置换课
+            返回选课大厅
           </Button>
-          <Button disabled={!!pending.selected} onClick={() => void run({ type: "selected" })}>
-            {cacheOnly ? "读取已选缓存" : "刷新已选"}
+          <Button
+            disabled={!!pending.selected || (!cacheOnly && !!s?.refreshing)}
+            onClick={() => void run({ type: "selected" })}
+          >
+            {cacheOnly
+              ? "读取已选缓存"
+              : pending.selected || s?.refreshing
+                ? "刷新中"
+                : "刷新学校记录"}
           </Button>
         </div>
       </div>
@@ -42,7 +58,7 @@ export default function SelectedPage() {
                   <Table.Column>操作</Table.Column>
                 </Table.Header>
                 <Table.Body renderEmptyState={() => "暂无已选课程"}>
-                  {s?.selected.map((c) => (
+                  {selected?.map((c) => (
                     <Table.Row key={c.id}>
                       <Table.Cell>
                         <p>{c.name}</p>
@@ -58,11 +74,26 @@ export default function SelectedPage() {
                           className="button-danger-soft"
                           size="xs"
                           variant="tonal"
-                          disabled={cacheOnly || !canSelect(s)}
+                          disabled={
+                            cacheOnly || !canSelect(s) || pre || !!s?.closed || !!s?.plan?.pending
+                          }
                           onClick={() => setSelection({ course: c, drop: true })}
                         >
                           退课
                         </Button>
+                        {!pre && !cacheOnly && (
+                          <Button
+                            size="xs"
+                            variant="text"
+                            onClick={() =>
+                              void nav.push(
+                                `/study/enrollment?keyword=${encodeURIComponent(c.code || c.name)}`,
+                              )
+                            }
+                          >
+                            比较换班
+                          </Button>
+                        )}
                       </Table.Cell>
                     </Table.Row>
                   ))}
@@ -73,7 +104,21 @@ export default function SelectedPage() {
         </div>
       </Card>
       {!cacheOnly && (
-        <CourseActionDialog selection={selection} onClose={() => setSelection(undefined)} />
+        <>
+          <VolunteerPlan
+            state={s}
+            plan={plan}
+            onEdit={(course, drop) => setSelection({ course, drop })}
+          />
+          {selection && (
+            <EnrollmentChoice
+              key={selection.course.id}
+              selection={selection}
+              onSave={plan.save}
+              onClose={() => setSelection(undefined)}
+            />
+          )}
+        </>
       )}
     </div>
   );
