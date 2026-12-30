@@ -655,17 +655,17 @@ impl Client {
         szu_core::netproxy::rewrite_origin(&mut url);
         let mut request = self
             .http
-            .get(url.clone())
+            .get(url)
             .header("Referer", self.jxxk.as_str())
             .timeout(Duration::from_secs(60));
         // protect 前缀的媒体接口（如 AI 字幕 VTT）需要 token 头。
         if let Some(token) = self.token() {
             request = request.header("token", token);
         }
-        let response = request.send().await.map_err(|e| {
-            log::warn!("[jxxk] 拉取巡课媒体失败 {url}: {e}");
-            MediaError::from_transport(e.is_timeout(), "拉取巡课媒体数据失败")
-        })?;
+        let response = request
+            .send()
+            .await
+            .map_err(|e| MediaError::from_transport(e.is_timeout(), "拉取巡课媒体数据失败"))?;
         if !response.status().is_success() {
             return Err(MediaError::from_status(response.status().as_u16()));
         }

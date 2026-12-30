@@ -287,9 +287,9 @@ pub async fn jxxk_fetch_media(
         }
         Err(error) => {
             log::warn!(
-                "[jxxk] fetch_media 失败: {} -> {}",
-                target.as_str(),
-                error.message
+                "[jxxk] fetch_media 失败: kind={:?}, status={:?}",
+                error.kind,
+                error.status
             );
             Err(error)
         }
