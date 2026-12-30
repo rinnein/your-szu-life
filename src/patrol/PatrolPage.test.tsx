@@ -266,4 +266,110 @@ describe("PatrolPage", () => {
     const refreshBtn = await screen.findByRole("button", { name: "刷新巡课数据" });
     expect(refreshBtn).toBeDisabled();
   });
+
+  const baseResponses = (command: string) => {
+    if (command === "get_auth_state") {
+      return { Authenticated: { studentId: "2025150041", name: "测试" } };
+    }
+    if (command === "get_onboarding_state") {
+      return { steps: [], needsSetup: false, currentStep: null };
+    }
+    return null;
+  };
+  const pageOf = <T,>(content: T[]) => ({
+    pageIndex: 1,
+    pageSize: 200,
+    recordCount: content.length,
+    content,
+  });
+
+  it("接口未返回前先用 Channel 推送的缓存渲染", async () => {
+    vi.mocked(invoke).mockImplementation(async (command: string, args0?: unknown) => {
+      if (command === "subscribe_jxxk_state") {
+        const { channel } = args0 as { channel: { onmessage: (event: unknown) => void } };
+        channel.onmessage({
+          type: "initial",
+          data: {
+            snapshot: { session: "ready", message: "", semesters, fetchedAt: 1 },
+            courses: { "sem-1": pageOf(courses) },
+            lessons: { "course-a": lessonsByCourse["course-a"] },
+          },
+        });
+        return null;
+      }
+      if (command === "get_jxxk_snapshot" || command === "jxxk_list_courses") {
+        return new Promise(() => {});
+      }
+      return baseResponses(command);
+    });
+    renderPatrol("/study/patrol?weekday=5");
+    expect(await screen.findByText("数据结构")).toBeInTheDocument();
+    expect(screen.getByText(/正在同步课表/)).toBeInTheDocument();
+  });
+
+  it("单门课程拉取失败不影响其它课程", async () => {
+    vi.mocked(invoke).mockImplementation(async (command: string, args0?: unknown) => {
+      if (command === "get_jxxk_snapshot") {
+        return { session: "ready", message: "", semesters, fetchedAt: 1 };
+      }
+      if (command === "jxxk_list_courses") return pageOf(courses);
+      if (command === "jxxk_list_lessons") {
+        const { courseId } = args0 as { courseId: string };
+        if (courseId === "course-b") throw new Error("boom");
+        return lessonsByCourse[courseId];
+      }
+      return baseResponses(command);
+    });
+    renderPatrol("/study/patrol?weekday=5");
+    expect(await screen.findByText("数据结构")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/正在同步课表/)).not.toBeInTheDocument());
+    expect(screen.getByText("数据结构")).toBeInTheDocument();
+  });
+
+  it("缓存中当天有课的课程优先拉取", async () => {
+    const many = Array.from({ length: 6 }, (_, i) => ({ ...courses[0], id: `c${i}` }));
+    const lessonOn = (startTime: string) =>
+      pageOf([{ id: startTime, targetName: "课", liveState: 4, startTime }]);
+    const requested: string[] = [];
+    vi.mocked(invoke).mockImplementation(async (command: string, args0?: unknown) => {
+      if (command === "subscribe_jxxk_state") {
+        const { channel } = args0 as { channel: { onmessage: (event: unknown) => void } };
+        channel.onmessage({
+          type: "initial",
+          data: {
+            snapshot: { session: "ready", message: "", semesters, fetchedAt: 1 },
+            courses: {},
+            // 只有最后一门在星期五有课。
+            lessons: Object.fromEntries(
+              many.map((c, i) => [
+                c.id,
+                lessonOn(i === 5 ? "2026-09-04 10:00:00" : "2026-09-07 10:00:00"),
+              ]),
+            ),
+          },
+        });
+        return null;
+      }
+      if (command === "get_jxxk_snapshot") return new Promise(() => {});
+      if (command === "jxxk_list_courses") return pageOf(many);
+      if (command === "jxxk_list_lessons") {
+        requested.push((args0 as { courseId: string }).courseId);
+        return new Promise(() => {});
+      }
+      return baseResponses(command);
+    });
+    renderPatrol("/study/patrol?weekday=5");
+    await waitFor(() => expect(requested.length).toBeGreaterThan(0));
+    expect(requested[0]).toBe("c5");
+  });
+
+  it("全部学期参数保持不被改写", async () => {
+    const router = await renderPatrol("/study/patrol?semester=&weekday=all");
+    expect(await screen.findByText("数据结构")).toBeInTheDocument();
+    expect(router.state.location.search.semester).toBe("");
+    expect(invoke).toHaveBeenCalledWith(
+      "jxxk_list_courses",
+      expect.objectContaining({ yearSemesterId: "" }),
+    );
+  });
 });

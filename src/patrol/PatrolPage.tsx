@@ -81,134 +81,167 @@ export default function PatrolPage() {
   const navigation = useLogicalNavigation();
   const { semester, weekday } = useSearch({ from: "/study/patrol" });
   const [snapshot, setSnapshot] = useState<JxxkSnapshot | null>(null);
-  const [entries, setEntries] = useState<CourseEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  // 缓存推送与主动拉取写进同一份数据，后到者覆盖，不会互相清空。
+  const [coursesBySemester, setCoursesBySemester] = useState<Record<string, JxxkCourse[]>>({});
+  const [lessonsByCourse, setLessonsByCourse] = useState<Record<string, JxxkLesson[]>>({});
+  const [booting, setBooting] = useState(true);
+  const [fetching, setFetching] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [lessonsProgress, setLessonsProgress] = useState({ done: 0, total: 0 });
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
+  const [reloadToken, setReloadToken] = useState(0);
   const [searchKey, setSearchKey] = useState("");
-  const loadTokenRef = useRef(0);
-
-  // 实际生效的学期：URL 参数 > 本地状态 > 默认当前学期。
-  // 用本地状态驱动下拉显示，URL 回写仅作深链/刷新的锦上添花。
-  const [activeSemester, setActiveSemester] = useState("");
-  const activeSemesterRef = useRef("");
+  const [chosenSemester, setChosenSemester] = useState<string | null>(null);
   // 默认过滤器：本学期 + 今天对应的星期（weekday=all 表示全部）。
   const selectedWeekday = weekday ?? todayWeekday();
+  const selectedWeekdayRef = useRef(selectedWeekday);
+  selectedWeekdayRef.current = selectedWeekday;
+  const lessonsRef = useRef(lessonsByCourse);
+  lessonsRef.current = lessonsByCourse;
+
+  // 实际生效的学期：本次选择 > URL 参数 > 默认当前学期；"" 表示全部学期。
+  const activeSemester = useMemo(() => {
+    if (!snapshot?.semesters.length) return null;
+    const valid = (id: string | null | undefined): id is string =>
+      id === "" || snapshot.semesters.some((s) => s.id === id);
+    if (valid(chosenSemester)) return chosenSemester;
+    if (valid(semester)) return semester;
+    return defaultSemesterId(snapshot.semesters);
+  }, [snapshot, chosenSemester, semester]);
 
   const buildUrl = useCallback(
     (next: { semester?: string; weekday?: string }) => {
       const params = new URLSearchParams();
-      params.set("semester", next.semester ?? activeSemester);
+      const nextSemester = next.semester ?? activeSemester;
+      if (nextSemester !== null) params.set("semester", nextSemester);
       params.set("weekday", next.weekday ?? selectedWeekday);
-      const query = params.toString();
-      return query ? `/study/patrol?${query}` : "/study/patrol";
+      return `/study/patrol?${params.toString()}`;
     },
     [activeSemester, selectedWeekday],
   );
 
-  const load = useCallback(
-    async (force: boolean, semesterId?: string, silent = false) => {
-      const token = ++loadTokenRef.current;
-      if (force) setRefreshing(true);
-      if (!silent) {
-        setLoading(true);
-        setEntries([]);
-      }
-      setLessonsProgress({ done: 0, total: 0 });
-      try {
-        const snap = force ? await refreshSnapshot() : await getSnapshot();
-        if (token !== loadTokenRef.current) return;
-        setSnapshot(snap);
-        // 生效学期优先级：已生效学期 > URL 参数 > 默认当前学期。
-        const valid = (id: string) => Boolean(id) && snap.semesters.some((s) => s.id === id);
-        const effectiveSemester = valid(activeSemesterRef.current)
-          ? activeSemesterRef.current
-          : valid(semesterId ?? "")
-            ? (semesterId as string)
-            : valid(semester ?? "")
-              ? (semester as string)
-              : defaultSemesterId(snap.semesters);
-        activeSemesterRef.current = effectiveSemester;
-        setActiveSemester(effectiveSemester);
-        // URL 回写（best-effort）：让刷新/深链保持筛选状态。
-        if ((semester ?? "") !== effectiveSemester) {
-          void navigation.replace(buildUrl({ semester: effectiveSemester }));
-        }
-        const coursePage = await listCourses(effectiveSemester || null, null);
-        if (token !== loadTokenRef.current) return;
-        const targets = coursePage.content;
-        setLessonsProgress({ done: 0, total: targets.length });
-        const aggregated = await mapWithConcurrency(
-          targets,
-          4,
-          async (course) => {
-            const page = await listLessons(course.id, 1, 200);
-            // 未开始的课次不参与展示。
-            return page.content.filter((lesson) => lesson.liveState !== 1);
-          },
-          () => {
-            if (token === loadTokenRef.current) {
-              setLessonsProgress((prev) => ({ ...prev, done: prev.done + 1 }));
-            }
-          },
-        );
-        if (token !== loadTokenRef.current) return;
-        const grouped: CourseEntry[] = [];
-        for (const [index, lessons] of aggregated.entries()) {
-          if (lessons.length === 0) continue;
-          grouped.push({ course: targets[index], lessons });
-        }
-        setEntries(grouped);
-      } catch (error) {
-        if (token === loadTokenRef.current) {
-          toast.danger("获取巡课数据失败", { description: String(error) });
-        }
-      } finally {
-        if (token === loadTokenRef.current) {
-          setLoading(false);
-          setRefreshing(false);
-        }
-      }
-    },
-    [navigation, buildUrl, semester],
-  );
-  // 后台重验证完成后由 Channel 推送缓存；直接更新对应列表，不再全量重拉。
-  const applyState = useCallback((state: JxxkState) => {
-    setSnapshot(state.snapshot);
-    const semesterId = activeSemesterRef.current || defaultSemesterId(state.snapshot.semesters);
-    if (!semesterId) return;
-    if (activeSemesterRef.current !== semesterId) {
-      activeSemesterRef.current = semesterId;
-      setActiveSemester(semesterId);
+  // URL 回写（best-effort）：让刷新/深链保持筛选状态。
+  useEffect(() => {
+    if (activeSemester !== null && semester !== activeSemester) {
+      void navigation.replace(buildUrl({ semester: activeSemester }));
     }
-    const page = state.courses[semesterId];
-    if (!page) return;
-    setEntries((old) => {
-      const previous = new Map(old.map((entry) => [entry.course.id, entry.lessons]));
-      const grouped: CourseEntry[] = [];
-      for (const course of page.content) {
-        const lessons = (state.lessons[course.id]?.content ?? previous.get(course.id) ?? []).filter(
-          (lesson) => lesson.liveState !== 1,
-        );
-        if (lessons.length === 0) continue;
-        grouped.push({ course, lessons });
-      }
-      return grouped;
+    // 只在生效学期变化时回写。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSemester]);
+
+  // 后台重验证完成后由 Channel 推送缓存；首帧的 initial 事件即上次的缓存。
+  const applyState = useCallback((type: "initial" | "snapshot", state: JxxkState) => {
+    // 冷启动无缓存时 initial 只是占位状态，不据此提示会话异常。
+    if (type !== "initial" || state.snapshot.semesters.length > 0 || state.snapshot.message) {
+      setSnapshot(state.snapshot);
+    }
+    setCoursesBySemester((old) => {
+      const next = { ...old };
+      for (const [id, page] of Object.entries(state.courses)) next[id] = page.content;
+      return next;
+    });
+    setLessonsByCourse((old) => {
+      const next = { ...old };
+      for (const [id, page] of Object.entries(state.lessons)) next[id] = page.content;
+      return next;
     });
   }, []);
 
   useChannelSubscription<{ type: "initial" | "snapshot"; data: JxxkState }>(
     "subscribe_jxxk_state",
     (event) => {
-      if (event?.data) applyState(event.data);
+      if (event?.data) applyState(event.type, event.data);
     },
   );
 
-  useEffect(() => {
-    void load(false);
-    // 首次挂载时加载；学期切换由 Choice 的 onChange 显式触发。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  const reportFailure = useCallback((error: unknown) => {
+    toast.danger("获取巡课数据失败", { description: String(error) });
   }, []);
+
+  const loadSnapshot = useCallback(
+    async (force: boolean) => {
+      if (force) setRefreshing(true);
+      try {
+        setSnapshot(force ? await refreshSnapshot() : await getSnapshot());
+        if (force) setReloadToken((t) => t + 1);
+      } catch (error) {
+        reportFailure(error);
+      } finally {
+        setBooting(false);
+        if (force) setRefreshing(false);
+      }
+    },
+    [reportFailure],
+  );
+
+  useEffect(() => {
+    void loadSnapshot(false);
+  }, [loadSnapshot]);
+
+  // 静默拉取生效学期的课表：逐门落地，当前所选星期有课的课程优先。
+  useEffect(() => {
+    if (activeSemester === null) return;
+    let cancelled = false;
+    setFetching(true);
+    setProgress({ done: 0, total: 0 });
+    void (async () => {
+      try {
+        const page = await listCourses(activeSemester || null, null);
+        if (cancelled) return;
+        setCoursesBySemester((old) => ({ ...old, [activeSemester]: page.content }));
+        const priority = (course: JxxkCourse) => {
+          const cached = lessonsRef.current[course.id];
+          if (!cached) return 1;
+          const day = selectedWeekdayRef.current;
+          return day === "all" || cached.some((l) => weekdayOf(l.startTime) === Number(day))
+            ? 0
+            : 2;
+        };
+        const targets = [...page.content].sort((a, b) => priority(a) - priority(b));
+        setProgress({ done: 0, total: targets.length });
+        let failed = 0;
+        await mapWithConcurrency(targets, 4, async (course) => {
+          if (cancelled) return;
+          try {
+            const lessons = await listLessons(course.id, 1, 200);
+            if (!cancelled) {
+              setLessonsByCourse((old) => ({ ...old, [course.id]: lessons.content }));
+            }
+          } catch {
+            failed += 1;
+          }
+          if (!cancelled) setProgress((old) => ({ ...old, done: old.done + 1 }));
+        });
+        if (!cancelled && failed > 0) {
+          toast.warning(`${failed} 门课程的课次暂未更新`, {
+            description: "已保留可用的缓存数据，可稍后刷新重试",
+          });
+        }
+      } catch (error) {
+        if (!cancelled) reportFailure(error);
+      } finally {
+        if (!cancelled) setFetching(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSemester, reloadToken, reportFailure]);
+
+  const entries = useMemo(() => {
+    const grouped: CourseEntry[] = [];
+    for (const course of coursesBySemester[activeSemester ?? ""] ?? []) {
+      // 未开始的课次不参与展示。
+      const lessons = (lessonsByCourse[course.id] ?? []).filter((lesson) => lesson.liveState !== 1);
+      if (lessons.length > 0) grouped.push({ course, lessons });
+    }
+    return grouped;
+  }, [coursesBySemester, lessonsByCourse, activeSemester]);
+
+  const syncing = booting || fetching || refreshing || snapshot?.refreshing === true;
+  const syncingText =
+    fetching && progress.total > 0
+      ? `正在同步课表（${progress.done}/${progress.total} 门课程）…`
+      : "正在同步课表…";
 
   /** 星期过滤后的课程视图：按一天的时间顺序（当天最早课次）排序。 */
   const filtered = useMemo(() => {
@@ -301,11 +334,10 @@ export default function PatrolPage() {
         <div className="flex flex-wrap items-center gap-3 mb-4">
           <Choice
             label="学年学期"
-            value={activeSemester}
+            value={activeSemester ?? ""}
             onChange={(value) => {
-              activeSemesterRef.current = value;
-              setActiveSemester(value);
-              void load(false);
+              setChosenSemester(value);
+              void navigation.replace(buildUrl({ semester: value }));
             }}
             items={semesterItems}
           />
@@ -327,8 +359,8 @@ export default function PatrolPage() {
             />
             <Button
               variant="text"
-              disabled={loading || refreshing || snapshot?.refreshing === true}
-              onClick={() => void load(true)}
+              disabled={syncing}
+              onClick={() => void loadSnapshot(true)}
               aria-label="刷新巡课数据"
             >
               {refreshing || snapshot?.refreshing === true ? (
@@ -341,18 +373,22 @@ export default function PatrolPage() {
           </div>
         </div>
 
-        {loading || (lessonsProgress.total > 0 && lessonsProgress.done < lessonsProgress.total) ? (
-          <div className="py-8 text-center text-sm text-muted flex items-center justify-center gap-2">
-            <LoadingIndicator size={16} />
-            {lessonsProgress.total > 0
-              ? `正在拉取课次（${lessonsProgress.done}/${lessonsProgress.total} 门课程）…`
-              : "正在加载…"}
+        {syncing && (
+          <div
+            role="status"
+            className="mb-2 flex items-center justify-center gap-2 text-xs text-muted"
+          >
+            <LoadingIndicator size={12} />
+            {syncingText}
           </div>
-        ) : filtered.length === 0 ? (
+        )}
+        {filtered.length === 0 ? (
           <div className="py-8 text-center text-sm text-muted">
             {needsAuth || unavailable
               ? "会话恢复后即可查看课程"
-              : "该筛选条件下没有课程，试试调整学期或星期"}
+              : syncing
+                ? "正在加载…"
+                : "该筛选条件下没有课程，试试调整学期或星期"}
           </div>
         ) : (
           <div className="flex flex-col gap-2.5">

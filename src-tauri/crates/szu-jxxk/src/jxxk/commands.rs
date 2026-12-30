@@ -79,7 +79,11 @@ pub async fn jxxk_list_lessons(
     local(&window)?;
     let service = service(&app)?;
     service
-        .list_lessons(&course_id, page_index.unwrap_or(1), page_size.unwrap_or(100))
+        .list_lessons(
+            &course_id,
+            page_index.unwrap_or(1),
+            page_size.unwrap_or(100),
+        )
         .await
 }
 
@@ -218,6 +222,7 @@ pub async fn jxxk_download_resume(
 /// 媒体 Channel 分片的 base64 长度上限：JSON 直发阈值 8192 留出余量，
 /// 使每个分片都走 postMessage 模式下也可靠的直接 eval 通道。
 const MEDIA_CHUNK_B64_LEN: usize = 6000;
+const MEDIA_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// 拉取一节课的平台生成字幕（WebVTT 文本）。
 #[tauri::command]
@@ -231,9 +236,7 @@ pub async fn jxxk_subtitle(
     let Some(token) = client.token() else {
         return Err("巡课会话未建立，无法获取字幕".into());
     };
-    let path = format!(
-        "university-live/protect/aiServer/video/{media_video_id}.vtt?token={token}"
-    );
+    let path = format!("university-live/protect/aiServer/video/{media_video_id}.vtt?token={token}");
     let (bytes, content_type) = client.fetch_path(&path).await?;
     if !content_type.contains("text") && !content_type.contains("vtt") {
         return Err("该课次没有可用的字幕".into());
@@ -249,12 +252,14 @@ pub async fn jxxk_fetch_media(
     app: tauri::AppHandle,
     url: String,
     on_data: tauri::ipc::Channel<String>,
-) -> Result<(), String> {
+) -> Result<(), super::stream::MediaError> {
     use base64::Engine as _;
     local(&window)?;
     let target = super::stream::decode_media_url(&url)?;
     let client = super::client_for_stream(&app).await?;
-    match client.fetch_stream(&target).await {
+    let fetched =
+        super::stream::retry_transient(MEDIA_RETRY_BACKOFF, || client.fetch_stream(&target)).await;
+    match fetched {
         Ok((bytes, content_type)) => {
             log::info!(
                 "[jxxk] fetch_media: {} -> {} bytes ({})",
@@ -281,7 +286,11 @@ pub async fn jxxk_fetch_media(
             Ok(())
         }
         Err(error) => {
-            log::warn!("[jxxk] fetch_media 失败: {} -> {error}", target.as_str());
+            log::warn!(
+                "[jxxk] fetch_media 失败: {} -> {}",
+                target.as_str(),
+                error.message
+            );
             Err(error)
         }
     }

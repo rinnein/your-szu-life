@@ -1,4 +1,5 @@
 use super::model::{parse_semester_list, Envelope, LiveStreamSource};
+use super::stream::MediaError;
 use base64::Engine as _;
 use reqwest::{Client as Http, Method, StatusCode, Url};
 use reqwest_cookie_store::CookieStoreMutex;
@@ -37,13 +38,29 @@ pub enum Bootstrap {
 #[derive(Debug)]
 pub struct ApiError {
     pub message: String,
+    /// 平台拒绝了当前 token，续期后值得重试一次。
+    pub session_expired: bool,
 }
 
 impl ApiError {
     fn local(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            session_expired: false,
         }
+    }
+
+    fn expired(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            session_expired: true,
+        }
+    }
+}
+
+impl From<String> for ApiError {
+    fn from(message: String) -> Self {
+        Self::local(message)
     }
 }
 
@@ -140,6 +157,28 @@ impl Client {
             }
         }
         inserted
+    }
+
+    /// 丢弃被平台拒绝的 token（含 jar 内 cookie），否则 `bootstrap` 会直接复用它。
+    pub fn discard_token(&self) {
+        *self.token.lock().unwrap() = None;
+        let Ok(mut jar) = self.jar.lock() else {
+            return;
+        };
+        let stale: Vec<(String, String, String)> = jar
+            .iter_any()
+            .filter(|cookie| cookie.name().starts_with(TOKEN_COOKIE))
+            .map(|cookie| {
+                (
+                    String::from(&cookie.domain),
+                    String::from(cookie.path.clone()),
+                    cookie.name().to_owned(),
+                )
+            })
+            .collect();
+        for (domain, path, name) in stale {
+            jar.remove(&domain, &path, &name);
+        }
     }
 
     /// 判断当前 token 是否即将到期（距过期不足 15 分钟，或无 exp 字段）。
@@ -474,11 +513,7 @@ impl Client {
 
     /// GET 一个巡课 JSON 接口，自动携带 token 请求头。
     /// 返回统一包裹的 `data` 字段；会话过期时 `session_expired` 为真。
-    pub async fn get_json(
-        &self,
-        path: &str,
-        query: &[(&str, String)],
-    ) -> Result<Value, ApiError> {
+    pub async fn get_json(&self, path: &str, query: &[(&str, String)]) -> Result<Value, ApiError> {
         let url = self
             .jxxk
             .join(path.trim_start_matches('/'))
@@ -509,7 +544,7 @@ impl Client {
             .await
             .map_err(|_| ApiError::local("巡课平台响应读取中断"))?;
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-            return Err(ApiError::local("巡课会话已失效"));
+            return Err(ApiError::expired("巡课会话已失效"));
         }
         if !status.is_success() {
             return Err(ApiError::local(format!(
@@ -520,7 +555,7 @@ impl Client {
         let envelope: Envelope = serde_json::from_slice(&bytes)
             .map_err(|_| ApiError::local("巡课接口响应格式不兼容"))?;
         if envelope.code_is(CODE_SESSION_EXPIRED) {
-            return Err(ApiError::local(envelope.message));
+            return Err(ApiError::expired(envelope.message));
         }
         if !envelope.success {
             return Err(ApiError::local(if envelope.message.is_empty() {
@@ -538,7 +573,7 @@ impl Client {
             .jxxk
             .join(path.trim_start_matches('/'))
             .map_err(|_| "接口地址无效".to_string())?;
-        self.fetch_stream(&url).await
+        self.fetch_stream(&url).await.map_err(|error| error.message)
     }
 
     /// 拉取学年学期列表。
@@ -583,7 +618,7 @@ impl Client {
             .await
             .map_err(|_| ApiError::local("巡课平台响应读取中断"))?;
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-            return Err(ApiError::local("巡课会话已失效"));
+            return Err(ApiError::expired("巡课会话已失效"));
         }
         if !status.is_success() {
             return Err(ApiError::local(format!(
@@ -594,7 +629,7 @@ impl Client {
         let envelope: Envelope = serde_json::from_slice(&bytes)
             .map_err(|_| ApiError::local("巡课接口响应格式不兼容"))?;
         if envelope.code_is(CODE_SESSION_EXPIRED) {
-            return Err(ApiError::local(envelope.message));
+            return Err(ApiError::expired(envelope.message));
         }
         if !envelope.success {
             return Err(ApiError::local(if envelope.message.is_empty() {
@@ -608,12 +643,12 @@ impl Client {
 
     /// GET 一个巡课域的绝对 URL（流代理用），返回响应体与 Content-Type。
     /// 仅放行深大域与校内合法目标，防止被当作任意代理使用。
-    pub async fn fetch_stream(&self, url: &Url) -> Result<(Vec<u8>, String), String> {
+    pub async fn fetch_stream(&self, url: &Url) -> Result<(Vec<u8>, String), MediaError> {
         let Some(host) = url.host_str().map(|h| h.trim_end_matches('.')) else {
-            return Err("流地址缺少主机名".into());
+            return Err("流地址缺少主机名".to_string().into());
         };
         if !super::stream::trusted_target(url) {
-            return Err(format!("流地址不受信任: {host}"));
+            return Err(format!("流地址不受信任: {host}").into());
         }
         // 信任校验按原始 URL 做，实际连接走改写后的 origin（如校内 http 入口）。
         let mut url = url.clone();
@@ -629,13 +664,10 @@ impl Client {
         }
         let response = request.send().await.map_err(|e| {
             log::warn!("[jxxk] 拉取巡课媒体失败 {url}: {e}");
-            "拉取巡课媒体数据失败".to_string()
+            MediaError::from_transport(e.is_timeout(), "拉取巡课媒体数据失败")
         })?;
         if !response.status().is_success() {
-            return Err(format!(
-                "巡课媒体服务返回 HTTP {}",
-                response.status().as_u16()
-            ));
+            return Err(MediaError::from_status(response.status().as_u16()));
         }
         let content_type = response
             .headers()
@@ -646,10 +678,10 @@ impl Client {
         let bytes = response
             .bytes()
             .await
-            .map_err(|_| "巡课媒体数据读取中断".to_string())?
+            .map_err(|e| MediaError::from_transport(e.is_timeout(), "巡课媒体数据读取中断"))?
             .to_vec();
         if bytes.len() > MAX_STREAM_BYTES {
-            return Err("巡课媒体数据过大".into());
+            return Err("巡课媒体数据过大".to_string().into());
         }
         Ok((bytes, content_type))
     }
