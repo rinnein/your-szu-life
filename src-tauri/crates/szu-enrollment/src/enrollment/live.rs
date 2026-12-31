@@ -1,6 +1,6 @@
 use super::{
     client::Client,
-    model::{Authentication, Course, Query, Snapshot},
+    model::{Admission, Authentication, Course, Query, Snapshot},
     now_ms,
     protocol::{Error, Failure, Result},
     Service,
@@ -13,21 +13,46 @@ const FULL_CATALOG_REFRESH_INTERVAL_MS: i64 = 30 * 60 * 1000;
 fn full_catalog(category: &str) -> bool {
     matches!(category, "TJKC" | "FANKC" | "TYKC")
 }
-const LIVE_INITIALIZATION_PROBE_INTERVAL_MS: i64 = 60_000;
+const LIVE_ADMISSION_RETRY_MS: i64 = 10_000;
+const LIVE_ADMISSION_PROBE_MS: i64 = 60_000;
 const LIVE_PEER_SESSION_INTERVAL_MS: i64 = 15_000;
 
-fn live_refresh_interval(snapshot: &Snapshot) -> Option<i64> {
-    if !snapshot.logged_in || snapshot.authentication != Authentication::Authenticated {
-        return None;
-    }
-    if snapshot.can_select() && !snapshot.closed {
-        Some(LIVE_REFRESH_INTERVAL_MS)
-    } else {
-        Some(LIVE_INITIALIZATION_PROBE_INTERVAL_MS)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiveRefresh {
+    Admission(i64),
+    Catalog,
+}
+
+impl LiveRefresh {
+    fn interval(self) -> i64 {
+        match self {
+            Self::Admission(interval) => interval,
+            Self::Catalog => LIVE_REFRESH_INTERVAL_MS,
+        }
     }
 }
 
+fn live_refresh(snapshot: &Snapshot) -> Option<LiveRefresh> {
+    if !snapshot.logged_in || snapshot.authentication != Authentication::Authenticated {
+        return None;
+    }
+    Some(match snapshot.admission {
+        Admission::Unchecked | Admission::Initializing => {
+            LiveRefresh::Admission(LIVE_ADMISSION_RETRY_MS)
+        }
+        Admission::Ready if !snapshot.closed && !full_catalog(&snapshot.query.category) => {
+            LiveRefresh::Catalog
+        }
+        _ => LiveRefresh::Admission(LIVE_ADMISSION_PROBE_MS),
+    })
+}
+
 impl Service {
+    pub(super) fn schedule_admission_retry(&self) {
+        self.next_live
+            .fetch_min(now_ms() + LIVE_ADMISSION_RETRY_MS, Ordering::Relaxed);
+    }
+
     pub(super) fn set_live(&self, label: &str, active: bool) {
         let mut views = self.live_views.lock().unwrap();
         if active {
@@ -56,7 +81,7 @@ impl Service {
             return;
         };
         let state = self.snapshot();
-        let Some(interval) = live_refresh_interval(&state) else {
+        let Some(refresh) = live_refresh(&state) else {
             self.next_live
                 .store(now + LIVE_PEER_SESSION_INTERVAL_MS, Ordering::Relaxed);
             if !state.context.student.is_empty()
@@ -73,17 +98,26 @@ impl Service {
             }
             return;
         };
-        self.next_live.store(now + interval, Ordering::Relaxed);
+        self.next_live
+            .store(now + refresh.interval(), Ordering::Relaxed);
         let result = (|| {
             let profile = self.identity()?;
             if !state.context.student.is_empty() && profile.student_id != state.context.student {
                 return Err(Error::new(Failure::Session, "账号已切换"));
             }
             let client = self.client(false)?;
-            if full_catalog(&state.query.category) {
-                return Ok(());
+            match refresh {
+                LiveRefresh::Catalog => {
+                    self.refresh_live(&client, &profile.student_id, state.query, true)
+                }
+                LiveRefresh::Admission(_) => {
+                    self.refresh_context(&client, &profile.student_id)?;
+                    if self.snapshot().can_select() {
+                        self.resume_authenticated()?;
+                    }
+                    Ok(())
+                }
             }
-            self.refresh_live(&client, &profile.student_id, state.query, true)
         })();
         if let Err(error) = result {
             if matches!(
@@ -121,7 +155,9 @@ impl Service {
         self.state.lock().unwrap().refreshing = true;
         self.publish();
         let result: Result<()> = (|| {
-            self.refresh_context(client, student)?;
+            if automatic || !self.has_recent_admission(&current) {
+                self.refresh_context(client, student)?;
+            }
             self.require_admission()?;
             let state = self.snapshot();
             if automatic && state.closed {
@@ -194,8 +230,9 @@ impl Service {
             .map(|err| err.message.clone())
             .unwrap_or_default();
         drop(state);
-        if let Some(interval) = live_refresh_interval(&self.snapshot()) {
-            self.next_live.store(now_ms() + interval, Ordering::Relaxed);
+        if let Some(refresh) = live_refresh(&self.snapshot()) {
+            self.next_live
+                .store(now_ms() + refresh.interval(), Ordering::Relaxed);
         }
         self.publish();
         result
@@ -205,10 +242,9 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::enrollment::model::Admission;
 
     #[test]
-    fn authenticated_initialization_keeps_a_slow_live_probe() {
+    fn authenticated_initialization_probes_before_refetching_a_full_catalog() {
         let initializing = Snapshot {
             logged_in: true,
             authentication: Authentication::Authenticated,
@@ -216,35 +252,37 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            live_refresh_interval(&initializing),
-            Some(LIVE_INITIALIZATION_PROBE_INTERVAL_MS)
+            live_refresh(&initializing),
+            Some(LiveRefresh::Admission(LIVE_ADMISSION_RETRY_MS))
         );
 
-        let ready = Snapshot {
+        let mut ready = Snapshot {
             admission: Admission::Ready,
             ..initializing.clone()
         };
         assert_eq!(
-            live_refresh_interval(&ready),
-            Some(LIVE_REFRESH_INTERVAL_MS)
+            live_refresh(&ready),
+            Some(LiveRefresh::Admission(LIVE_ADMISSION_PROBE_MS))
         );
+        ready.query.category = "XGXK".into();
+        assert_eq!(live_refresh(&ready), Some(LiveRefresh::Catalog));
 
         let closed = Snapshot {
             closed: true,
             ..ready
         };
         assert_eq!(
-            live_refresh_interval(&closed),
-            Some(LIVE_INITIALIZATION_PROBE_INTERVAL_MS)
+            live_refresh(&closed),
+            Some(LiveRefresh::Admission(LIVE_ADMISSION_PROBE_MS))
         );
 
         let restricted = Snapshot {
             admission: Admission::Restricted,
-            ..initializing.clone()
+            ..initializing
         };
         assert_eq!(
-            live_refresh_interval(&restricted),
-            Some(LIVE_INITIALIZATION_PROBE_INTERVAL_MS)
+            live_refresh(&restricted),
+            Some(LiveRefresh::Admission(LIVE_ADMISSION_PROBE_MS))
         );
     }
 }

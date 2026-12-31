@@ -3,8 +3,25 @@
 use super::{
     client::Client,
     protocol::{Error, Failure, Result},
+    session,
 };
-use std::sync::{Mutex, OnceLock};
+use std::{
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
+const DISCOVERY_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+
+struct Discovery {
+    running: bool,
+    finished_at: Option<Instant>,
+}
+
+static DISCOVERY: Mutex<Discovery> = Mutex::new(Discovery {
+    running: false,
+    finished_at: None,
+});
 #[derive(Clone, Default)]
 pub struct Contract {
     pub drop_path: Option<String>,
@@ -50,18 +67,38 @@ pub fn parse(source: &str) -> Contract {
     }
     result
 }
-pub fn discover(c: &Client) -> Result<()> {
-    if current().process_path.is_some() {
-        return Ok(());
+pub(super) fn warm(client: &Client) {
+    let mut discovery = DISCOVERY.lock().unwrap();
+    if current().process_path.is_some()
+        || discovery.running
+        || discovery
+            .finished_at
+            .is_some_and(|at| at.elapsed() < DISCOVERY_RETRY_INTERVAL)
+    {
+        return;
     }
+    discovery.running = true;
+    let client = client.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = discover(&client);
+        let mut discovery = DISCOVERY.lock().unwrap();
+        discovery.running = false;
+        discovery.finished_at = Some(Instant::now());
+    });
+}
+
+fn discover(c: &Client) -> Result<()> {
+    let jar = session::jar(&session::serialize(&c.jar)?)?;
+    let http = session::client(jar)?;
+    let deadline = Instant::now() + DISCOVERY_TIMEOUT;
     let entry = format!(
         "{}/xsxkapp/sys/xsxkapp/*default/grablessons.do",
         c.mode.origin()
     );
-    let response = c
-        .http
+    let response = http
         .get(&entry)
         .query(&[("token", &c.token)])
+        .timeout(DISCOVERY_TIMEOUT)
         .send()
         .map_err(|_| Error::new(Failure::Network, "无法读取官方选课页面"))?;
     if !response.status().is_success() {
@@ -82,7 +119,11 @@ pub fn discover(c: &Client) -> Result<()> {
         {
             continue;
         }
-        let Ok(response) = c.http.get(url).send() else {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let Ok(response) = http.get(url).timeout(remaining).send() else {
             continue;
         };
         if !response.status().is_success()
@@ -100,6 +141,9 @@ pub fn discover(c: &Client) -> Result<()> {
         }
         if found.process_path.is_some() {
             contract.process_path = found.process_path;
+        }
+        if contract.process_path.is_some() && contract.drop_path.is_some() {
+            break;
         }
     }
     Ok(())

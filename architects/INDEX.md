@@ -2,7 +2,7 @@
 
 选课大厅筛选见 `src/enrollment/CatalogFilters.tsx`，目录缓存和分页策略见 `src-tauri/crates/szu-enrollment/src/enrollment/{client,cache,live,catalog}.rs`；课程组 AI 排序和提示校验见 `src/enrollment/catalog-view.ts`。后端 `src-tauri/crates/szu-enrollment/src/enrollment/catalog.rs` 管理课程查询、屏蔽和外部排序，MCP 入口为 `src-tauri/src/mcp/features/enrollment.rs`；培养方案投影见 `src-tauri/crates/szu-enrollment/src/enrollment/academic.rs`，课程组与教学班评价的契约和工作区写回见同目录的 `catalog_reviews.rs` 与 `catalog.rs`。
 
-本科选课入口见 `src/enrollment/CatalogPage.tsx`。`course-groups.ts` 归并教学班，`CourseDetails.tsx` 展示课组与冲突，`EnrollmentChoice.tsx` 和 `VolunteerPlan.tsx` 处理普通选课与暂存。`SelectedPage.tsx` 经 enrollment index 路由传递课程类别和关键词以比较换班。Rust 的 `src-tauri/crates/szu-enrollment/src/enrollment/plan.rs` 负责志愿对账与跨轮队列，`live.rs` 负责可见页面刷新。
+本科选课入口见 `src/enrollment/CatalogPage.tsx`。`course-groups.ts` 归并教学班，`CourseDetails.tsx` 展示课组与冲突，`EnrollmentChoice.tsx` 和 `VolunteerPlan.tsx` 处理普通选课与暂存。`SelectedPage.tsx` 经 enrollment index 路由传递课程类别和关键词以比较换班。Rust 的 `src-tauri/crates/szu-enrollment/src/enrollment/plan.rs` 负责志愿对账与跨轮队列，`live.rs` 负责可见页面的目录刷新与独立准入复查，`contract.rs` 后台发现选退接口。
 选课页的 `src/enrollment/EnrollmentLayout.tsx` 注册菜单导航，`src/enrollment/TimetablePage.tsx` 提供独立课表及大厅只读试排，复用 `src/timetable/TimetableGrid.tsx`。按分钟定位、重叠分栏见 `src/timetable/TimetableGrid.tsx`，非标准排课解析见 `src/enrollment/model.ts`、`src/timetable/periods.ts` 和 `src-tauri/crates/szu-enrollment/src/enrollment/academic.rs`。
 
 验证码手动接管入口为 `src/enrollment/CaptchaInput.tsx` 和 `src/oj/OjCaptchaInput.tsx`。选课登录协作见 `src-tauri/crates/szu-enrollment/src/enrollment/peers.rs`，复用 `src-tauri/crates/szu-mesh/src/mesh/enrollment_peers.rs` 的账号内对等接口。选课后台重登与 OJ 缓存读取契约见 [backend.md](backend.md)，设备间会话边界见 [network.md](network.md)。

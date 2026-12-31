@@ -510,50 +510,71 @@ it("shows waitingForPeer inline and retries the current session flow", async () 
   await waitFor(() => expect(login).toBeEnabled());
   expect(sessionCalls).toBe(3);
 });
-it("keeps the live lease on login and returns when the channel restores a selectable session", async () => {
-  auth = "required";
-  snapshot.loggedIn = false;
-  snapshot.authentication = "expired";
-  const original = vi.mocked(invoke).getMockImplementation()!;
-  let enrollmentChannel:
-    | { onmessage: ((event: { type: string; data: Snapshot }) => void) | null }
-    | undefined;
-  vi.mocked(invoke).mockImplementation((name, args) => {
-    if (name === "subscribe_enrollment_state") {
-      enrollmentChannel = (
-        args as {
-          channel: { onmessage: ((event: { type: string; data: Snapshot }) => void) | null };
-        }
-      ).channel;
-      return Promise.resolve(undefined);
+it.each(["waitingForPeer", "checking"])(
+  "enters selection from the live lease while %s",
+  async (status) => {
+    auth = "required";
+    snapshot.loggedIn = false;
+    snapshot.authentication = "expired";
+    const original = vi.mocked(invoke).getMockImplementation()!;
+    let enrollmentChannel:
+      | { onmessage: ((event: { type: string; data: Snapshot }) => void) | null }
+      | undefined;
+    vi.mocked(invoke).mockImplementation((name, args) => {
+      if (name === "subscribe_enrollment_state") {
+        enrollmentChannel = (
+          args as {
+            channel: { onmessage: ((event: { type: string; data: Snapshot }) => void) | null };
+          }
+        ).channel;
+        return Promise.resolve(undefined);
+      }
+      if (
+        name === "enrollment_command" &&
+        ((args as Record<string, unknown>).action as { type: string }).type === "session"
+      ) {
+        actions.push({ type: "session" });
+        if (status === "checking") return new Promise(() => {});
+        return Promise.resolve({
+          status,
+          message: "正在等待其他设备返回会话",
+          snapshot: { ...snapshot, loggedIn: false, authentication: "expired" },
+        });
+      }
+      return original(name, args);
+    });
+    const router = mount("/study/enrollment/login?returnTo=/study/enrollment/selected");
+    await waitFor(() => expect(actions).toContainEqual({ type: "session" }));
+    if (status === "waitingForPeer") {
+      expect(await screen.findByText("正在等待其他设备返回会话")).toBeInTheDocument();
     }
-    if (
-      name === "enrollment_command" &&
-      ((args as Record<string, unknown>).action as { type: string }).type === "session"
-    ) {
-      actions.push({ type: "session" });
-      return Promise.resolve({
-        status: "waitingForPeer",
-        message: "正在等待其他设备返回会话",
-        snapshot: { ...snapshot, loggedIn: false, authentication: "expired" },
-      });
-    }
-    return original(name, args);
-  });
-  const router = mount("/study/enrollment/login?returnTo=/study/enrollment/selected");
-  expect(await screen.findByText("正在等待其他设备返回会话")).toBeInTheDocument();
-  await waitFor(() => expect(enrollmentChannel).toBeDefined());
-  await waitFor(() => expect(actions).toContainEqual({ type: "live", active: true }));
+    await waitFor(() => expect(enrollmentChannel).toBeDefined());
+    await waitFor(() => expect(actions).toContainEqual({ type: "live", active: true }));
 
-  await act(async () =>
-    enrollmentChannel?.onmessage?.({
-      type: "snapshot",
-      data: { ...snapshot, loggedIn: true, authentication: "authenticated", admission: "ready" },
-    }),
-  );
-  await waitFor(() => expect(router.state.location.pathname).toBe("/study/enrollment/selected"));
-  await waitFor(() => expect(screen.queryByText("正在等待其他设备返回会话")).toBeNull());
-});
+    await act(async () =>
+      enrollmentChannel?.onmessage?.({
+        type: "snapshot",
+        data: {
+          ...snapshot,
+          loggedIn: true,
+          authentication: "authenticated",
+          admission: "unchecked",
+        },
+      }),
+    );
+    expect(await screen.findByText("正在确认个人选课准入")).toBeInTheDocument();
+    expect(screen.queryByText("登录成功，当前暂不可选课")).toBeNull();
+
+    await act(async () =>
+      enrollmentChannel?.onmessage?.({
+        type: "snapshot",
+        data: { ...snapshot, loggedIn: true, authentication: "authenticated", admission: "ready" },
+      }),
+    );
+    await waitFor(() => expect(router.state.location.pathname).toBe("/study/enrollment/selected"));
+    await waitFor(() => expect(screen.queryByText("正在等待其他设备返回会话")).toBeNull());
+  },
+);
 it("clears the peer wait banner when a live session arrives and ignores late waiting", async () => {
   auth = "required";
   snapshot.loggedIn = false;
@@ -951,6 +972,7 @@ it("filters required classes and independently toggles AI sorting and prompts", 
   const c = snapshot.courses[2];
   c.nature = "必修";
   c.recommended = true;
+  c.note = "学校备注：本班需自带教材";
   snapshot.catalogPrefs = {
     scope: "current",
     muted: [],
@@ -966,12 +988,19 @@ it("filters required classes and independently toggles AI sorting and prompts", 
   const hints = screen.getByRole("button", { name: "AI 提示" });
   expect(hints).toHaveAttribute("aria-pressed");
   expect(first()).toContain("中国历史与文化");
-  expect(screen.getByText(/演示建议/)).toBeInTheDocument();
+  const hintCard = screen.getByRole("group", { name: "AI 提示" });
+  const schoolNote = screen.getByText("学校备注：本班需自带教材");
+  expect(hintCard.tagName).toBe("M-CARD");
+  expect(hintCard).toContainElement(screen.getByText("演示建议"));
+  expect(hintCard).not.toContainElement(schoolNote);
+  expect(hintCard).not.toContainElement(screen.getAllByText(c.schedule)[0]);
   fireEvent.click(sort);
   expect(first()).toContain(c.name);
   expect(screen.getByText(/演示建议/)).toBeInTheDocument();
   fireEvent.click(hints);
+  expect(screen.queryByRole("group", { name: "AI 提示" })).toBeNull();
   expect(screen.queryByText(/演示建议/)).toBeNull();
+  expect(schoolNote).toBeInTheDocument();
   expect(sort).toHaveAttribute("aria-pressed");
   fireEvent.click(sort);
   fireEvent.click(screen.getByRole("button", { name: "必修优先" }));
@@ -1049,7 +1078,12 @@ it("shows course and class research only for exact review targets", async () => 
   mount();
   expect(await screen.findByText("AI 课程评价 · GE001")).toBeInTheDocument();
   expect(screen.getByText("AI 课程评价 · GE999")).toBeInTheDocument();
-  expect(screen.getByText("AI 教学班评价 · GE001")).toBeInTheDocument();
+  const groupCard = screen.getByText("GE001 课程内容评价").closest("m-card");
+  const classCard = screen.getByText("AI 教学班评价 · GE001").closest("m-card");
+  expect(groupCard).toHaveAttribute("aria-label", "AI 提示");
+  expect(classCard).toHaveAttribute("aria-label", "AI 提示");
+  expect(classCard).not.toBe(groupCard);
+  expect(classCard).toContainElement(screen.getByText("当前教学班评价"));
   expect(screen.queryByText("不应显示的旧班评价")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "AI 提示" })).toHaveAttribute("aria-pressed");
   expect(screen.queryByRole("button", { name: "AI 排序" })).not.toBeInTheDocument();

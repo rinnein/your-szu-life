@@ -41,7 +41,7 @@ use std::{
         atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{Emitter, Listener, Manager};
 
@@ -53,6 +53,12 @@ const RESTART_RETRY_MAX_MS: i64 = 30_000;
 const LOGIN_CAPTCHA_ATTEMPTS: usize = 3;
 const LOGIN_CAPTCHA_RETRY_DELAY_MS: u64 = 300;
 const RESTART_WINDOW_MS: i64 = 10 * 60 * 1000;
+const RECENT_ADMISSION: Duration = Duration::from_secs(20);
+
+fn admission_is_recent(state: &Snapshot, checked_at: Option<Instant>, now: Instant) -> bool {
+    state.can_select()
+        && checked_at.is_some_and(|at| now.saturating_duration_since(at) < RECENT_ADMISSION)
+}
 
 fn restart_retry_delay_ms(attempt: u32) -> i64 {
     RESTART_RETRY_BASE_MS
@@ -254,6 +260,7 @@ pub struct Service {
     next_tick: AtomicI64,
     live_views: Mutex<HashMap<String, i64>>,
     next_live: AtomicI64,
+    admission_checked_at: Mutex<Option<Instant>>,
     resume_after_auth: ResumeAfterAuth,
     restart_attempt: AtomicU32,
     restart_retry_at: AtomicI64,
@@ -299,6 +306,7 @@ pub fn initialize(
         next_tick: AtomicI64::new(0),
         live_views: Mutex::new(HashMap::new()),
         next_live: AtomicI64::new(0),
+        admission_checked_at: Mutex::new(None),
         resume_after_auth: ResumeAfterAuth::default(),
         restart_attempt: AtomicU32::new(0),
         restart_retry_at: AtomicI64::new(0),
@@ -891,6 +899,9 @@ impl Service {
     }
     fn record_admission_error(&self, error: &Error) -> Result<()> {
         self.state.lock().unwrap().admission_failure(error);
+        if error.kind == Failure::Initializing {
+            self.schedule_admission_retry();
+        }
         if error.kind == Failure::AdmissionRestricted && self.snapshot().running {
             self.pause("当前选课准入受限，已暂停任务");
         }
@@ -1095,8 +1106,10 @@ impl Service {
         }
         let existing = self.client(false)?;
         if !existing.token.is_empty() {
-            match existing.context(&profile.student_id) {
-                Ok(_) => return self.refresh_context(&existing, &profile.student_id),
+            match existing.batch_info(&profile.student_id) {
+                Ok((context, info)) => {
+                    return self.apply_context(&existing, &profile.student_id, context, info);
+                }
                 Err(e) if e.kind == Failure::Session => {}
                 Err(e) if e.kind == Failure::AdmissionRestricted => {
                     self.record_admission_error(&e)?;
@@ -1163,6 +1176,14 @@ impl Service {
             "自动识别未成功，请手动点选验证码",
         ))
     }
+    fn has_recent_admission(&self, state: &Snapshot) -> bool {
+        admission_is_recent(
+            state,
+            *self.admission_checked_at.lock().unwrap(),
+            Instant::now(),
+        )
+    }
+
     fn refresh_context(&self, c: &client::Client, student: &str) -> Result<()> {
         // Login is already saved even if the school is still initializing.
         let (active_context, active_info) = match c.batch_info(student) {
@@ -1187,12 +1208,6 @@ impl Service {
         active_info: Value,
     ) -> Result<()> {
         let active_student_campus = campus::student_campus_from_entry(&active_info);
-        {
-            let mut state = self.state.lock().unwrap();
-            state.authenticated();
-            state.admission = Admission::Ready;
-            state.admission_message.clear();
-        }
         let old = self.snapshot();
         let manual_options = if old.manual_batch
             && old.context.student == student
@@ -1305,10 +1320,14 @@ impl Service {
         s.batch_name = batch_name;
         s.deadline = deadline;
         s.message.clear();
+        s.authenticated();
+        s.admission = Admission::Ready;
+        s.admission_message.clear();
         drop(s);
-        let _ = contract::discover(c);
         self.persist()?;
+        *self.admission_checked_at.lock().unwrap() = Some(Instant::now());
         self.publish();
+        contract::warm(c);
         Ok(())
     }
     fn reconcile(&self, c: &client::Client) -> Result<()> {
@@ -1846,6 +1865,10 @@ impl Service {
             | Action::BatchInfo { .. }
             | Action::OnlineUsers { .. } => unreachable!(),
             Action::Session => {
+                let state = self.snapshot();
+                if self.has_recent_admission(&state) {
+                    return Ok(json!({"status":"ready","message":"","snapshot":state}));
+                }
                 let peer = self.reuse_peer_session(&profile.student_id)?;
                 if !matches!(peer, peers::PeerReuse::Reused) {
                     let c = self.client(false)?;

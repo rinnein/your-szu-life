@@ -157,6 +157,27 @@ fn historical_manual_batches_skip_selected_result_reconciliation() {
 }
 
 #[test]
+fn only_recent_verified_admission_can_skip_a_duplicate_check() {
+    let now = std::time::Instant::now();
+    let mut state = Snapshot {
+        authentication: Authentication::Authenticated,
+        admission: Admission::Ready,
+        ..Default::default()
+    };
+    assert!(super::admission_is_recent(&state, Some(now), now));
+    assert!(!super::admission_is_recent(&state, None, now));
+    assert!(!super::admission_is_recent(
+        &state,
+        Some(now),
+        now + super::RECENT_ADMISSION,
+    ));
+    state.admission = Admission::Unchecked;
+    assert!(!super::admission_is_recent(&state, Some(now), now));
+    state.admission = Admission::Restricted;
+    assert!(!super::admission_is_recent(&state, Some(now), now));
+}
+
+#[test]
 fn resume_after_auth_is_bound_to_its_account() {
     let resume = super::ResumeAfterAuth::default();
     resume.mark("student-a");

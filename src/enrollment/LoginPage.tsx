@@ -113,16 +113,16 @@ export default function LoginPage() {
     if (canSelect(value)) returnToEnrollment();
   };
   useEffect(() => {
-    if (sessionCheck.status === "checking" || s === checkedSnapshot.current) return;
-    if (!hasAuthenticatedSession(s)) return;
-    checkedSnapshot.current = s;
-    sessionAttempt.current += 1;
+    if (cacheOnly || s === checkedSnapshot.current || !hasAuthenticatedSession(s)) return;
     if (canSelect(s)) {
       returnToEnrollment();
       return;
     }
+    if (sessionCheck.status === "checking") return;
+    checkedSnapshot.current = s;
+    sessionAttempt.current += 1;
     setSessionCheck({ status: "complete" });
-  }, [s, sessionCheck.status, returnToEnrollment]);
+  }, [cacheOnly, s, sessionCheck.status, returnToEnrollment]);
   useEffect(() => {
     setShowCaptcha(false);
     setOcrRequired(false);
@@ -165,6 +165,7 @@ export default function LoginPage() {
   const accessModesReady =
     sessionCheck.status === "complete" && !showCaptcha && !loginConfirmed && !loginConfirmationOpen;
   const canChooseAccessMode = accessModesReady || sessionCheck.status === "waitingForPeer";
+  const confirmingAdmission = s?.admission === "unchecked" || s?.admission === "initializing";
   if (cacheOnly)
     return (
       <PageShell>
@@ -245,10 +246,15 @@ export default function LoginPage() {
               </>
             )}
             {s?.loggedIn && !canSelect(s) && (
-              <Banner status="warning">
-                <Banner.Title>登录成功，当前暂不可选课</Banner.Title>
+              <Banner status={confirmingAdmission ? "info" : "warning"}>
+                <Banner.Title>
+                  {confirmingAdmission ? "正在确认个人选课准入" : "登录成功，当前暂不可选课"}
+                </Banner.Title>
                 <Banner.Description>
-                  {s.admissionMessage || "正在确认当前批次准入状态"}
+                  {s.admissionMessage ||
+                    (confirmingAdmission
+                      ? "已登录，正在核验当前批次的个人准入。"
+                      : "暂时无法确认当前批次准入状态")}
                 </Banner.Description>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Button

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearch } from "@tanstack/react-router";
 import { createPortal } from "react-dom";
 import { Schedule } from "./TimetablePage";
@@ -50,14 +50,39 @@ function safeResearchUrl(value: string) {
   }
 }
 
+function AiHintCard({
+  children,
+  className,
+  color,
+}: {
+  children: ReactNode;
+  className?: string;
+  color?: keyof typeof markColors | null;
+}) {
+  return (
+    <Card variant="filled" role="group" aria-label="AI 提示" className={className}>
+      <div className="grid min-w-0 gap-2 text-sm [overflow-wrap:anywhere]">
+        <strong
+          className={
+            color ? `w-fit rounded-inner border px-2 py-0.5 ${markColors[color]}` : "text-primary"
+          }
+        >
+          AI 提示
+        </strong>
+        {children}
+      </div>
+    </Card>
+  );
+}
+
 function ResearchReviewBlock({ title, review }: { title: string; review: ResearchReview }) {
   const sources = review.sources.flatMap((source) => {
     const url = safeResearchUrl(source.url);
     return url ? [{ ...source, url }] : [];
   });
   return (
-    <section className="grid gap-1 rounded-inner bg-surface-container-low p-2 text-xs">
-      <strong className="text-primary">{title}</strong>
+    <section className="grid gap-1 text-xs">
+      <strong>{title}</strong>
       <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{review.summary}</p>
       {review.insufficientEvidence && <p className="text-warning">资料有限，结论尚待核实。</p>}
       {sources.length > 0 && (
@@ -378,9 +403,10 @@ export default function CatalogPage() {
         {groups.map(({ classes: group, muted, required: isRequired }) => {
           const c = group[0];
           const codes = [...new Set(group.map((x) => x.code).filter(Boolean))];
-          const groupReviewCodes = codes.filter((code) => {
+          const groupReviews = codes.flatMap((code) => {
             const course = group.find((x) => x.code === code);
-            return !!course && !!courseResearchReviews(s, course).groupReview;
+            const review = course && courseResearchReviews(s, course).groupReview;
+            return review ? [{ code, review }] : [];
           });
           const classReviewCount = group.filter(
             (course) => !!courseResearchReviews(s, course).classReview,
@@ -447,9 +473,9 @@ export default function CatalogPage() {
                       ))}
                     {" · "}
                     {classes.length}/{group.length} 班
-                    {groupReviewCodes.length > 0 && (
+                    {groupReviews.length > 0 && (
                       <span className="text-primary">
-                        AI 课程评价 · {groupReviewCodes.join(" / ")}
+                        AI 课程评价 · {groupReviews.map(({ code }) => code).join(" / ")}
                       </span>
                     )}
                     {classReviewCount > 0 && (
@@ -465,20 +491,17 @@ export default function CatalogPage() {
                   >
                     培养方案
                   </Button>
-                  {display.notes &&
-                    groupReviewCodes.map((code) => {
-                      const reviewedCourse = group.find((course) => course.code === code);
-                      const review = reviewedCourse
-                        ? courseResearchReviews(s, reviewedCourse).groupReview
-                        : undefined;
-                      return review ? (
+                  {display.notes && groupReviews.length > 0 && (
+                    <AiHintCard>
+                      {groupReviews.map(({ code, review }) => (
                         <ResearchReviewBlock
                           key={code}
                           title={`AI 课程评价 · ${code}`}
                           review={review}
                         />
-                      ) : null;
-                    })}
+                      ))}
+                    </AiHintCard>
+                  )}
                 </div>
                 {!classes.length && (
                   <p className="px-2 py-3 text-muted">本组教学班的一志愿人数均已满。</p>
@@ -498,6 +521,8 @@ export default function CatalogPage() {
                   const dim = pre && laterRank && saturated(x) && (!rank || rank > 1);
                   const clash = hasConflict(x);
                   const mark = marks.get(x.id);
+                  const note = mark?.note;
+                  const color = mark?.color;
                   const { classReview } = courseResearchReviews(s, x);
                   return (
                     <div
@@ -522,19 +547,6 @@ export default function CatalogPage() {
                       >
                         <p>{x.schedule || "时间地点待定"}</p>
                         <CourseCampusWarning course={x} studentCampus={s?.studentCampus} />
-                        {display.notes && mark && (mark.note || mark.color) && (
-                          <p
-                            className={`mt-1 rounded-md border-l-4 p-2 text-xs [overflow-wrap:anywhere] ${mark.color ? markColors[mark.color] : "border-primary bg-accent-soft"}`}
-                          >
-                            <strong>AI 提示</strong> {mark.note}
-                          </p>
-                        )}
-                        {display.notes && classReview && (
-                          <ResearchReviewBlock
-                            title={`AI 教学班评价 · ${x.code}`}
-                            review={classReview}
-                          />
-                        )}
                         {x.note && <p className="text-sm text-muted">{x.note}</p>}
                         {x.hasTest && <p className="text-xs text-muted">关联实验班</p>}
                         {clash && (
@@ -612,6 +624,17 @@ export default function CatalogPage() {
                           <LuPin />
                         </Button>
                       </div>
+                      {display.notes && (note || color || classReview) && (
+                        <AiHintCard className="order-last col-span-full" color={color}>
+                          {note && <p className="whitespace-pre-wrap">{note}</p>}
+                          {classReview && (
+                            <ResearchReviewBlock
+                              title={`AI 教学班评价 · ${x.code}`}
+                              review={classReview}
+                            />
+                          )}
+                        </AiHintCard>
+                      )}
                     </div>
                   );
                 })}
