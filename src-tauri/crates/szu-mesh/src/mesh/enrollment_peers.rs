@@ -67,8 +67,14 @@ struct OfferPayload {
 
 enum PeerFetch {
     Offer(PeerOffer),
-    SyncDisabled,
+    NotParticipating,
     Incomplete,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OfferFailure {
+    NoResponse,
+    Unverified,
 }
 
 pub(super) fn register(app: &tauri::AppHandle) {
@@ -277,7 +283,7 @@ async fn fetch_peer_sessions(app: &tauri::AppHandle, student: &str) -> Option<Pe
         .timeout(REQUEST_TIMEOUT)
         .build()
     else {
-        return Some(unavailable_sessions(&store, student));
+        return Some(incomplete_sessions(&store));
     };
     let Ok(Some(self_info)) = tokio::time::timeout(REQUEST_TIMEOUT, node.self_info()).await else {
         return Some(unavailable_sessions(&store, student));
@@ -285,35 +291,16 @@ async fn fetch_peer_sessions(app: &tauri::AppHandle, student: &str) -> Option<Pe
     let Ok(routes) = tokio::time::timeout(REQUEST_TIMEOUT, node.peers()).await else {
         return Some(unavailable_sessions(&store, student));
     };
-    let remote_peers: Vec<_> = routes
+    store.reset_enrollment_discovery();
+    let mut seen = HashSet::new();
+    let peer_ips: Vec<_> = routes
         .into_iter()
         .filter(|peer| peer.peer_id != self_info.peer_id)
+        .filter_map(|peer| peer.ipv4)
+        .filter(|ip| Some(*ip) != self_info.ipv4 && seen.insert(*ip))
         .collect();
-    let mut seen = HashSet::new();
     let mut peers = Vec::new();
-    let mut peer_ips = Vec::new();
     let mut complete = true;
-    for peer in &remote_peers {
-        match peer.ipv4.filter(|ip| seen.insert(*ip)) {
-            Some(ip) => peer_ips.push(ip),
-            None => complete = false,
-        }
-    }
-
-    let devices = store.devices();
-    let unresolved_device = has_unresolved_device(&devices, &seen);
-    let generation = store.identity_generation.load(Ordering::Acquire);
-    let empty_discovery_settled = store.enrollment_discovery_settled(
-        generation,
-        !remote_peers.is_empty() || unresolved_device,
-        DISCOVERY_SETTLE,
-    );
-    if remote_peers.is_empty() && !unresolved_device && !empty_discovery_settled {
-        complete = false;
-    }
-    if unresolved_device {
-        complete = false;
-    }
 
     for batch in peer_ips.chunks(MAX_PEER_CONCURRENCY) {
         let mut tasks = tokio::task::JoinSet::new();
@@ -342,7 +329,7 @@ async fn fetch_peer_sessions(app: &tauri::AppHandle, student: &str) -> Option<Pe
         while let Some(result) = tasks.join_next().await {
             match result {
                 Ok(PeerFetch::Offer(offer)) => peers.push(offer),
-                Ok(PeerFetch::SyncDisabled) => {}
+                Ok(PeerFetch::NotParticipating) => {}
                 Ok(PeerFetch::Incomplete) | Err(_) => complete = false,
             }
         }
@@ -378,32 +365,11 @@ async fn fetch_peer_sessions(app: &tauri::AppHandle, student: &str) -> Option<Pe
 
 const DISCOVERY_SETTLE: Duration = Duration::from_secs(15);
 
-fn has_unresolved_device(
-    devices: &[super::devices::MeshDeviceView],
-    peer_ips: &HashSet<Ipv4Addr>,
-) -> bool {
-    devices.iter().any(|device| {
-        if device.is_self || (device.reachable && !device.sync_enabled) {
-            return false;
-        }
-        if device
-            .overlay_ip
-            .as_deref()
-            .and_then(|ip| ip.parse::<Ipv4Addr>().ok())
-            .is_some_and(|ip| peer_ips.contains(&ip))
-        {
-            return false;
-        }
-        true
-    })
-}
-
 fn unavailable_sessions(store: &MeshStore, student: &str) -> PeerSessions {
-    let known_peer = store.devices().iter().any(|device| {
-        !device.is_self
-            && device.overlay_ip.is_some()
-            && !(device.reachable && !device.sync_enabled)
-    });
+    let known_peer = store
+        .devices()
+        .iter()
+        .any(|device| !device.is_self && device.reachable && device.sync_enabled);
     let running = store.running();
     let identity_matches = store.enrollment_student_matches(student);
     let must_wait = known_peer || (running && identity_matches != Some(true));
@@ -443,19 +409,30 @@ async fn fetch_peer(
     let Some(port) = store.bridge_port(node, peer_ip) else {
         return PeerFetch::Incomplete;
     };
-    match fetch_offer(client, port, token, key, student).await {
-        Some(payload) if !valid_peer_device_id(&payload.device_id, local_device_id) => {
+    classify_peer_fetch(
+        fetch_offer(client, port, token, key, student).await,
+        local_device_id,
+    )
+}
+
+fn classify_peer_fetch(
+    result: Result<OfferPayload, OfferFailure>,
+    local_device_id: &str,
+) -> PeerFetch {
+    match result {
+        Ok(payload) if !valid_peer_device_id(&payload.device_id, local_device_id) => {
             PeerFetch::Incomplete
         }
-        Some(payload) if !payload.sync_enabled => PeerFetch::SyncDisabled,
-        Some(payload) => match payload.offer {
+        Ok(payload) if !payload.sync_enabled => PeerFetch::NotParticipating,
+        Ok(payload) => match payload.offer {
             Some(offer) => PeerFetch::Offer(PeerOffer {
                 device_id: payload.device_id,
                 offer,
             }),
             None => PeerFetch::Incomplete,
         },
-        None => PeerFetch::Incomplete,
+        Err(OfferFailure::NoResponse) => PeerFetch::NotParticipating,
+        Err(OfferFailure::Unverified) => PeerFetch::Incomplete,
     }
 }
 
@@ -469,7 +446,7 @@ async fn fetch_offer(
     token: &str,
     key: &[u8; 32],
     student: &str,
-) -> Option<OfferPayload> {
+) -> Result<OfferPayload, OfferFailure> {
     let mut request_nonce = [0; 16];
     rand::rng().fill_bytes(&mut request_nonce);
     let envelope = seal(
@@ -480,10 +457,10 @@ async fn fetch_offer(
             student: student.to_owned(),
         },
     )
-    .ok()?;
-    let body = serde_json::to_vec(&envelope).ok()?;
+    .map_err(|_| OfferFailure::Unverified)?;
+    let body = serde_json::to_vec(&envelope).map_err(|_| OfferFailure::Unverified)?;
     if body.len() > MAX_OFFER_BODY_BYTES {
-        return None;
+        return Err(OfferFailure::Unverified);
     }
     let response = client
         .post(format!("http://127.0.0.1:{port}{OFFER_PATH}"))
@@ -492,13 +469,23 @@ async fn fetch_offer(
         .body(body)
         .send()
         .await
-        .ok()?;
+        .map_err(|error| {
+            if error.is_connect() || error.is_timeout() || error.is_request() {
+                OfferFailure::NoResponse
+            } else {
+                OfferFailure::Unverified
+            }
+        })?;
     if !response.status().is_success() {
-        return None;
+        return Err(OfferFailure::Unverified);
     }
-    let body = read_limited(response, MAX_OFFER_BODY_BYTES).await?;
-    let envelope = serde_json::from_slice::<EncryptedEnvelope>(&body).ok()?;
-    open::<OfferPayload>(key, envelope, &request_nonce, RESPONSE_AAD).ok()
+    let body = read_limited(response, MAX_OFFER_BODY_BYTES)
+        .await
+        .ok_or(OfferFailure::Unverified)?;
+    let envelope =
+        serde_json::from_slice::<EncryptedEnvelope>(&body).map_err(|_| OfferFailure::Unverified)?;
+    open::<OfferPayload>(key, envelope, &request_nonce, RESPONSE_AAD)
+        .map_err(|_| OfferFailure::Unverified)
 }
 
 async fn read_limited(mut response: reqwest::Response, limit: usize) -> Option<Bytes> {
@@ -658,40 +645,48 @@ mod tests {
         assert!(!valid_peer_device_id("local", "local"));
     }
 
-    #[test]
-    fn unknown_or_unresolved_mesh_devices_prevent_empty_discovery() {
-        let mut device = super::super::devices::MeshDeviceView {
-            device_id: "peer".into(),
-            name: "peer".into(),
-            platform: "test".into(),
-            app_version: "test".into(),
-            overlay_ip: Some("10.0.0.2".into()),
-            is_self: false,
-            reachable: false,
-            latency_ms: None,
-            sync_enabled: false,
-            campus_access: false,
-            campus_reachable: false,
-            on_campus: false,
-            region: String::new(),
-            network_state: String::new(),
-            ssid: None,
-        };
-        let empty = HashSet::new();
-        assert!(has_unresolved_device(&[device.clone()], &empty));
+    #[tokio::test]
+    async fn stale_route_timeout_does_not_count_as_an_online_peer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let client = szu_core::netproxy::overlay_client_builder()
+            .timeout(Duration::from_millis(100))
+            .build()
+            .unwrap();
+        let result = fetch_offer(&client, port, "test", &[1; 32], "student").await;
+        task.abort();
+        assert!(matches!(result, Err(OfferFailure::NoResponse)));
+        assert!(matches!(
+            classify_peer_fetch(result, "local"),
+            PeerFetch::NotParticipating
+        ));
+    }
 
-        device.reachable = true;
-        device.sync_enabled = true;
-        device.overlay_ip = None;
-        assert!(has_unresolved_device(&[device.clone()], &empty));
-
-        device.sync_enabled = false;
-        assert!(!has_unresolved_device(&[device.clone()], &empty));
-
-        device.reachable = false;
-        device.sync_enabled = true;
-        device.overlay_ip = Some("10.0.0.2".into());
-        let current_route = HashSet::from(["10.0.0.2".parse().unwrap()]);
-        assert!(!has_unresolved_device(&[device], &current_route));
+    #[tokio::test]
+    async fn responding_peer_with_unverified_offer_still_blocks_login() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let router = axum::Router::new().route(
+                OFFER_PATH,
+                axum::routing::post(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+            );
+            axum::serve(listener, router).await.unwrap();
+        });
+        let client = szu_core::netproxy::overlay_client_builder()
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .unwrap();
+        let result = fetch_offer(&client, port, "test", &[1; 32], "student").await;
+        task.abort();
+        assert!(matches!(result, Err(OfferFailure::Unverified)));
+        assert!(matches!(
+            classify_peer_fetch(result, "local"),
+            PeerFetch::Incomplete
+        ));
     }
 }

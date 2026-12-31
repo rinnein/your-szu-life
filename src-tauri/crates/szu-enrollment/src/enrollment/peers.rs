@@ -400,6 +400,17 @@ mod tests {
     }
 
     #[test]
+    fn complete_discovery_without_online_peers_allows_local_login() {
+        let sessions = PeerSessions {
+            device_id: "local".into(),
+            peers: Vec::new(),
+            complete: true,
+        };
+        assert!(can_create_login(&sessions, false));
+        assert!(can_create_login(&sessions, true));
+    }
+
+    #[test]
     fn incomplete_discovery_or_other_login_prevents_new_login() {
         assert!(!can_create_login(
             &peers("a", false, "b", false, false),
