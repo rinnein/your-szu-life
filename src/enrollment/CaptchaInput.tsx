@@ -26,6 +26,7 @@ const paint = () =>
   new Promise<void>((resolve) =>
     requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
   );
+const MAX_AUTO_ATTEMPTS = 3;
 export default function CaptchaInput({
   onAuthenticated,
   onModelRequired,
@@ -47,6 +48,9 @@ export default function CaptchaInput({
   const revision = useRef(0);
   const flow = useRef(crypto.randomUUID());
   const alive = useRef(true);
+  const manualPoints = useRef(false);
+  const autoAttempts = useRef(0);
+  const autoExhausted = useRef(false);
   const notify = useRef(onAuthenticated);
   notify.current = onAuthenticated;
   const update = (patch: Partial<View>) => {
@@ -79,6 +83,8 @@ export default function CaptchaInput({
     return false;
   };
   const prepare = async (r: number, automatic: boolean) => {
+    manualPoints.current = false;
+    autoExhausted.current = false;
     update({
       phase: "loading",
       id: undefined,
@@ -108,21 +114,23 @@ export default function CaptchaInput({
     await paint();
     return valid(r);
   };
-  const submit = async (r: number) => {
+  const submit = async (r: number, automatic: boolean) => {
     if (
       !valid(r) ||
       !current.current.id ||
       current.current.points.length !== 4 ||
       current.current.phase === "submitting"
     )
-      return;
+      return "stop";
     update({ phase: "submitting", message: "正在提交登录" });
     const reply = await request("captchaSubmit", r, {
       challengeId: current.current.id,
       points: current.current.points,
     });
-    if (!valid(r)) return;
-    if (authenticated(reply)) return;
+    if (!valid(r)) return "stop";
+    if (authenticated(reply)) return "stop";
+    if (reply?.status === "rejected" && automatic && autoAttempts.current < MAX_AUTO_ATTEMPTS)
+      return "retry";
     update({
       id: undefined,
       image: undefined,
@@ -133,9 +141,15 @@ export default function CaptchaInput({
           ? "验证码未通过，请点击「换一张」后重新点选"
           : (reply?.message ?? "本次登录未完成，请重新检查登录状态"),
     });
+    return "stop";
   };
   const automate = async (r: number, needsImage: boolean) => {
-    if (needsImage && !(await prepare(r, true))) return;
+    if (needsImage) {
+      autoAttempts.current += 1;
+      if (!(await prepare(r, true))) return;
+    } else {
+      autoAttempts.current += 1;
+    }
     while (valid(r) && current.current.id) {
       update({ phase: "auto", message: "正在自动识别，点击图片即可接管" });
       const id = current.current.id;
@@ -147,6 +161,7 @@ export default function CaptchaInput({
         update({ phase: "manual", message: "请先安装本地 OCR 模型" });
         return;
       }
+      let retry = false;
       if (
         reply?.status === "point" &&
         reply.challengeId === id &&
@@ -156,8 +171,18 @@ export default function CaptchaInput({
       ) {
         if (current.current.points.length !== accepted.length) return;
         update({ points: [...accepted, reply.point] });
-        if (current.current.points.length === 4) return submit(r);
-        await paint();
+        if (current.current.points.length === 4) {
+          retry = (await submit(r, true)) === "retry";
+          if (!retry) return;
+        } else {
+          await paint();
+          continue;
+        }
+      } else if (
+        (reply?.status === "structural" || reply?.status === "uncertain") &&
+        !manualPoints.current
+      ) {
+        retry = true;
       } else {
         update({
           phase: "manual",
@@ -167,11 +192,28 @@ export default function CaptchaInput({
         });
         return;
       }
+      if (retry) {
+        if (autoAttempts.current >= MAX_AUTO_ATTEMPTS) {
+          autoExhausted.current = true;
+          update({
+            phase: "manual",
+            message: accepted.length
+              ? "已保留标记，请继续点选剩余的字"
+              : "自动识别未完成，请手动点选",
+          });
+          return;
+        }
+        update({ phase: "auto", message: "自动识别未完成，正在更换验证码重试" });
+        autoAttempts.current += 1;
+        if (!(await prepare(r, true))) return;
+      }
     }
   };
   useEffect(() => {
     alive.current = true;
     const r = ++revision.current;
+    autoAttempts.current = 0;
+    manualPoints.current = false;
     void automate(r, true);
     return () => {
       alive.current = false;
@@ -207,10 +249,11 @@ export default function CaptchaInput({
               Math.min(249, Math.max(0, Math.floor(((e.clientX - box.left) * 250) / box.width))),
               Math.min(79, Math.max(0, Math.floor(((e.clientY - box.top) * 80) / box.height))),
             ];
+            manualPoints.current = true;
             update({ phase: "manual", message: "手动点选：满四个点后自动登录" });
             if (current.current.points.some((p) => p[0] === point[0] && p[1] === point[1])) return;
             update({ points: [...current.current.points, point] });
-            if (current.current.points.length === 4) void submit(r);
+            if (current.current.points.length === 4) void submit(r, false);
           }}
         >
           <img
@@ -246,8 +289,11 @@ export default function CaptchaInput({
           disabled={locked || !view.id || view.phase === "auto"}
           onClick={() => {
             const r = cancel();
+            const fresh = current.current.points.length === 0 && autoExhausted.current;
+            if (current.current.points.length === 0) manualPoints.current = false;
+            autoAttempts.current = 0;
             update({ phase: "auto" });
-            void automate(r, false);
+            void automate(r, fresh);
           }}
         >
           自动识别
@@ -259,8 +305,10 @@ export default function CaptchaInput({
             disabled={locked}
             onClick={() => {
               cancel();
+              const points = current.current.points.slice(0, -1);
+              if (points.length === 0) manualPoints.current = false;
               update({
-                points: current.current.points.slice(0, -1),
+                points,
                 phase: "manual",
                 message: "已撤销上一点，请继续点选",
               });
@@ -275,6 +323,8 @@ export default function CaptchaInput({
           disabled={locked || !view.id}
           onClick={() => {
             cancel();
+            manualPoints.current = false;
+            autoAttempts.current = 0;
             update({ points: [], phase: "manual", message: "按顶部顺序点选四个字" });
           }}
         >
@@ -286,6 +336,8 @@ export default function CaptchaInput({
           disabled={locked}
           onClick={() => {
             const r = cancel();
+            manualPoints.current = false;
+            autoAttempts.current = 0;
             void prepare(r, false);
           }}
         >

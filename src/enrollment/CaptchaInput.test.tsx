@@ -135,22 +135,28 @@ it("clears points on replacement and does not resume automatically", async () =>
   expect(requests).toHaveLength(2);
   expect(imageId).toBe(2);
 });
-it.each(["structural", "uncertain"])("keeps the same challenge on %s", async (status) => {
-  const original = run.getMockImplementation()!;
-  run.mockImplementation((a) =>
-    a.type === "captchaPoint" ? Promise.resolve({ status }) : original(a),
-  );
-  render(<CaptchaInput onAuthenticated={done} />);
-  await screen.findByText("自动识别未完成，请手动点选");
-  expect(imageId).toBe(1);
-  click(55);
-  expect(points()).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "撤销上一点" }));
-  expect(points()).toHaveLength(0);
-  expect(imageId).toBe(1);
-  expect(screen.getByRole("button", { name: "点选验证码" })).toBeEnabled();
-  expect(submits()).toHaveLength(0);
-});
+it.each(["structural", "uncertain"])(
+  "automatically replaces the challenge on %s up to the bounded limit",
+  async (status) => {
+    const original = run.getMockImplementation()!;
+    run.mockImplementation((a) =>
+      a.type === "captchaPoint" ? Promise.resolve({ status }) : original(a),
+    );
+    render(<CaptchaInput onAuthenticated={done} />);
+    await screen.findByText("自动识别未完成，请手动点选");
+    expect(imageId).toBe(3);
+    fireEvent.click(screen.getByRole("button", { name: "自动识别" }));
+    await waitFor(() => expect(imageId).toBe(6));
+    await screen.findByText("自动识别未完成，请手动点选");
+    click(55);
+    expect(points()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "撤销上一点" }));
+    expect(points()).toHaveLength(0);
+    expect(imageId).toBe(6);
+    expect(screen.getByRole("button", { name: "点选验证码" })).toBeEnabled();
+    expect(submits()).toHaveLength(0);
+  },
+);
 it("discards a reply after unmount instead of submitting", async () => {
   const view = render(<CaptchaInput onAuthenticated={done} />);
   await waitFor(() => expect(requests).toHaveLength(1));
@@ -194,11 +200,13 @@ it("does not retry a network failure or password rejection", async () => {
   expect(done).not.toHaveBeenCalled();
 });
 
-it("hands the same image and prior marks to the user on uncertainty", async () => {
+it("hands the same image and manual marks to the user on uncertainty", async () => {
   render(<CaptchaInput onAuthenticated={done} />);
   await waitFor(() => expect(requests).toHaveLength(1));
-  await resolvePoint(0);
+  click(150);
+  fireEvent.click(screen.getByRole("button", { name: "自动识别" }));
   await waitFor(() => expect(requests).toHaveLength(2));
+  expect(requests[1].action.points).toEqual([[150, 50]]);
   await act(async () => requests[1].resolve({ status: "uncertain" }));
   await screen.findByText("已保留标记，请继续点选剩余的字");
   expect(points()).toHaveLength(1);

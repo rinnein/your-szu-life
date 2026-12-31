@@ -6,7 +6,7 @@ TJKC、FANKC、TYKC 全量逐页拉取并缓存，按 totalCount 或末页判断
 
 本科选课复用 `enrollment_command`。`saveDraft`、`discardDraft`、`applyDraft`、`selectOnce` 校验工作区 context。`volunteerRanks` 读取可用志愿位。`live` 按窗口标签登记可见性，通过已有 Channel 广播 Snapshot；准入初始化时保留低频批次探测。`plan` 随工作区 JSON 保存，旧快照按默认值读取。志愿比较包含关联实验班编号；异步拒绝仅在单个已受理请求可归属时解锁。手动历史批次只读，且不使用仅按学号返回的学校选课结果覆盖历史工作区；未决任务保留在历史工作区，但不阻止离开该只读批次。所有写入和草稿删除都受只读守卫约束。协议、固定志愿位和跨轮承接在 `cargo test -p szu-enrollment --manifest-path src-tauri/Cargo.toml` 验证。
 
-选课后台重登遇到验证码识别失败或提交拒绝时暂停任务，手动验证成功后可恢复。选课与 OJ 的 OCR 均对同一张图片多轮尝试变换与概率匹配，不因单次识别失败自动刷新挑战。OJ 的 `get_oj_captcha` 在 `refresh=false` 时只读缓存，缺失返回 `null`，`refresh=true` 时从站点获取新图。验证码提交消费令牌，失败后不请求替代挑战。OJ 等待手填验证码时，提醒扫描只处理缓存。
+选课后台重登遇到验证码识别失败或提交拒绝时暂停任务，手动验证成功后可恢复。选课与 OJ 的 OCR 均对同一张图片多轮尝试变换与概率匹配，不因单次识别失败自动刷新挑战；选课自动登录在同图策略耗尽后最多更换三次验证码重试。OJ 的 `get_oj_captcha` 在 `refresh=false` 时只读缓存，缺失返回 `null`，`refresh=true` 时从站点获取新图。验证码提交消费令牌，失败后不请求替代挑战。OJ 等待手填验证码时，提醒扫描只处理缓存。
 
 本科 eHall 学期课表保留第 14 节之后的排课。可选的 `SemesterCourse.clock` 是从 `KSSJ/JSSJ` 解析的本地起止分钟对，旧缓存缺省。仅有时刻时节次可以为 0。
 

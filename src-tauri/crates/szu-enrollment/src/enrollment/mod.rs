@@ -49,6 +49,8 @@ const PENDING_TIMEOUT_MS: i64 = 60_000;
 const ACADEMIC_RECALCULATION_TIMEOUT_MS: i64 = 180_000;
 const RESTART_RETRY_BASE_MS: i64 = 10_000;
 const RESTART_RETRY_MAX_MS: i64 = 30_000;
+const LOGIN_CAPTCHA_ATTEMPTS: usize = 3;
+const LOGIN_CAPTCHA_RETRY_DELAY_MS: u64 = 300;
 const RESTART_WINDOW_MS: i64 = 10 * 60 * 1000;
 
 fn restart_retry_delay_ms(attempt: u32) -> i64 {
@@ -1060,25 +1062,55 @@ impl Service {
                 Err(e) => return Err(e),
             }
         }
-        self.message("正在识别验证码并登录");
-        let mut c = self.client(true)?;
-        let (token, bytes) = c.captcha()?;
-        let points = captcha::recognize(&bytes).map_err(|_| {
-            Error::new(Failure::CaptchaRequired, "自动识别未成功，请手动点选验证码")
-        })?;
-        c.login(&profile.student_id, &profile.password, &token, &points)
-            .map_err(|e| {
-                if e.kind == Failure::Business
-                    && ["验证码", "校验码", "verifyCode", "vcode"]
-                        .iter()
-                        .any(|part| e.message.contains(part))
-                {
-                    return Error::new(Failure::CaptchaRequired, "验证码未通过，请手动点选验证码");
+        for attempt in 1..=LOGIN_CAPTCHA_ATTEMPTS {
+            self.message(if attempt == 1 {
+                "正在识别验证码并登录"
+            } else {
+                "验证码识别未成功，正在更换验证码重试"
+            });
+            let mut c = self.client(true)?;
+            let (token, bytes) = c.captcha()?;
+            let points = match captcha::recognize(&bytes) {
+                Ok(points) => points,
+                Err(error) => {
+                    if error == captcha::RecognitionError::ModelMissing
+                        || attempt == LOGIN_CAPTCHA_ATTEMPTS
+                    {
+                        return Err(Error::new(
+                            Failure::CaptchaRequired,
+                            "自动识别未成功，请手动点选验证码",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(LOGIN_CAPTCHA_RETRY_DELAY_MS));
+                    continue;
                 }
-                e
-            })?;
-        self.save_client(&c)?;
-        self.refresh_context(&c, &profile.student_id)
+            };
+            match c.login(&profile.student_id, &profile.password, &token, &points) {
+                Ok(()) => {
+                    self.save_client(&c)?;
+                    return self.refresh_context(&c, &profile.student_id);
+                }
+                Err(e)
+                    if e.kind == Failure::Business
+                        && ["验证码", "校验码", "verifyCode", "vcode"]
+                            .iter()
+                            .any(|part| e.message.contains(part)) =>
+                {
+                    if attempt == LOGIN_CAPTCHA_ATTEMPTS {
+                        return Err(Error::new(
+                            Failure::CaptchaRequired,
+                            "验证码未通过，请手动点选验证码",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(LOGIN_CAPTCHA_RETRY_DELAY_MS));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(Error::new(
+            Failure::CaptchaRequired,
+            "自动识别未成功，请手动点选验证码",
+        ))
     }
     fn refresh_context(&self, c: &client::Client, student: &str) -> Result<()> {
         // Login is already saved even if the school is still initializing.
