@@ -49,12 +49,13 @@ const CAPTCHA_WIDTH: u32 = 250;
 const CAPTCHA_HEIGHT: u32 = 80;
 const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 const TARGET_BAND: (u32, u32, u32, u32) = (2, 14, 82, 132);
-const TARGET_MERGE_GAP: u32 = 2;
-const CANDIDATE_MERGE_GAP: u32 = 5;
+const TARGET_CELLS: [(u32, u32); 4] = [(81, 94), (94, 107), (107, 120), (120, 133)];
+const CANDIDATE_MERGE_GAP: u32 = 2;
+const CANDIDATE_THRESHOLD: u8 = 160;
 const EXACT_MARGIN: f64 = 0.12;
 const SIMILARITY_MARGIN: f64 = 0.18;
-const SIMILARITY_PAIR_FLOOR: f64 = 0.25;
-const SIMILARITY_ASSIGNMENT_FLOOR: f64 = 0.30;
+const SIMILARITY_PAIR_FLOOR: f64 = 0.10;
+const SIMILARITY_ASSIGNMENT_FLOOR: f64 = 0.25;
 const ROTATION_ANGLES: [i8; 10] = [12, -12, 6, -6, 18, -18, 4, -4, 24, -24];
 const TARGET_ROTATION_ANGLES: [i8; 6] = [6, -6, 12, -12, 18, -18];
 
@@ -74,13 +75,17 @@ fn intervals(
     bottom: u32,
     from: u32,
     to: u32,
+    min_ink: u32,
     merge_gap: u32,
     min_width: u32,
 ) -> Vec<(u32, u32)> {
     let mut ranges = vec![];
     let mut start = None;
     for x in from..to {
-        let active = (top..bottom).any(|y| image.get_pixel(x, y)[0] < 140);
+        let ink = (top..bottom)
+            .filter(|y| image.get_pixel(x, *y)[0] < CANDIDATE_THRESHOLD)
+            .count() as u32;
+        let active = ink >= min_ink;
         if active {
             if start.is_none() {
                 start = Some(x);
@@ -131,66 +136,37 @@ fn segmentation(image: &DynamicImage) -> Result<(Vec<BoxRect>, Vec<BoxRect>), Re
         return Err(RecognitionError::Structure);
     }
     let gray = image.to_luma8();
-    let binary = imageproc::contrast::threshold(
-        &gray,
-        imageproc::contrast::otsu_level(&gray),
-        imageproc::contrast::ThresholdType::Binary,
-    );
-    let (top, bottom, from, to) = TARGET_BAND;
-    let targets = intervals(&binary, top, bottom, from, to, TARGET_MERGE_GAP, 3)
-        .into_iter()
-        .map(|(a, b)| BoxRect {
-            x: a,
+    let (top, bottom, _, _) = TARGET_BAND;
+    let mut targets = Vec::with_capacity(4);
+    for (left, right) in TARGET_CELLS {
+        let columns = (left..right)
+            .filter(|x| (top..bottom).any(|y| gray.get_pixel(*x, y)[0] < 140))
+            .collect::<Vec<_>>();
+        let (Some(first), Some(last)) = (columns.first(), columns.last()) else {
+            return Err(RecognitionError::Structure);
+        };
+        targets.push(BoxRect {
+            x: *first,
             y: top,
-            w: b - a,
+            w: last - first + 1,
             h: bottom - top,
-        })
-        .collect::<Vec<_>>();
-    if targets.len() != 4 {
+        });
+    }
+    if targets.iter().any(|target| target.w < 3) {
         return Err(RecognitionError::Structure);
     }
-    let lower = image::imageops::crop_imm(&binary, 0, 25, CAPTCHA_WIDTH, 55).to_image();
-    let labels = imageproc::region_labelling::connected_components(
-        &lower,
-        imageproc::region_labelling::Connectivity::Eight,
-        Luma([255]),
-    );
-    let mut components = std::collections::BTreeMap::new();
-    for (x, y, p) in labels.enumerate_pixels() {
-        if p[0] == 0 {
-            continue;
-        }
-        let b = components.entry(p[0]).or_insert((x, y, x, y, 0u32));
-        b.0 = b.0.min(x);
-        b.1 = b.1.min(y);
-        b.2 = b.2.max(x);
-        b.3 = b.3.max(y);
-        b.4 += 1;
-    }
-    let mut cleaned = GrayImage::from_pixel(CAPTCHA_WIDTH, CAPTCHA_HEIGHT, Luma([255]));
-    for (x, y, p) in labels.enumerate_pixels() {
-        if components
-            .get(&p[0])
-            .is_some_and(|b| b.4 >= 3 && b.2 - b.0 < 100)
-        {
-            cleaned.put_pixel(x, y + 25, Luma([0]));
-        }
-    }
     let mut boxes = vec![];
-    for (left, right) in intervals(
-        &cleaned,
-        25,
-        CAPTCHA_HEIGHT,
-        0,
-        CAPTCHA_WIDTH,
-        CANDIDATE_MERGE_GAP,
-        4,
-    ) {
+    for (left, right) in intervals(&gray, 32, 72, 0, CAPTCHA_WIDTH, 1, CANDIDATE_MERGE_GAP, 4) {
         if !(8..=60).contains(&(right - left)) {
             continue;
         }
-        let rows = (25..CAPTCHA_HEIGHT)
-            .filter(|y| (left..right).any(|x| cleaned.get_pixel(x, *y)[0] == 0))
+        let rows = (28..76)
+            .filter(|y| {
+                (left..right)
+                    .filter(|x| gray.get_pixel(*x, *y)[0] < CANDIDATE_THRESHOLD)
+                    .count()
+                    >= 2
+            })
             .collect::<Vec<_>>();
         if let (Some(top), Some(bottom)) = (rows.first(), rows.last()) {
             if bottom - top + 1 >= 10 {
@@ -214,6 +190,9 @@ enum Variant {
     Raw,
     Binary,
     Inverse,
+    Large,
+    Threshold,
+    ThresholdInverse,
     Rotate(i8),
 }
 
@@ -283,6 +262,15 @@ impl Glyph {
 
 fn otsu_binary(gray: &GrayImage, invert: bool) -> GrayImage {
     let level = imageproc::contrast::otsu_level(gray);
+    let mut out = GrayImage::new(gray.width(), gray.height());
+    for (x, y, pixel) in gray.enumerate_pixels() {
+        let dark = pixel[0] <= level;
+        out.put_pixel(x, y, Luma([if dark ^ invert { 0 } else { 255 }]));
+    }
+    out
+}
+
+fn fixed_binary(gray: &GrayImage, level: u8, invert: bool) -> GrayImage {
     let mut out = GrayImage::new(gray.width(), gray.height());
     for (x, y, pixel) in gray.enumerate_pixels() {
         let dark = pixel[0] <= level;
@@ -393,6 +381,9 @@ fn read_variant(image: &DynamicImage, rect: BoxRect, variant: Variant) -> Option
         Variant::Raw => glyph_canvas(&crop, 5, 14),
         Variant::Binary => glyph_canvas(&otsu_binary(&crop, false), 6, 16),
         Variant::Inverse => glyph_canvas(&otsu_binary(&crop, true), 6, 16),
+        Variant::Large => glyph_canvas(&crop, 8, 18),
+        Variant::Threshold => glyph_canvas(&fixed_binary(&crop, 160, false), 6, 16),
+        Variant::ThresholdInverse => glyph_canvas(&fixed_binary(&crop, 160, true), 6, 16),
         Variant::Rotate(angle) => {
             let rotated = rotate_gray(&crop, f32::from(angle));
             let trimmed = trim_ink(&rotated).unwrap_or(rotated);
@@ -651,8 +642,15 @@ impl Prepared {
 
     fn ensure_basic(&mut self, first_target: usize, box_indices: &[usize]) {
         for index in first_target..self.targets.len() {
-            self.targets[index].ensure(&self.image, Variant::Binary);
-            self.targets[index].ensure(&self.image, Variant::Inverse);
+            for variant in [
+                Variant::Binary,
+                Variant::Inverse,
+                Variant::Large,
+                Variant::Threshold,
+                Variant::ThresholdInverse,
+            ] {
+                self.targets[index].ensure(&self.image, variant);
+            }
         }
         for &index in box_indices {
             self.boxes[index].ensure(&self.image, Variant::Binary);
