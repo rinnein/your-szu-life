@@ -11,6 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 szu-core = { path = "../szu-core" }
+szu-enrollment = { path = "../szu-enrollment" }
 szu-oj = { path = "../szu-oj" }
 szu-uooc = { path = "../szu-uooc" }
 tauri = { workspace = true }

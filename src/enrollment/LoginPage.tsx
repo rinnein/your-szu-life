@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearch } from "@tanstack/react-router";
-import { Card, LoadingIndicator, Button } from "material/react";
+import { Card, Dialog, LoadingIndicator, Button } from "material/react";
 import { Banner } from "../ui";
 import { LuLogIn } from "react-icons/lu";
 import { PageShell } from "../components";
@@ -27,58 +27,144 @@ export function safeReturn(path?: string) {
     ? path
     : "/study/enrollment";
 }
+type SessionCheck = {
+  status: "checking" | "ready" | "complete" | "waitingForPeer";
+  message?: string;
+};
+
+function hasAuthenticatedSession(snapshot: Snapshot | undefined) {
+  return !!snapshot?.loggedIn && (snapshot.authentication ?? "authenticated") === "authenticated";
+}
+
 export default function LoginPage() {
   const cacheOnly = useCacheMode();
   const { snapshot: s, run, pending, errors, official } = useEnrollment(cacheOnly);
   const nav = useLogicalNavigation();
+  const navRef = useRef(nav);
+  navRef.current = nav;
   const { returnTo } = useSearch({ from: "/study/enrollment/login" });
+  const returnToRef = useRef(returnTo);
+  returnToRef.current = returnTo;
   const [showCaptcha, setShowCaptcha] = useState(false);
   const [ocrRequired, setOcrRequired] = useState(false);
-  const [ocrDismissed, setOcrDismissed] = useState(false);
+  const [loginConfirmed, setLoginConfirmed] = useState(false);
+  const [loginConfirmationOpen, setLoginConfirmationOpen] = useState(false);
+  const [sessionCheck, setSessionCheck] = useState<SessionCheck>({ status: "checking" });
+  const sessionAttempt = useRef(0);
+  const checkedScope = useRef<string | null>(null);
+  const currentSnapshot = useRef(s);
+  currentSnapshot.current = s;
+  const checkedSnapshot = useRef(s);
+  const returnedToCurrentSession = useRef(false);
+  const sessionScope = s
+    ? JSON.stringify([s.context.student, s.context.term, s.context.batch, s.context.campus, s.mode])
+    : null;
   const ocrStatus = useOcrModelStatus();
+  const returnToEnrollment = useCallback(() => {
+    if (returnedToCurrentSession.current) return;
+    returnedToCurrentSession.current = true;
+    sessionAttempt.current += 1;
+    setSessionCheck({ status: "ready" });
+    void navRef.current.replace(safeReturn(returnToRef.current));
+  }, []);
+  const checkSession = useCallback(() => {
+    const attempt = ++sessionAttempt.current;
+    const snapshotAtStart = currentSnapshot.current;
+    setSessionCheck({ status: "checking" });
+    void run<{ status: string; message?: string; snapshot?: Snapshot }>({ type: "session" }).then(
+      (value) => {
+        if (attempt !== sessionAttempt.current) return;
+        const latest = currentSnapshot.current;
+        checkedSnapshot.current = latest;
+        if (
+          value?.status === "ready" ||
+          (latest !== snapshotAtStart && hasAuthenticatedSession(latest) && canSelect(latest))
+        ) {
+          returnToEnrollment();
+          return;
+        }
+        if (latest !== snapshotAtStart && hasAuthenticatedSession(latest)) {
+          sessionAttempt.current += 1;
+          setSessionCheck({ status: "complete" });
+          return;
+        }
+        if (value?.status === "waitingForPeer") {
+          setSessionCheck({
+            status: "waitingForPeer",
+            message: value.message ?? "正在等待其他设备返回共享选课会话",
+          });
+          return;
+        }
+        setSessionCheck({
+          status: "complete",
+          ...(value?.status === "unavailable"
+            ? { message: value.message ?? "暂时无法检查共享选课会话，请重试" }
+            : {}),
+        });
+      },
+    );
+  }, [returnToEnrollment, run]);
   const done = (value: Snapshot | undefined) => {
-    if (value?.loggedIn) setShowCaptcha(false);
-    if (canSelect(value)) void nav.replace(safeReturn(returnTo));
+    if (value?.loggedIn) {
+      setShowCaptcha(false);
+      setOcrRequired(false);
+      setLoginConfirmed(false);
+    }
+    if (canSelect(value)) returnToEnrollment();
   };
+  useEffect(() => {
+    if (sessionCheck.status === "checking" || s === checkedSnapshot.current) return;
+    if (!hasAuthenticatedSession(s)) return;
+    checkedSnapshot.current = s;
+    sessionAttempt.current += 1;
+    if (canSelect(s)) {
+      returnToEnrollment();
+      return;
+    }
+    setSessionCheck({ status: "complete" });
+  }, [s, sessionCheck.status, returnToEnrollment]);
   useEffect(() => {
     setShowCaptcha(false);
-  }, [s?.context.student, s?.mode]);
-  const login = () => {
+    setOcrRequired(false);
+    setLoginConfirmed(false);
+    setLoginConfirmationOpen(false);
+  }, [s?.context.student, s?.context.term, s?.context.batch, s?.context.campus, s?.mode]);
+  const startLogin = () => {
+    if (sessionCheck.status !== "complete" || !s) return;
+    setLoginConfirmationOpen(false);
+    setLoginConfirmed(true);
     if (!ocrStatus || ocrStatus.status === "ready") setShowCaptcha(true);
-    else {
-      setOcrDismissed(false);
-      setOcrRequired(true);
-    }
+    else setOcrRequired(true);
   };
   useEffect(() => {
-    if (
-      ocrStatus &&
-      ocrStatus.status !== "ready" &&
-      ocrStatus.status !== "checking" &&
-      !ocrDismissed
-    ) {
-      setOcrRequired(true);
-    }
-  }, [ocrStatus?.status, ocrDismissed]);
-  useEffect(() => {
-    if (ocrStatus?.status === "ready" && ocrRequired) {
+    if (loginConfirmed && ocrStatus?.status === "ready" && ocrRequired) {
       setOcrRequired(false);
       setShowCaptcha(true);
     }
-  }, [ocrStatus?.status, ocrRequired]);
+  }, [loginConfirmed, ocrStatus?.status, ocrRequired]);
   useEffect(() => {
-    let live = true;
     if (cacheOnly) {
-      void nav.replace(cachePath("/study/enrollment"));
+      void navRef.current.replace(cachePath("/study/enrollment"));
       return;
     }
-    void run<{ status: string }>({ type: "session" }).then((v) => {
-      if (live && v?.status === "ready") void nav.replace(safeReturn(returnTo));
-    });
+    if (returnedToCurrentSession.current) return;
+    if (sessionScope === null) {
+      if (checkedScope.current !== null) sessionAttempt.current += 1;
+      checkedScope.current = null;
+      setSessionCheck({ status: "checking" });
+      return;
+    }
+    if (checkedScope.current === sessionScope) return;
+    checkedScope.current = sessionScope;
+    checkSession();
     return () => {
-      live = false;
+      sessionAttempt.current += 1;
+      if (checkedScope.current === sessionScope) checkedScope.current = null;
     };
-  }, []);
+  }, [cacheOnly, checkSession, sessionScope]);
+  const accessModesReady =
+    sessionCheck.status === "complete" && !showCaptcha && !loginConfirmed && !loginConfirmationOpen;
+  const canChooseAccessMode = accessModesReady || sessionCheck.status === "waitingForPeer";
   if (cacheOnly)
     return (
       <PageShell>
@@ -87,14 +173,28 @@ export default function LoginPage() {
     );
   return (
     <PageShell>
+      <Dialog
+        open={loginConfirmationOpen}
+        headline="确认登录选课"
+        onClose={() => setLoginConfirmationOpen(false)}
+      >
+        <p>重新登录选课可能使其他已登录端下线。</p>
+        <div slot="actions" className="flex w-full items-center justify-end gap-2">
+          <Button variant="text" onClick={() => setLoginConfirmationOpen(false)}>
+            取消
+          </Button>
+          <Button onClick={startLogin}>继续登录</Button>
+        </div>
+      </Dialog>
       <OcrModelRequiredDialog
         status={ocrStatus}
-        isOpen={ocrRequired}
+        isOpen={ocrRequired && loginConfirmed}
         onOpenChange={(open) => {
-          setOcrRequired(open);
-          if (!open) setOcrDismissed(true);
+          setOcrRequired(open && loginConfirmed);
+          if (!open) setLoginConfirmed(false);
         }}
         onSuccess={() => {
+          if (!loginConfirmed) return;
           setOcrRequired(false);
           setShowCaptcha(true);
         }}
@@ -108,7 +208,36 @@ export default function LoginPage() {
           subhead="优先恢复已有会话。WebVPN 额外认证在学校官方窗口完成。"
         >
           <div className="grid gap-5 p-4 pt-0">
-            <AccessModes autoSelect={!showCaptcha} />
+            <AccessModes
+              autoSelect={accessModesReady}
+              enabled={accessModesReady}
+              canChoose={canChooseAccessMode}
+            />
+            {sessionCheck.status === "checking" && (
+              <p role="status" className="text-sm text-muted">
+                正在检查已有选课会话
+              </p>
+            )}
+            {(sessionCheck.status === "waitingForPeer" || sessionCheck.message) && (
+              <Banner status="warning">
+                <Banner.Title>
+                  {sessionCheck.status === "waitingForPeer"
+                    ? "正在等待共享选课会话"
+                    : "暂时无法恢复已有会话"}
+                </Banner.Title>
+                <Banner.Description>
+                  {sessionCheck.message || "可以重新检查，或确认后继续登录"}
+                </Banner.Description>
+                <Button
+                  size="xs"
+                  variant="tonal"
+                  disabled={!!pending.session}
+                  onClick={checkSession}
+                >
+                  重新检查会话
+                </Button>
+              </Banner>
+            )}
             {s && (
               <>
                 <BatchInfo account={s.context.student} mode={s.mode} />
@@ -156,11 +285,24 @@ export default function LoginPage() {
             <OperationError message={errors.official} />
             <Button
               size="m"
-              disabled={!s || showCaptcha || !!pending.login || !!pending.solve}
-              onClick={login}
+              disabled={
+                !s ||
+                sessionCheck.status !== "complete" ||
+                loginConfirmationOpen ||
+                showCaptcha ||
+                !!pending.login ||
+                !!pending.solve
+              }
+              onClick={() => setLoginConfirmationOpen(true)}
             >
               <LuLogIn />
-              {s?.loggedIn && !canSelect(s) ? "重新登录" : "登录并进入选课"}
+              {sessionCheck.status === "checking"
+                ? "正在检查已有会话…"
+                : sessionCheck.status === "waitingForPeer"
+                  ? "等待共享会话"
+                  : s?.loggedIn && !canSelect(s)
+                    ? "重新登录"
+                    : "登录并进入选课"}
             </Button>
             {!!pending.login && (
               <p className="text-center text-sm text-muted">正在获取验证码并验证登录…</p>
@@ -176,8 +318,7 @@ export default function LoginPage() {
                 key={`${s.context.student}:${s.mode}`}
                 onAuthenticated={done}
                 onModelRequired={() => {
-                  setOcrDismissed(false);
-                  setOcrRequired(true);
+                  if (loginConfirmed) setOcrRequired(true);
                 }}
               />
             )}

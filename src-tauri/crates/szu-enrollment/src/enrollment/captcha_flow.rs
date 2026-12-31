@@ -46,6 +46,19 @@ fn valid_points(points: &[[u32; 2]]) -> bool {
             .enumerate()
             .all(|(i, p)| p[0] < 250 && p[1] < 80 && !points[..i].contains(p))
 }
+
+fn captcha_client_current(
+    state: &super::model::Snapshot,
+    account: Option<&str>,
+    session_generation: Option<u64>,
+    client: &Client,
+) -> bool {
+    state.mode == client.mode
+        && state.context.student == client.student
+        && account == Some(client.student.as_str())
+        && session_generation == Some(client.generation)
+}
+
 impl Service {
     pub fn cancel_captcha(&self, flow: &str, revision: u64, discard: bool) -> Result<Value> {
         let mut flows = self.captcha_flows.lock().unwrap();
@@ -55,20 +68,16 @@ impl Service {
         }
         Ok(cancelled())
     }
-    fn valid_captcha_client(&self, c: &Client) -> bool {
+    pub(super) fn valid_captcha_client(&self, c: &Client) -> bool {
         let state = self.snapshot();
-        state.mode == c.mode
-            && state.context.student == c.student
-            && self
-                .credentials
-                .load_profile()
-                .ok()
-                .flatten()
-                .is_some_and(|p| p.student_id == c.student)
-            && self
-                .shared_client(c.mode)
-                .ok()
-                .is_some_and(|s| s.generation == c.generation)
+        let account = self
+            .credentials
+            .load_profile()
+            .ok()
+            .flatten()
+            .map(|profile| profile.student_id);
+        let generation = self.shared_client(c.mode).ok().map(|session| session.generation);
+        captcha_client_current(&state, account.as_deref(), generation, c)
     }
     pub fn prepare_captcha(&self, flow: &str, revision: u64) -> Result<Value> {
         {
@@ -82,6 +91,12 @@ impl Service {
         let c = {
             let _operation = self.operation.lock().unwrap();
             let profile = self.identity()?;
+            if matches!(
+                self.reuse_peer_session(&profile.student_id)?,
+                super::peers::PeerReuse::Reused
+            ) {
+                return Ok(json!({"status":"authenticated","snapshot":self.snapshot()}));
+            }
             let existing = self.client(false)?;
             if !existing.token.is_empty() {
                 if let Err(e) = self.refresh_context(&existing, &profile.student_id) {
@@ -209,6 +224,13 @@ impl Service {
             .load_profile()
             .map_err(Error::from)?
             .ok_or_else(|| Error::new(Failure::Session, "账户已退出"))?;
+        let Some(_login) = self.prepare_new_login(&profile.student_id)? else {
+            self.resume_authenticated()?;
+            return Ok(json!({"status":"authenticated","snapshot":self.snapshot()}));
+        };
+        if !self.valid_captcha_client(&challenge.client) {
+            return Ok(cancelled());
+        }
         match challenge.client.login(
             &profile.student_id,
             &profile.password,
@@ -268,6 +290,45 @@ mod tests {
         assert!(f.take(1, "c").is_some());
         assert!(f.take(1, "c").is_none());
     }
+    #[test]
+    fn stale_captcha_session_generation_is_rejected() {
+        let mut client = Client::from_jar(
+            crate::enrollment::model::Mode::Campus,
+            String::new(),
+            crate::enrollment::session::jar("").unwrap(),
+            "student-a".into(),
+        )
+        .unwrap();
+        client.generation = 7;
+        let state = crate::enrollment::model::Snapshot {
+            mode: crate::enrollment::model::Mode::Campus,
+            context: crate::enrollment::model::Context {
+                student: "student-a".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        assert!(captcha_client_current(
+            &state,
+            Some("student-a"),
+            Some(7),
+            &client
+        ));
+        assert!(!captcha_client_current(
+            &state,
+            Some("student-a"),
+            Some(8),
+            &client
+        ));
+        assert!(!captcha_client_current(
+            &state,
+            Some("student-b"),
+            Some(7),
+            &client
+        ));
+    }
+
     #[test]
     fn validates_partial_points_without_duplicate_or_out_of_bounds() {
         assert!(valid_points(&[[10, 30], [30, 30]]));

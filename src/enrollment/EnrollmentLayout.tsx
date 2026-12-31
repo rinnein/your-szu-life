@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Outlet, useLocation } from "@tanstack/react-router";
 import { LoadingIndicator, Button } from "material/react";
-import { AdaptiveTabs, Chip } from "../ui";
+import { AdaptiveTabs, Banner, Chip } from "../ui";
 import {
   LuBookOpen,
   LuCalendarDays,
@@ -15,11 +15,14 @@ import { useEnrollment } from "./use-enrollment";
 import { useWebvpnGate } from "./webvpn-gate";
 import { ModuleHeader, OperationError } from "./shared";
 import { enrollmentPages } from "./navigation";
-import { useCacheMode, cachePath, livePath, canRefreshLive, canSelect } from "./view-mode";
+import { useCacheMode, cachePath, livePath, canSelect } from "./view-mode";
 import { OnlineUsers } from "./SchoolInfo";
 import type { Snapshot } from "./model";
 import { useLiveEnrollment } from "./use-live-enrollment";
 const icons = [LuBookOpen, LuCheckCheck, LuListOrdered, LuCalendarDays, LuSettings];
+function hasAuthenticatedSession(snapshot: Snapshot | undefined) {
+  return !!snapshot?.loggedIn && (snapshot.authentication ?? "authenticated") === "authenticated";
+}
 export default function EnrollmentLayout() {
   const cacheOnly = useCacheMode();
   const { snapshot, run, errors, official, pending } = useEnrollment(cacheOnly);
@@ -31,17 +34,21 @@ export default function EnrollmentLayout() {
   const account = useRef<string | undefined>(undefined);
   const gateAsked = useRef(false);
   const mounted = useRef(true);
+  const verificationAttempt = useRef(0);
+  const currentSnapshot = useRef(snapshot);
+  currentSnapshot.current = snapshot;
   const currentLocation = useRef(location);
   currentLocation.current = location;
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      verificationAttempt.current += 1;
     };
   }, []);
   const login = location.pathname === "/study/enrollment/login";
   const path = location.pathname.replace(/\/$/, "");
-  useLiveEnrollment(!cacheOnly && !login && canRefreshLive(snapshot));
+  useLiveEnrollment(!cacheOnly);
   const pages = enrollmentPages
     .map((p, i) => ({
       ...p,
@@ -57,17 +64,33 @@ export default function EnrollmentLayout() {
       setChecked(true);
       return;
     }
-    setUnavailable("");
+    const attempt = ++verificationAttempt.current;
+    const snapshotAtStart = currentSnapshot.current;
+    const expectedStudent = snapshotAtStart?.context.student;
     void run<{ status: string; message?: string; snapshot: Snapshot }>({ type: "session" }).then(
       (result) => {
-        if (!mounted.current) return;
+        if (!mounted.current || attempt !== verificationAttempt.current) return;
+        const latest = currentSnapshot.current;
+        if (expectedStudent && latest?.context.student !== expectedStudent) return;
+        if (latest !== snapshotAtStart && hasAuthenticatedSession(latest)) {
+          setChecked(true);
+          setUnavailable("");
+          return;
+        }
         setChecked(true);
         if (!result) return;
         if (result.status === "required" || result.status === "restricted") {
+          setUnavailable("");
           const target = currentLocation.current.href;
           void nav.replace(`/study/enrollment/login?returnTo=${encodeURIComponent(target)}`);
-        } else if (result.status === "unavailable")
-          setUnavailable(result.message ?? "学校暂时无法连接，可继续查看缓存");
+        } else if (result.status === "unavailable" || result.status === "waitingForPeer")
+          setUnavailable(
+            result.message ??
+              (result.status === "waitingForPeer"
+                ? "正在等待其他设备返回共享选课会话"
+                : "学校暂时无法连接，可继续查看缓存"),
+          );
+        else setUnavailable("");
       },
     );
   };
@@ -86,13 +109,20 @@ export default function EnrollmentLayout() {
     account.current = snapshot.context.student;
     verify();
   }, [snapshot?.context.student, login, cacheOnly]);
+  useEffect(() => {
+    if (!unavailable || !hasAuthenticatedSession(snapshot)) return;
+    verificationAttempt.current += 1;
+    setUnavailable("");
+    setChecked(true);
+  }, [unavailable, snapshot?.loggedIn, snapshot?.authentication]);
   // 校外访问模式下进入选课区时，只在确实需要 2FA 时问一次是否立即认证。
   useEffect(() => {
-    if (cacheOnly || login || gateAsked.current) return;
+    if (cacheOnly || login || !checked || unavailable || pending.session || gateAsked.current)
+      return;
     if (snapshot?.mode !== "webvpn") return;
     gateAsked.current = true;
     void webvpnGate("继续使用校外 WebVPN 访问");
-  }, [cacheOnly, login, snapshot?.mode, webvpnGate]);
+  }, [cacheOnly, login, checked, unavailable, pending.session, snapshot?.mode, webvpnGate]);
   const change = (target: string) => {
     if (target === path) return;
     if (target === "/study/enrollment") {
@@ -178,9 +208,18 @@ export default function EnrollmentLayout() {
 
         <div className="grid gap-5">
           <OperationError
-            message={errors.snapshot || errors.session || errors.official || unavailable}
+            message={errors.snapshot || errors.session || errors.official}
             onRetry={verify}
           />
+          {unavailable && (
+            <Banner status="warning">
+              <Banner.Title>选课会话暂未恢复</Banner.Title>
+              <Banner.Description>{unavailable}</Banner.Description>
+              <Button size="xs" variant="tonal" disabled={!!pending.session} onClick={verify}>
+                重新检查会话
+              </Button>
+            </Banner>
+          )}
           {cacheOnly && (
             <p className="text-sm text-muted">
               仅浏览本地缓存，不自动连接选课系统。未缓存内容不会作为无课或未选课的依据。

@@ -12,11 +12,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
 }));
 
-// 「今天」的日期串与星期：无参数用例依赖「默认过滤到今天」。
-const pad = (n: number) => String(n).padStart(2, "0");
-const now = new Date();
-const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-const todayWeekdayNum = now.getDay() === 0 ? 7 : now.getDay();
+const today = "2026-10-28";
 
 const semesters = [
   { id: "sem-1", name: "2026-2027-1", beginDate: "2026-08-31", endDate: "2027-01-17" },
@@ -44,7 +40,7 @@ const lessonsByCourse: Record<string, unknown> = {
   "course-a": {
     pageIndex: 1,
     pageSize: 200,
-    recordCount: 2,
+    recordCount: 3,
     content: [
       {
         id: "lesson-a1",
@@ -70,12 +66,12 @@ const lessonsByCourse: Record<string, unknown> = {
       },
       {
         id: "lesson-a3",
-        targetName: `数据结构第9周星期${todayWeekdayNum === 7 ? "日" : todayWeekdayNum}第6-9节`,
+        targetName: "数据结构第9周星期3第6-9节",
         liveId: "live-a3",
         liveState: 2,
         liveStateText: "直播中",
-        startTime: `${todayStr} 13:30:00`,
-        endTime: `${todayStr} 16:40:00`,
+        startTime: `${today} 13:30:00`,
+        endTime: `${today} 16:40:00`,
         classroom: "南座-310",
         mediaVideoId: null,
       },
@@ -133,18 +129,20 @@ async function renderPatrol(initialPath = "/study/patrol") {
 }
 
 beforeEach(() => {
+  vi.setSystemTime(new Date(`${today}T12:00:00`));
   setupInvoke("authenticated");
 });
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
 describe("PatrolPage", () => {
-  it("无参数进入时把默认学期回写到 URL", async () => {
+  it("无参数进入时显示当天课次并把默认学期回写到 URL", async () => {
     const router = await renderPatrol("/study/patrol");
-    await screen.findByText("数据结构");
+    expect(await screen.findByText("1 个可看课次")).toBeInTheDocument();
     await waitFor(() => {
       expect(router.state.location.search.semester).toBe("sem-1");
     });

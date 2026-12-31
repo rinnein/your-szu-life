@@ -60,11 +60,19 @@ pub struct ApiState {
     pub node: Arc<Node>,
     pub device_id: Arc<str>,
     pub device_name: Arc<str>,
+    pub student_id: Arc<str>,
+    pub network_name: Arc<str>,
+    pub enrollment_key: Arc<[u8; 32]>,
 }
 
 pub fn router(state: ApiState) -> Router {
     Router::new()
         .route("/v1/status", get(status))
+        .route(
+            "/v1/enrollment/offer",
+            post(super::enrollment_peers::offer)
+                .layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
         .route("/v2/sync/state", get(sync_state))
         .route("/v2/sync/exchange", post(sync_exchange))
         // Loro 初始全量历史可能较大；按 64 MiB 上限接收 updates。

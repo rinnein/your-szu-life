@@ -84,9 +84,11 @@ pub async fn open(
             let s = service.clone();
             let w = window.clone();
             let expected = student.clone();
+            let resume_student = expected.clone();
             let result = tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
-                let raw = session::capture_vpn(&w, &[session::VPN, "https://bkxk.webvpn.szu.edu.cn/"])
-                    .map_err(|e| e.message)?;
+                let raw =
+                    session::capture_vpn(&w, &[session::VPN, "https://bkxk.webvpn.szu.edu.cn/"])
+                        .map_err(|e| e.message)?;
                 if !session::gateway_valid(&raw).map_err(|e| e.message)? {
                     return Ok(false);
                 }
@@ -123,10 +125,7 @@ pub async fn open(
                     }
                 }
                 let _ = parent.set_focus();
-                if service
-                    .resume_after_auth
-                    .load(std::sync::atomic::Ordering::SeqCst)
-                {
+                if service.resume_after_auth.is_for(&resume_student) {
                     let s = service.clone();
                     let _ = tauri::async_runtime::spawn_blocking(move || {
                         s.execute(super::commands::Action::Login)

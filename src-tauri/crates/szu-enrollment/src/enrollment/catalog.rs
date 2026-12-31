@@ -1,11 +1,12 @@
 //! 仅影响选课大厅展示，不改变学校志愿或任务队列。
 use super::{
-    Service, campus,
+    campus,
     catalog_reviews::{Review, ReviewUpdates, Reviews},
     ensure_batch_writable,
     model::{Campus, Course, Query, Snapshot},
     now_ms, plan,
     protocol::{Error, Failure, Result},
+    Service,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -255,107 +256,119 @@ impl Service {
         {
             return Err(invalid("课程目录、关键词或页码无效"));
         }
-        let client = if cache_only {
+        let full = matches!(query.category.as_str(), "TJKC" | "FANKC" | "TYKC");
+        let live_page = if cache_only {
             None
         } else {
-            let c = self.client(false)?;
-            self.check_admission(&c, &student)?;
-            Some(c)
+            Some(self.read_with_peer_session(&student, |client| {
+                self.check_admission(client, &student)?;
+                let context = self.snapshot().context;
+                let (courses, complete) = if full {
+                    (client.catalog_all(&context, &query)?, true)
+                } else {
+                    client.catalog(&context, &query)?
+                };
+                Ok((context, client.mode, courses, complete))
+            })?)
         };
         let s = self.snapshot();
-        let ctx = &s.context;
+        let (context, mode, live_page) = match live_page {
+            Some((context, mode, courses, complete)) => {
+                (context, mode, Some((courses, complete)))
+            }
+            None => (s.context.clone(), s.mode, None),
+        };
+        let ctx = &context;
         if ctx.batch.is_empty() {
             return Err(invalid("请先在应用中进入选课批次"));
         }
         if ctx.student != student {
             return Err(invalid("选课账号已变化，请重新查询"));
         }
-        let full = matches!(query.category.as_str(), "TJKC" | "FANKC" | "TYKC");
-        let (mut courses, complete, updated_at, total) = if let Some(c) = client {
-            let (courses, complete) = if full {
-                (c.catalog_all(ctx, &query)?, true)
-            } else {
-                c.catalog(ctx, &query)?
-            };
-            let at = now_ms();
-            let stored_query = if full {
-                Query {
-                    category: query.category.clone(),
-                    keyword: String::new(),
-                    page: 0,
+        let (mut courses, complete, updated_at, total) =
+            if let Some((courses, complete)) = live_page {
+                let at = now_ms();
+                let stored_query = if full {
+                    Query {
+                        category: query.category.clone(),
+                        keyword: String::new(),
+                        page: 0,
+                    }
+                } else {
+                    query.clone()
+                };
+                let scope = serde_json::to_string(&(ctx, &stored_query))
+                    .map_err(|_| invalid("查询范围无效"))?;
+                let current_student = self.identity()?.student_id;
+                if current_student != student
+                    || !super::query_scope_current(&self.snapshot(), ctx, mode, &student)
+                {
+                    return Err(invalid("选课范围已变化"));
+                }
+                self.cache
+                    .lock()
+                    .unwrap()
+                    .put(&student, "catalog", &scope, &(&courses, complete, at))
+                    .map_err(Error::from)?;
+                if full {
+                    let k = query.keyword.trim().to_lowercase();
+                    let all: Vec<_> = courses
+                        .into_iter()
+                        .filter(|c| {
+                            k.is_empty()
+                                || c.code.to_lowercase().contains(&k)
+                                || c.name.to_lowercase().contains(&k)
+                                || c.teacher.to_lowercase().contains(&k)
+                        })
+                        .collect();
+                    let total = all.len();
+                    let start = query.page as usize * 10;
+                    (
+                        all.into_iter().skip(start).take(10).collect(),
+                        start + 10 >= total,
+                        Some(at),
+                        Some(total),
+                    )
+                } else {
+                    (courses, complete, Some(at), None)
                 }
             } else {
-                query.clone()
+                let page = self
+                    .cache
+                    .lock()
+                    .unwrap()
+                    .catalog(&student, ctx, &query)
+                    .map_err(Error::from)?;
+                let cached: Vec<Course> = serde_json::from_value(page["courses"].clone())
+                    .map_err(|_| invalid("无法读取课程缓存"))?;
+                if full {
+                    let k = query.keyword.trim().to_lowercase();
+                    let all: Vec<_> = cached
+                        .into_iter()
+                        .filter(|c| {
+                            k.is_empty()
+                                || c.code.to_lowercase().contains(&k)
+                                || c.name.to_lowercase().contains(&k)
+                                || c.teacher.to_lowercase().contains(&k)
+                        })
+                        .collect();
+                    let total = all.len();
+                    let start = query.page as usize * 10;
+                    (
+                        all.into_iter().skip(start).take(10).collect(),
+                        start + 10 >= total,
+                        page["updatedAt"].as_i64(),
+                        Some(total),
+                    )
+                } else {
+                    (
+                        cached,
+                        page["complete"] == true,
+                        page["updatedAt"].as_i64(),
+                        page["total"].as_u64().map(|n| n as usize),
+                    )
+                }
             };
-            let scope = serde_json::to_string(&(ctx, &stored_query))
-                .map_err(|_| invalid("查询范围无效"))?;
-            if self.identity()?.student_id != student || self.snapshot().context != *ctx {
-                return Err(invalid("选课范围已变化"));
-            }
-            self.cache
-                .lock()
-                .unwrap()
-                .put(&student, "catalog", &scope, &(&courses, complete, at))
-                .map_err(Error::from)?;
-            if full {
-                let k = query.keyword.trim().to_lowercase();
-                let all: Vec<_> = courses
-                    .into_iter()
-                    .filter(|c| {
-                        k.is_empty()
-                            || c.code.to_lowercase().contains(&k)
-                            || c.name.to_lowercase().contains(&k)
-                            || c.teacher.to_lowercase().contains(&k)
-                    })
-                    .collect();
-                let total = all.len();
-                let start = query.page as usize * 10;
-                (
-                    all.into_iter().skip(start).take(10).collect(),
-                    start + 10 >= total,
-                    Some(at),
-                    Some(total),
-                )
-            } else {
-                (courses, complete, Some(at), None)
-            }
-        } else {
-            let page = self
-                .cache
-                .lock()
-                .unwrap()
-                .catalog(&student, ctx, &query)
-                .map_err(Error::from)?;
-            let cached: Vec<Course> = serde_json::from_value(page["courses"].clone())
-                .map_err(|_| invalid("无法读取课程缓存"))?;
-            if full {
-                let k = query.keyword.trim().to_lowercase();
-                let all: Vec<_> = cached
-                    .into_iter()
-                    .filter(|c| {
-                        k.is_empty()
-                            || c.code.to_lowercase().contains(&k)
-                            || c.name.to_lowercase().contains(&k)
-                            || c.teacher.to_lowercase().contains(&k)
-                    })
-                    .collect();
-                let total = all.len();
-                let start = query.page as usize * 10;
-                (
-                    all.into_iter().skip(start).take(10).collect(),
-                    start + 10 >= total,
-                    page["updatedAt"].as_i64(),
-                    Some(total),
-                )
-            } else {
-                (
-                    cached,
-                    page["complete"] == true,
-                    page["updatedAt"].as_i64(),
-                    page["total"].as_u64().map(|n| n as usize),
-                )
-            }
-        };
         if !cache_only && query.category != "TJKC" {
             self.cache
                 .lock()
@@ -363,7 +376,10 @@ impl Service {
                 .mark_recommended(ctx, &mut courses)
                 .map_err(Error::from)?;
         }
-        if self.identity()?.student_id != student || self.snapshot().context != *ctx {
+        let current_student = self.identity()?.student_id;
+        if current_student != student
+            || !super::query_scope_current(&self.snapshot(), ctx, mode, &student)
+        {
             return Err(invalid("选课范围已变化"));
         }
         let reviews = &s.catalog_prefs.reviews;

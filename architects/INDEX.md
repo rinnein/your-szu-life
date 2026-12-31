@@ -5,7 +5,7 @@
 本科选课入口见 `src/enrollment/CatalogPage.tsx`。`course-groups.ts` 归并教学班，`CourseDetails.tsx` 展示课组与冲突，`EnrollmentChoice.tsx` 和 `VolunteerPlan.tsx` 处理普通选课与暂存。`SelectedPage.tsx` 经 enrollment index 路由传递课程类别和关键词以比较换班。Rust 的 `src-tauri/crates/szu-enrollment/src/enrollment/plan.rs` 负责志愿对账与跨轮队列，`live.rs` 负责可见页面刷新。
 选课页的 `src/enrollment/EnrollmentLayout.tsx` 注册菜单导航，`src/enrollment/TimetablePage.tsx` 提供独立课表及大厅只读试排，复用 `src/timetable/TimetableGrid.tsx`。按分钟定位、重叠分栏见 `src/timetable/TimetableGrid.tsx`，非标准排课解析见 `src/enrollment/model.ts`、`src/timetable/periods.ts` 和 `src-tauri/crates/szu-enrollment/src/enrollment/academic.rs`。
 
-验证码手动接管入口为 `src/enrollment/CaptchaInput.tsx` 和 `src/oj/OjCaptchaInput.tsx`。选课后台重登与 OJ 缓存读取契约见 [backend.md](backend.md)。
+验证码手动接管入口为 `src/enrollment/CaptchaInput.tsx` 和 `src/oj/OjCaptchaInput.tsx`。选课登录协作见 `src-tauri/crates/szu-enrollment/src/enrollment/peers.rs`，复用 `src-tauri/crates/szu-mesh/src/mesh/enrollment_peers.rs` 的账号内对等接口。选课后台重登与 OJ 缓存读取契约见 [backend.md](backend.md)，设备间会话边界见 [network.md](network.md)。
 
 > 项目架构与源码定位的入口；不是 API 合约。开发、重构或排查前先查阅本索引，再阅读对应的专项契约和源码。通用强制规则以 [AGENTS.md](../AGENTS.md) 为准；代码路径、实际依赖及版本以当前源码和 manifest 为准。
 
@@ -102,7 +102,7 @@ UOOC 课程列表与题库同步共用 `szu-uooc/src/uooc/model.rs` 的 `is_acti
 | `szu-lms`           | LMS 课程、待办、点名                                   | core                            |
 | `szu-oj`            | OJ 与编程题                                            | core, runtime                   |
 | `szu-uooc`          | UOOC 课程与考核、答题                                  | core, ai                        |
-| `szu-mesh`          | EasyTier、配对、设置同步                               | core, oj, uooc                  |
+| `szu-mesh`          | EasyTier、配对、设置同步与选课会话协作                 | core, enrollment, oj, uooc      |
 | `szu-signin`        | 签到、打卡、共享房间                                   | core, lms, mesh                 |
 | `szu-timetable`     | 课表与上课节次                                         | core, enrollment, lms, signin   |
 | `szu-todos`         | 跨业务待办聚合                                         | core, enrollment, lms, oj, uooc |

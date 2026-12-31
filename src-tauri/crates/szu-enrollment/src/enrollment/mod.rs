@@ -22,6 +22,7 @@ mod maintenance;
 pub mod migrations;
 pub mod model;
 mod official;
+pub mod peers;
 mod plan;
 mod platform;
 pub mod portal;
@@ -187,7 +188,18 @@ fn manual_batch_read_only(snapshot: &Snapshot) -> bool {
 }
 
 fn can_switch_context(snapshot: &Snapshot) -> bool {
-    !snapshot.tasks.iter().any(|task| task.pending.is_some()) || manual_batch_read_only(snapshot)
+    manual_batch_read_only(snapshot)
+        || (snapshot.plan.pending.is_none()
+            && !snapshot.tasks.iter().any(|task| task.pending.is_some()))
+}
+
+pub(super) fn query_scope_current(
+    snapshot: &Snapshot,
+    context: &Context,
+    mode: Mode,
+    student: &str,
+) -> bool {
+    context.student == student && snapshot.context == *context && snapshot.mode == mode
 }
 
 fn ensure_batch_writable(snapshot: &Snapshot) -> Result<()> {
@@ -200,6 +212,33 @@ fn ensure_batch_writable(snapshot: &Snapshot) -> Result<()> {
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+#[derive(Default)]
+struct ResumeAfterAuth(Mutex<Option<String>>);
+
+impl ResumeAfterAuth {
+    fn mark(&self, student: &str) {
+        *self.0.lock().unwrap() = Some(student.to_owned());
+    }
+
+    fn is_for(&self, student: &str) -> bool {
+        self.0.lock().unwrap().as_deref() == Some(student)
+    }
+
+    fn take_for(&self, student: &str) -> bool {
+        let mut pending = self.0.lock().unwrap();
+        if pending.as_deref() == Some(student) {
+            *pending = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn clear(&self) {
+        *self.0.lock().unwrap() = None;
+    }
 }
 
 pub struct Store(pub Arc<Service>);
@@ -215,7 +254,7 @@ pub struct Service {
     next_tick: AtomicI64,
     live_views: Mutex<HashMap<String, i64>>,
     next_live: AtomicI64,
-    resume_after_auth: AtomicBool,
+    resume_after_auth: ResumeAfterAuth,
     restart_attempt: AtomicU32,
     restart_retry_at: AtomicI64,
     restart_started_at: AtomicI64,
@@ -225,6 +264,7 @@ pub struct Service {
     current_exams: Mutex<Option<model::ExamReport>>,
     generation: AtomicU64,
     login_attempt: Mutex<Option<String>>,
+    creating_session: AtomicBool,
     shared_sessions: Mutex<HashMap<Mode, session::SharedSchool>>,
     session_serial: AtomicU64,
     official_windows: Mutex<HashMap<Mode, String>>,
@@ -259,7 +299,7 @@ pub fn initialize(
         next_tick: AtomicI64::new(0),
         live_views: Mutex::new(HashMap::new()),
         next_live: AtomicI64::new(0),
-        resume_after_auth: AtomicBool::new(false),
+        resume_after_auth: ResumeAfterAuth::default(),
         restart_attempt: AtomicU32::new(0),
         restart_retry_at: AtomicI64::new(0),
         restart_started_at: AtomicI64::new(0),
@@ -269,6 +309,7 @@ pub fn initialize(
         current_exams: Mutex::new(None),
         generation: AtomicU64::new(1),
         login_attempt: Mutex::new(None),
+        creating_session: AtomicBool::new(false),
         shared_sessions: Mutex::new(HashMap::new()),
         session_serial: AtomicU64::new(chrono::Utc::now().timestamp_millis() as u64),
         official_windows: Mutex::new(HashMap::new()),
@@ -471,7 +512,6 @@ impl Service {
                 return false;
             }
         };
-        let mode = self.snapshot().mode;
         let attempt = self.restart_attempt.fetch_add(1, Ordering::SeqCst);
         let delay = restart_retry_delay_ms(attempt);
         self.restart_retry_at.store(now + delay, Ordering::SeqCst);
@@ -481,7 +521,7 @@ impl Service {
                 Ok(c) => {
                     let _ = self.refresh_context(&c, &profile.student_id);
                     if self.snapshot().can_select() {
-                        self.finish_restart_window(&profile.student_id, mode);
+                        self.finish_restart_window(&profile.student_id, c.mode);
                     } else {
                         let message = self.snapshot().admission_message;
                         self.message(if message.is_empty() {
@@ -496,10 +536,10 @@ impl Service {
             Err(e) => {
                 if e.kind == Failure::Needs2fa {
                     self.pause("需2FA验证，完成认证后继续任务");
-                    self.resume_after_auth.store(true, Ordering::SeqCst);
+                    self.resume_after_auth.mark(&profile.student_id);
                 } else if e.kind == Failure::CaptchaRequired {
                     self.pause(&e.message);
-                    self.resume_after_auth.store(true, Ordering::SeqCst);
+                    self.resume_after_auth.mark(&profile.student_id);
                 } else if matches!(e.kind, Failure::Permanent | Failure::Business) {
                     self.pause(&e.message);
                 } else {
@@ -593,7 +633,8 @@ impl Service {
         }
         if e.kind == Failure::Needs2fa {
             self.pause("需2FA验证，完成认证后继续任务");
-            self.resume_after_auth.store(true, Ordering::SeqCst);
+            self.resume_after_auth
+                .mark(&self.snapshot().context.student);
         }
     }
     fn snapshot(&self) -> Snapshot {
@@ -658,6 +699,7 @@ impl Service {
 
     fn switch_account(&self, student: &str) -> Result<()> {
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.resume_after_auth.clear();
         self.restart_armed.store(false, Ordering::SeqCst);
         self.restart_attempt.store(0, Ordering::SeqCst);
         self.restart_retry_at.store(0, Ordering::SeqCst);
@@ -1045,10 +1087,11 @@ impl Service {
     }
     fn login(&self) -> Result<()> {
         let profile = self.identity()?;
-        if self.snapshot().mode == Mode::Webvpn
-            && !session::gateway_valid(&self.secrets.lock().unwrap().vpn)?
-        {
-            return Err(Error::new(Failure::Needs2fa, "需2FA验证"));
+        if matches!(
+            self.reuse_peer_session(&profile.student_id)?,
+            peers::PeerReuse::Reused
+        ) {
+            return Ok(());
         }
         let existing = self.client(false)?;
         if !existing.token.is_empty() {
@@ -1061,6 +1104,14 @@ impl Service {
                 }
                 Err(e) => return Err(e),
             }
+        }
+        let Some(_login) = self.prepare_new_login(&profile.student_id)? else {
+            return Ok(());
+        };
+        if self.snapshot().mode == Mode::Webvpn
+            && !session::gateway_valid(&self.secrets.lock().unwrap().vpn)?
+        {
+            return Err(Error::new(Failure::Needs2fa, "需2FA验证"));
         }
         for attempt in 1..=LOGIN_CAPTCHA_ATTEMPTS {
             self.message(if attempt == 1 {
@@ -1114,7 +1165,7 @@ impl Service {
     }
     fn refresh_context(&self, c: &client::Client, student: &str) -> Result<()> {
         // Login is already saved even if the school is still initializing.
-        let (mut active_context, active_info) = match c.batch_info(student) {
+        let (active_context, active_info) = match c.batch_info(student) {
             Ok(v) => v,
             Err(e) => {
                 self.record_admission_error(&e)?;
@@ -1125,6 +1176,16 @@ impl Service {
                 };
             }
         };
+        self.apply_context(c, student, active_context, active_info)
+    }
+
+    fn apply_context(
+        &self,
+        c: &client::Client,
+        student: &str,
+        mut active_context: Context,
+        active_info: Value,
+    ) -> Result<()> {
         let active_student_campus = campus::student_campus_from_entry(&active_info);
         {
             let mut state = self.state.lock().unwrap();
@@ -1274,8 +1335,9 @@ impl Service {
                 })
                 .map(|error| (target, error))
         });
-        if self.identity()?.student_id != s.context.student {
-            return Err(Error::new(Failure::Session, "账户已切换，已忽略旧选课结果"));
+        let current_student = self.identity()?.student_id;
+        if !query_scope_current(&self.snapshot(), &s.context, s.mode, &current_student) {
+            return Err(Error::new(Failure::Session, "选课范围已变化，已忽略旧选课结果"));
         }
         let mut s = self.state.lock().unwrap();
         for task in &mut s.tasks {
@@ -1654,7 +1716,7 @@ impl Service {
         Ok(())
     }
     fn pause(&self, message: &str) {
-        self.resume_after_auth.store(false, Ordering::SeqCst);
+        self.resume_after_auth.clear();
         self.restart_armed.store(false, Ordering::SeqCst);
         self.restart_retry_at.store(0, Ordering::SeqCst);
         self.restart_started_at.store(0, Ordering::SeqCst);
@@ -1676,7 +1738,8 @@ impl Service {
         szu_core::notification::notify(&self.app, payload);
     }
     fn resume_authenticated(&self) -> Result<()> {
-        if !self.resume_after_auth.swap(false, Ordering::SeqCst) {
+        let student = self.snapshot().context.student;
+        if !self.resume_after_auth.take_for(&student) {
             return Ok(());
         }
         if !self.snapshot().can_select() {
@@ -1783,29 +1846,39 @@ impl Service {
             | Action::BatchInfo { .. }
             | Action::OnlineUsers { .. } => unreachable!(),
             Action::Session => {
-                let c = self.client(false)?;
-                if c.token.is_empty() {
-                    let mut s = self.state.lock().unwrap();
-                    s.logged_in = false;
-                    s.authentication = Authentication::Unknown;
-                    s.admission = Admission::Unchecked;
-                    drop(s);
-                    self.publish();
-                    return Ok(json!({"status":"required","snapshot":self.snapshot()}));
+                let peer = self.reuse_peer_session(&profile.student_id)?;
+                if !matches!(peer, peers::PeerReuse::Reused) {
+                    let c = self.client(false)?;
+                    if c.token.is_empty() {
+                        let mut state = self.state.lock().unwrap();
+                        state.logged_in = false;
+                        state.authentication = Authentication::Unknown;
+                        state.admission = Admission::Unchecked;
+                        state.admission_message.clear();
+                        drop(state);
+                        self.publish();
+                    } else {
+                        let _ = self.refresh_context(&c, &profile.student_id);
+                    }
+                } else if self.snapshot().can_select() {
+                    self.resume_authenticated()?;
                 }
-                let _ = self.refresh_context(&c, &profile.student_id);
                 let s = self.snapshot();
-                let status = if s.authentication == Authentication::Expired {
-                    "required"
+                let (status, message) = if !s.logged_in && matches!(peer, peers::PeerReuse::Waiting)
+                {
+                    ("waitingForPeer", peers::WAITING)
+                } else if !s.logged_in && s.admission == Admission::Unchecked {
+                    ("required", s.admission_message.as_str())
                 } else {
-                    match s.admission {
+                    let status = match s.admission {
                         Admission::Ready => "ready",
                         Admission::Restricted => "restricted",
                         Admission::Initializing => "initializing",
                         _ => "unavailable",
-                    }
+                    };
+                    (status, s.admission_message.as_str())
                 };
-                return Ok(json!({"status":status,"message":s.admission_message,"snapshot":s}));
+                return Ok(json!({"status":status,"message":message,"snapshot":s}));
             }
             Action::Options => return self.client(false)?.options(),
             Action::Context { batch, campus } => {
@@ -1884,7 +1957,7 @@ impl Service {
                             | Failure::Network
                             | Failure::Forbidden
                             | Failure::Throttled
-                    ) && self.resume_after_auth.load(Ordering::SeqCst)
+                    ) && self.resume_after_auth.is_for(&profile.student_id)
                     {
                         self.enter_restart_window("系统初始化中，等待恢复后继续抢课");
                     }
@@ -1902,21 +1975,31 @@ impl Service {
                 );
             }
             Action::Solve { points } => {
+                let Some(_login) = self.prepare_new_login(&profile.student_id)? else {
+                    self.resume_authenticated()?;
+                    return Ok(json!(self.snapshot()));
+                };
                 let (mut c, token) = self
                     .challenge
                     .lock()
                     .unwrap()
                     .take()
                     .ok_or_else(|| Error::new(Failure::Protocol, "请先刷新验证码"))?;
+                if !self.valid_captcha_client(&c) {
+                    return Err(Error::new(
+                        Failure::Session,
+                        "验证码会话已更新，请重新获取验证码",
+                    ));
+                }
                 c.login(&profile.student_id, &profile.password, &token, &points)?;
                 self.save_client(&c)?;
                 self.refresh_context(&c, &profile.student_id)?;
                 self.resume_authenticated()?;
             }
             Action::Mode { mode } => {
-                if self.snapshot().tasks.iter().any(|t| t.pending.is_some()) {
+                if peers::has_unsettled_writes(&self.snapshot()) {
                     self.reconcile(&self.client(false)?)?;
-                    if self.snapshot().tasks.iter().any(|t| t.pending.is_some()) {
+                    if peers::has_unsettled_writes(&self.snapshot()) {
                         return Err(Error::new(
                             Failure::Business,
                             "存在未确认选退课，暂不能切换模式",
@@ -1949,9 +2032,10 @@ impl Service {
                 self.refresh_live(&c, &profile.student_id, query, false)?;
             }
             Action::Selected => {
-                let c = self.client(false)?;
-                self.check_admission(&c, &profile.student_id)?;
-                self.reconcile(&c)?;
+                self.read_with_peer_session(&profile.student_id, |client| {
+                    self.check_admission(client, &profile.student_id)?;
+                    self.reconcile(client)
+                })?;
             }
             Action::SaveDraft {
                 choices, reserve, ..
@@ -2115,11 +2199,12 @@ impl Service {
                 } else if action == "pause" {
                     self.pause("任务已暂停");
                 } else if action == "start" {
-                    let c = self.client(false)?;
-                    self.refresh_context(&c, &profile.student_id)?;
-                    self.require_admission()?;
-                    self.require_direct()?;
-                    self.reconcile(&c)?;
+                    self.read_with_peer_session(&profile.student_id, |client| {
+                        self.refresh_context(client, &profile.student_id)?;
+                        self.require_admission()?;
+                        self.require_direct()?;
+                        self.reconcile(client)
+                    })?;
                     let mut s = self.state.lock().unwrap();
                     if s.tasks.iter().any(|t| t.pending.is_some()) {
                         return Err(Error::new(

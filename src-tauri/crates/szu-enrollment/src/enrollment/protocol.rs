@@ -2,7 +2,7 @@ use super::{
     campus,
     model::{Context, Course},
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     Needs2fa,
@@ -72,12 +72,17 @@ pub fn classify(status: u16, location: &str, body: &str) -> Result<Value> {
     }
     let payload: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let code = text(&payload["code"]);
+    let message = field(&payload, &["msg", "message"]);
     if status == 401
         || matches!(code.as_str(), "302" | "401")
         || location.contains("index.do")
         || location.contains("authserver")
         || body.contains("登录已过期")
         || body.contains("登录失效")
+        || (matches!(code.as_str(), "2" | "-1")
+            && ["已退出登录", "登录已退出", "请重新登录"]
+                .iter()
+                .any(|hint| message.contains(hint)))
         || (body.contains("vtoken") && body.contains("loginPwd"))
     {
         return Err(Error::new(Failure::Session, "选课会话失效，请重新登录"));
@@ -98,7 +103,6 @@ pub fn classify(status: u16, location: &str, body: &str) -> Result<Value> {
         ));
     }
     if !code.is_empty() && !matches!(code.as_str(), "1" | "0" | "200") {
-        let message = field(&payload, &["msg", "message"]);
         let kind = if ["已满", "满员", "容量已满", "课余量不足"]
             .iter()
             .any(|w| message.contains(w))
@@ -197,6 +201,11 @@ pub fn classify_student(status: u16, location: &str, body: &str) -> Result<Value
     if (200..300).contains(&status) {
         if let Ok(value) = serde_json::from_str::<Value>(body) {
             if text(&value["code"]) == "2" && value.get("data").is_some_and(Value::is_null) {
+                if let Err(error) = classify(status, location, body) {
+                    if matches!(error.kind, Failure::Session | Failure::Needs2fa) {
+                        return Err(error);
+                    }
+                }
                 return Err(Error::new(
                     Failure::AdmissionRestricted,
                     field(&value, &["msg", "message"]),
@@ -257,6 +266,16 @@ mod tests {
                 code: "01".into(),
                 name: "粤海校区".into()
             }]
+        );
+    }
+
+    #[test]
+    fn explicit_school_logout_is_a_session_failure_even_on_student_info() {
+        let body = r#"{"code":"2","data":null,"msg":"选课系统已退出登录"}"#;
+        assert_eq!(classify(200, "", body).unwrap_err().kind, Failure::Session);
+        assert_eq!(
+            classify_student(200, "", body).unwrap_err().kind,
+            Failure::Session
         );
     }
 

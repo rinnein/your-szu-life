@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -18,6 +18,7 @@ Element.prototype.getAnimations = () => [];
 const actions: { type: string; [key: string]: unknown }[] = [];
 let snapshot: Snapshot;
 let auth = "ready";
+let restoreEnrollmentIdentity: (() => Promise<void>) | undefined;
 function mount(path = "/study/enrollment") {
   const router = createRouter({
     routeTree,
@@ -28,8 +29,16 @@ function mount(path = "/study/enrollment") {
   render(<RouterProvider router={router} />);
   return router;
 }
+async function confirmLogin() {
+  const button = await screen.findByRole("button", { name: "登录并进入选课" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  fireEvent.click(button);
+  fireEvent.click(await screen.findByRole("button", { name: "继续登录" }));
+}
 beforeEach(() => {
   vi.clearAllMocks();
+  restoreEnrollmentIdentity = undefined;
   actions.length = 0;
   auth = "ready";
   snapshot = structuredClone(snapshotFixture);
@@ -52,7 +61,9 @@ beforeEach(() => {
       mode?: "campus" | "webvpn";
     };
     actions.push(a);
-    if (a.type === "cacheSnapshot") return { ...snapshot, loggedIn: auth === "ready" };
+    if (a.type === "cacheSnapshot" || a.type === "snapshot")
+      return { ...snapshot, loggedIn: auth === "ready" };
+    if (a.type === "live") return undefined;
     if (a.type === "cache")
       return {
         context: snapshot.context,
@@ -81,7 +92,9 @@ beforeEach(() => {
     return snapshot;
   });
 });
-afterEach(() => {
+afterEach(async () => {
+  if (restoreEnrollmentIdentity) await act(async () => restoreEnrollmentIdentity?.());
+  restoreEnrollmentIdentity = undefined;
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -198,7 +211,7 @@ it("redirects an invalid session to dedicated login and replaces it after login"
   const router = mount();
   // 会话探测是异步的：布局在拿到结果前先渲染页面内容，随后才 replace 到登录页。
   await screen.findByRole("heading", { name: "登录选课系统" });
-  fireEvent.click(await screen.findByRole("button", { name: "登录并进入选课" }));
+  await confirmLogin();
   await screen.findByRole("heading", { name: "选课大厅" });
   expect(router.state.location.pathname.replace(/\/$/, "")).toBe("/study/enrollment");
   fireEvent.click(screen.getByRole("button", { name: "返回上一页" }));
@@ -215,6 +228,403 @@ it("asks for confirmation before opening dedicated 2FA from the login access car
   ).toHaveLength(0);
   fireEvent.click(screen.getByRole("button", { name: "打开认证窗口" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("open_webvpn_portal", { target: null }));
+});
+it("waits for session verification before prompting for WebVPN authentication", async () => {
+  auth = "ready";
+  snapshot.mode = "webvpn";
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let resolveSession!: (value: { status: string; snapshot: Snapshot }) => void;
+  const session = new Promise<{ status: string; snapshot: Snapshot }>((resolve) => {
+    resolveSession = resolve;
+  });
+  vi.mocked(invoke).mockImplementation((name, args) => {
+    if (
+      name === "enrollment_command" &&
+      ((args as Record<string, unknown>).action as { type: string }).type === "session"
+    ) {
+      actions.push({ type: "session" });
+      return session;
+    }
+    return original(name, args);
+  });
+  mount();
+  await screen.findByRole("heading", { name: "选课大厅" });
+  await waitFor(() => expect(actions.some((action) => action.type === "session")).toBe(true));
+  expect(actions.some((action) => action.type === "probe")).toBe(false);
+  expect(screen.queryByRole("heading", { name: "需要 WebVPN 认证" })).toBeNull();
+
+  await act(async () =>
+    resolveSession({ status: "ready", snapshot: { ...snapshot, loggedIn: true } }),
+  );
+  expect(await screen.findByRole("heading", { name: "需要 WebVPN 认证" })).toBeInTheDocument();
+});
+it("checks the shared session before enabling login or probing access modes", async () => {
+  auth = "required";
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let resolveSession!: (value: { status: string }) => void;
+  const session = new Promise<{ status: string }>((resolve) => {
+    resolveSession = resolve;
+  });
+  vi.mocked(invoke).mockImplementation((name, args) => {
+    if (
+      name === "enrollment_command" &&
+      ((args as Record<string, unknown>).action as { type: string }).type === "session"
+    ) {
+      actions.push({ type: "session" });
+      return session;
+    }
+    return original(name, args);
+  });
+  mount("/study/enrollment/login");
+  const checking = await screen.findByRole("button", { name: "正在检查已有会话…" });
+  expect(checking).toBeDisabled();
+  expect(actions.some((action) => action.type === "probe")).toBe(false);
+
+  await act(async () => resolveSession({ status: "required" }));
+  const login = await screen.findByRole("button", { name: "登录并进入选课" });
+  await waitFor(() => expect(login).toBeEnabled());
+  await waitFor(() => expect(actions.some((action) => action.type === "probe")).toBe(true));
+  expect(actions.findIndex((action) => action.type === "session")).toBeLessThan(
+    actions.findIndex((action) => action.type === "probe"),
+  );
+});
+it("rechecks the shared session when the selected access mode changes", async () => {
+  auth = "required";
+  let resolveSecondSession!: (value: { status: string; snapshot: Snapshot }) => void;
+  const secondSession = new Promise<{ status: string; snapshot: Snapshot }>((resolve) => {
+    resolveSecondSession = resolve;
+  });
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let sessionCalls = 0;
+  vi.mocked(invoke).mockImplementation((name, args) => {
+    if (
+      name === "enrollment_command" &&
+      ((args as Record<string, unknown>).action as { type: string }).type === "session"
+    ) {
+      sessionCalls += 1;
+      actions.push({ type: "session" });
+      return sessionCalls === 1
+        ? Promise.resolve({ status: "required", snapshot: { ...snapshot, loggedIn: false } })
+        : secondSession;
+    }
+    return original(name, args);
+  });
+  mount("/study/enrollment/login");
+  await screen.findByText("需2FA验证");
+  await waitFor(() => expect(sessionCalls).toBe(1));
+
+  fireEvent.click(screen.getByRole("radio", { name: "WebVPN访问" }));
+  await waitFor(() => expect(sessionCalls).toBe(2));
+  expect(screen.getByRole("button", { name: "正在检查已有会话…" })).toBeDisabled();
+
+  await act(async () =>
+    resolveSecondSession({ status: "required", snapshot: { ...snapshot, loggedIn: false } }),
+  );
+  await waitFor(() => expect(screen.getByRole("button", { name: "登录并进入选课" })).toBeEnabled());
+});
+it("ignores a late session result after the account scope changes", async () => {
+  auth = "required";
+  let onAuthStateChanged: ((event: unknown) => Promise<void> | void) | undefined;
+  vi.mocked(listen).mockImplementation(async (event, handler) => {
+    if (event === "auth-state-changed")
+      onAuthStateChanged = handler as unknown as (event: unknown) => Promise<void> | void;
+    return () => {};
+  });
+  let resolveOldSession!: (value: { status: string; snapshot: Snapshot }) => void;
+  const oldSession = new Promise<{ status: string; snapshot: Snapshot }>((resolve) => {
+    resolveOldSession = resolve;
+  });
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  const oldSnapshot = structuredClone(snapshot);
+  let accountChanged = false;
+  let sessionCalls = 0;
+  vi.mocked(invoke).mockImplementation((name, args) => {
+    if (name === "get_user_data")
+      return Promise.resolve({
+        studentId: accountChanged ? "new-account" : oldSnapshot.context.student,
+      });
+    if (
+      name === "enrollment_command" &&
+      ((args as Record<string, unknown>).action as { type: string }).type === "session"
+    ) {
+      sessionCalls += 1;
+      actions.push({ type: "session" });
+      return sessionCalls === 1
+        ? oldSession
+        : Promise.resolve({ status: "required", snapshot: { ...snapshot, loggedIn: false } });
+    }
+    return original(name, args);
+  });
+  const router = mount("/study/enrollment/login?returnTo=/study/enrollment/selected");
+  await screen.findByRole("heading", { name: "登录选课系统" });
+  await waitFor(() => expect(sessionCalls).toBeGreaterThan(0));
+  await waitFor(() => expect(onAuthStateChanged).toBeDefined());
+  const oldScopeCalls = sessionCalls;
+  restoreEnrollmentIdentity = async () => {
+    accountChanged = false;
+    snapshot = oldSnapshot;
+    await onAuthStateChanged?.({});
+  };
+
+  accountChanged = true;
+  snapshot = {
+    ...snapshot,
+    context: { ...snapshot.context, student: "new-account" },
+    loggedIn: false,
+  };
+  await act(async () => onAuthStateChanged?.({}));
+  await waitFor(() => expect(sessionCalls).toBeGreaterThan(oldScopeCalls));
+  await waitFor(() => expect(screen.getByRole("button", { name: "登录并进入选课" })).toBeEnabled());
+
+  await act(async () =>
+    resolveOldSession({ status: "ready", snapshot: { ...oldSnapshot, loggedIn: true } }),
+  );
+  expect(router.state.location.pathname).toBe("/study/enrollment/login");
+});
+it("does not auto-switch access mode while a volunteer operation is pending", async () => {
+  auth = "required";
+  snapshot.mode = "webvpn";
+  snapshot.plan = {
+    draft: null,
+    reserve: [],
+    pending: { course: snapshot.courses[0], drop: false },
+    day: "",
+    operations: {},
+  };
+  mount("/study/enrollment/login");
+  await screen.findByText("需2FA验证");
+  await waitFor(() => expect(actions.some((action) => action.type === "probe")).toBe(true));
+  expect(actions.some((action) => action.type === "mode")).toBe(false);
+});
+it("closes login confirmation when the enrollment account scope changes", async () => {
+  auth = "required";
+  let onAuthStateChanged: ((event: unknown) => Promise<void> | void) | undefined;
+  vi.mocked(listen).mockImplementation(async (event, handler) => {
+    if (event === "auth-state-changed")
+      onAuthStateChanged = handler as unknown as (event: unknown) => Promise<void> | void;
+    return () => {};
+  });
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  const oldSnapshot = structuredClone(snapshot);
+  const oldStudent = oldSnapshot.context.student;
+  let accountChanged = false;
+  vi.mocked(invoke).mockImplementation((name, args) => {
+    if (name === "get_user_data")
+      return Promise.resolve({ studentId: accountChanged ? "new-account" : oldStudent });
+    return original(name, args);
+  });
+  mount("/study/enrollment/login");
+  const login = await screen.findByRole("button", { name: "登录并进入选课" });
+  await waitFor(() => expect(login).toBeEnabled());
+  fireEvent.click(login);
+  expect(await screen.findByText("重新登录选课可能使其他已登录端下线。")).toBeInTheDocument();
+
+  await waitFor(() => expect(onAuthStateChanged).toBeDefined());
+  restoreEnrollmentIdentity = async () => {
+    accountChanged = false;
+    snapshot = oldSnapshot;
+    await onAuthStateChanged?.({});
+  };
+  accountChanged = true;
+  snapshot = { ...snapshot, context: { ...snapshot.context, student: "new-account" } };
+  await act(async () => onAuthStateChanged?.({}));
+  await waitFor(() =>
+    expect(document.querySelector('m-dialog[headline="确认登录选课"]')).not.toHaveAttribute("open"),
+  );
+});
+it("waits for explicit login confirmation before captcha starts when OCR becomes ready", async () => {
+  auth = "required";
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let resolveOcr!: (value: {
+    status: string;
+    revision: string;
+    sha256: string;
+    bytes: number;
+  }) => void;
+  const ocrStatus = new Promise<{
+    status: string;
+    revision: string;
+    sha256: string;
+    bytes: number;
+  }>((resolve) => {
+    resolveOcr = resolve;
+  });
+  vi.mocked(invoke).mockImplementation((name, args) => {
+    if (name === "get_ocr_model_status") return ocrStatus;
+    return original(name, args);
+  });
+  mount("/study/enrollment/login");
+  const login = await screen.findByRole("button", { name: "登录并进入选课" });
+  await waitFor(() => expect(login).toBeEnabled());
+  fireEvent.click(login);
+  expect(await screen.findByText("重新登录选课可能使其他已登录端下线。")).toBeInTheDocument();
+
+  await act(async () => resolveOcr({ status: "ready", revision: "test", sha256: "", bytes: 0 }));
+  expect(screen.queryByLabelText("点选验证码")).toBeNull();
+  expect(actions.some((action) => action.type === "captchaPrepare")).toBe(false);
+
+  fireEvent.click(screen.getByRole("button", { name: "继续登录" }));
+  await waitFor(() =>
+    expect(actions.some((action) => action.type === "captchaPrepare")).toBe(true),
+  );
+});
+it("shows waitingForPeer inline and retries the current session flow", async () => {
+  auth = "required";
+  snapshot.loggedIn = false;
+  snapshot.authentication = "expired";
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let sessionCalls = 0;
+  vi.mocked(invoke).mockImplementation((name, args) => {
+    if (
+      name === "enrollment_command" &&
+      ((args as Record<string, unknown>).action as { type: string }).type === "session"
+    ) {
+      sessionCalls += 1;
+      actions.push({ type: "session" });
+      return Promise.resolve(
+        sessionCalls < 3
+          ? {
+              status: "waitingForPeer",
+              message: "正在等待其他设备返回会话",
+              snapshot: { ...snapshot, loggedIn: false, authentication: "expired" },
+            }
+          : { status: "required", snapshot: { ...snapshot, loggedIn: false } },
+      );
+    }
+    return original(name, args);
+  });
+  mount("/study/enrollment/login");
+  expect(await screen.findByText("正在等待其他设备返回会话")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "等待共享会话" })).toBeDisabled();
+  const webvpn = screen.getByRole("radio", { name: "WebVPN访问" });
+  expect(webvpn).toHaveAttribute("aria-disabled", "false");
+  fireEvent.click(webvpn);
+  expect(await screen.findByRole("heading", { name: "需要 WebVPN 认证" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "稍后再说" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("heading", { name: "需要 WebVPN 认证" })).toBeNull(),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "重新检查会话" }));
+  const login = await screen.findByRole("button", { name: "登录并进入选课" });
+  await waitFor(() => expect(login).toBeEnabled());
+  expect(sessionCalls).toBe(3);
+});
+it("keeps the live lease on login and returns when the channel restores a selectable session", async () => {
+  auth = "required";
+  snapshot.loggedIn = false;
+  snapshot.authentication = "expired";
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let enrollmentChannel:
+    | { onmessage: ((event: { type: string; data: Snapshot }) => void) | null }
+    | undefined;
+  vi.mocked(invoke).mockImplementation((name, args) => {
+    if (name === "subscribe_enrollment_state") {
+      enrollmentChannel = (
+        args as {
+          channel: { onmessage: ((event: { type: string; data: Snapshot }) => void) | null };
+        }
+      ).channel;
+      return Promise.resolve(undefined);
+    }
+    if (
+      name === "enrollment_command" &&
+      ((args as Record<string, unknown>).action as { type: string }).type === "session"
+    ) {
+      actions.push({ type: "session" });
+      return Promise.resolve({
+        status: "waitingForPeer",
+        message: "正在等待其他设备返回会话",
+        snapshot: { ...snapshot, loggedIn: false, authentication: "expired" },
+      });
+    }
+    return original(name, args);
+  });
+  const router = mount("/study/enrollment/login?returnTo=/study/enrollment/selected");
+  expect(await screen.findByText("正在等待其他设备返回会话")).toBeInTheDocument();
+  await waitFor(() => expect(enrollmentChannel).toBeDefined());
+  await waitFor(() => expect(actions).toContainEqual({ type: "live", active: true }));
+
+  await act(async () =>
+    enrollmentChannel?.onmessage?.({
+      type: "snapshot",
+      data: { ...snapshot, loggedIn: true, authentication: "authenticated", admission: "ready" },
+    }),
+  );
+  await waitFor(() => expect(router.state.location.pathname).toBe("/study/enrollment/selected"));
+  await waitFor(() => expect(screen.queryByText("正在等待其他设备返回会话")).toBeNull());
+});
+it("clears the peer wait banner when a live session arrives and ignores late waiting", async () => {
+  auth = "required";
+  snapshot.loggedIn = false;
+  snapshot.authentication = "expired";
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let enrollmentChannel:
+    | { onmessage: ((event: { type: string; data: Snapshot }) => void) | null }
+    | undefined;
+  let resolveLateSession!: (value: {
+    status: string;
+    message?: string;
+    snapshot: Snapshot;
+  }) => void;
+  const lateSession = new Promise<{ status: string; message?: string; snapshot: Snapshot }>(
+    (resolve) => {
+      resolveLateSession = resolve;
+    },
+  );
+  let sessionCalls = 0;
+  vi.mocked(invoke).mockImplementation((name, args) => {
+    if (name === "subscribe_enrollment_state") {
+      enrollmentChannel = (
+        args as {
+          channel: { onmessage: ((event: { type: string; data: Snapshot }) => void) | null };
+        }
+      ).channel;
+      return Promise.resolve(undefined);
+    }
+    if (
+      name === "enrollment_command" &&
+      ((args as Record<string, unknown>).action as { type: string }).type === "session"
+    ) {
+      sessionCalls += 1;
+      actions.push({ type: "session" });
+      return sessionCalls === 1
+        ? Promise.resolve({
+            status: "waitingForPeer",
+            message: "正在等待其他设备返回会话",
+            snapshot: { ...snapshot, loggedIn: false, authentication: "expired" },
+          })
+        : lateSession;
+    }
+    return original(name, args);
+  });
+  mount();
+  expect(await screen.findByText("正在等待其他设备返回会话")).toBeInTheDocument();
+  await waitFor(() => expect(enrollmentChannel).toBeDefined());
+  fireEvent.click(screen.getByRole("button", { name: "重新检查会话" }));
+  await waitFor(() => expect(sessionCalls).toBe(2));
+
+  await act(async () =>
+    enrollmentChannel?.onmessage?.({
+      type: "snapshot",
+      data: {
+        ...snapshot,
+        loggedIn: true,
+        authentication: "authenticated",
+        admission: "ready",
+      },
+    }),
+  );
+  await waitFor(() => expect(screen.queryByText("正在等待其他设备返回会话")).toBeNull());
+  await act(async () =>
+    resolveLateSession({
+      status: "waitingForPeer",
+      message: "旧的等待结果",
+      snapshot: { ...snapshot, loggedIn: false, authentication: "expired" },
+    }),
+  );
+  expect(screen.queryByText("旧的等待结果")).toBeNull();
+  expect(screen.getByRole("heading", { name: "选课大厅" })).toBeInTheDocument();
 });
 it("renders a separate timetable with a week control", async () => {
   mount("/study/enrollment/timetable");
@@ -281,7 +691,7 @@ it("keeps a successful but restricted login separate from captcha failure", asyn
   const router = mount("/study/enrollment/login");
   // 等初始访问方式探测落定，避免其后续快照覆盖本次登录返回的受限状态。
   await screen.findByText("需2FA验证");
-  fireEvent.click(await screen.findByRole("button", { name: "登录并进入选课" }));
+  await confirmLogin();
   await screen.findByText("登录成功，当前暂不可选课");
   expect(screen.getByText("抱歉,未评教,学籍信息不对,无法选课!")).toBeInTheDocument();
   expect(screen.queryByLabelText("点选验证码")).toBeNull();
@@ -387,8 +797,10 @@ it("never renders a standalone zero through repeated login requests", async () =
     return false;
   };
   expect(hasZero()).toBe(false);
+  await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   fireEvent.click(button);
+  fireEvent.click(await screen.findByRole("button", { name: "继续登录" }));
   await screen.findByText("学校暂不可用");
   expect(hasZero()).toBe(false);
 });

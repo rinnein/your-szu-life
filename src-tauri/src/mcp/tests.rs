@@ -119,6 +119,12 @@ fn test_all_tools_registered() {
         .description
         .as_deref()
         .is_some_and(|d| d.contains("访问学校选课接口") && d.contains("cache_only")));
+    for name in ["enrollment_search_courses", "enrollment_get_selected_courses"] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        assert!(tool.description.as_deref().is_some_and(|description| {
+            description.contains("复用同账号设备的会话") && description.contains("不发起新登录")
+        }));
+    }
     assert!(search_courses.input_schema["properties"]["cache_only"]["description"]
         .as_str()
         .is_some_and(|d| d.contains("缓存")));

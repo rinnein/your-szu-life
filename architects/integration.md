@@ -1,6 +1,6 @@
 # MCP、深链与 WorkBuddy 集成契约
 
-外部教师比较使用 `enrollment_search_courses`，参数可省略。默认大厅展示 FANKC，TJKC 为其本班推荐子集并以推荐标识并入方案内列表；TJKC、FANKC、TYKC 返回全量缓存并在本地分页，其余目录按从 0 起的 page 分页，到 complete 为真停止。cache_only 只查本地，coverage 为 partial 时不可推定学校课程齐全。返回 scope、batch、term、campus、query、courses 和已有 ranking，不返回账号、成绩、任务或凭据。课程的 nature 表示性质，recommended 表示本班推荐已匹配，未匹配不代表已排除。
+外部教师比较使用 `enrollment_search_courses`，参数可省略。默认大厅展示 FANKC，TJKC 为其本班推荐子集并以推荐标识并入方案内列表；TJKC、FANKC、TYKC 返回全量缓存并在本地分页，其余目录按从 0 起的 page 分页，到 complete 为真停止。在线搜课和查已选在本机会话失效后仅尝试复用同账号设备会话，不发起登录。在线搜课按实际查询范围归属结果；读取期间账号、批次或校区变化时要求重新查询。cache_only 只查本地，不发起设备会话查询；coverage 为 partial 时不可推定学校课程齐全。返回 scope、batch、term、campus、query、courses 和已有 ranking，不返回账号、成绩、任务或凭据。课程的 nature 表示性质，recommended 表示本班推荐已匹配，未匹配不代表已排除。
 
 选课优选先调用 `enrollment_get_training_plan`。它复用学业门户方案，投影出模块、要求学分和课程性质，不返回成绩、修读记录或学生身份，不触发重算。`your-szu-life://data/enrollment/training-plan` 使用相同投影，只读缓存，缺失返回 `null`。课程查询中 `studentCampus` 是学校档案默认校区，`campus` 是目录校区代码，`courses[].teachingCampuses` 是可确认的实际授课校区；空值不能用查询校区补齐。`crossCampus` 表示与学生默认校区是否不同，无法确认时为 `null`，不是相邻课程换校区的判定。`groupId` 为学校课程号，不用异号同名合并评价。外部搜索不得带学生身份、成绩或个人课表。
 

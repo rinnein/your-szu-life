@@ -9,9 +9,12 @@ use std::sync::atomic::Ordering;
 use tauri::Manager;
 
 const LIVE_REFRESH_INTERVAL_MS: i64 = 20_000;
-const FULL_CATALOG_REFRESH_INTERVAL_MS:i64=30*60*1000;
-fn full_catalog(category:&str)->bool{matches!(category,"TJKC"|"FANKC"|"TYKC")}
+const FULL_CATALOG_REFRESH_INTERVAL_MS: i64 = 30 * 60 * 1000;
+fn full_catalog(category: &str) -> bool {
+    matches!(category, "TJKC" | "FANKC" | "TYKC")
+}
 const LIVE_INITIALIZATION_PROBE_INTERVAL_MS: i64 = 60_000;
+const LIVE_PEER_SESSION_INTERVAL_MS: i64 = 15_000;
 
 fn live_refresh_interval(snapshot: &Snapshot) -> Option<i64> {
     if !snapshot.logged_in || snapshot.authentication != Authentication::Authenticated {
@@ -54,6 +57,20 @@ impl Service {
         };
         let state = self.snapshot();
         let Some(interval) = live_refresh_interval(&state) else {
+            self.next_live
+                .store(now + LIVE_PEER_SESSION_INTERVAL_MS, Ordering::Relaxed);
+            if !state.context.student.is_empty()
+                && self
+                    .identity()
+                    .is_ok_and(|profile| profile.student_id == state.context.student)
+                && matches!(
+                    self.reuse_peer_session(&state.context.student),
+                    Ok(super::peers::PeerReuse::Reused)
+                )
+                && self.snapshot().can_select()
+            {
+                let _ = self.resume_authenticated();
+            }
             return;
         };
         self.next_live.store(now + interval, Ordering::Relaxed);
@@ -63,7 +80,9 @@ impl Service {
                 return Err(Error::new(Failure::Session, "账号已切换"));
             }
             let client = self.client(false)?;
-            if full_catalog(&state.query.category){return Ok(());}
+            if full_catalog(&state.query.category) {
+                return Ok(());
+            }
             self.refresh_live(&client, &profile.student_id, state.query, true)
         })();
         if let Err(error) = result {
@@ -84,10 +103,17 @@ impl Service {
         automatic: bool,
     ) -> Result<()> {
         let current = self.snapshot();
-        let full=full_catalog(&query.category);
+        let full = full_catalog(&query.category);
         if !automatic
-            && current.query.category==query.category
-            && current.updated_at.is_some_and(|t|now_ms()-t<if full{FULL_CATALOG_REFRESH_INTERVAL_MS}else{1500})
+            && current.query.category == query.category
+            && current.updated_at.is_some_and(|t| {
+                now_ms() - t
+                    < if full {
+                        FULL_CATALOG_REFRESH_INTERVAL_MS
+                    } else {
+                        1500
+                    }
+            })
             && current.refresh_error.is_empty()
         {
             return Ok(());
@@ -101,9 +127,17 @@ impl Service {
             if automatic && state.closed {
                 return Ok(());
             }
-            let full=full_catalog(&query.category);
-            let stored_query=if full{Query{keyword:String::new(),page:0,category:query.category.clone()}}else{query.clone()};
-            let scope=serde_json::to_string(&(&state.context,&stored_query)).unwrap();
+            let full = full_catalog(&query.category);
+            let stored_query = if full {
+                Query {
+                    keyword: String::new(),
+                    page: 0,
+                    category: query.category.clone(),
+                }
+            } else {
+                query.clone()
+            };
+            let scope = serde_json::to_string(&(&state.context, &stored_query)).unwrap();
             if !automatic && (state.query != stored_query || state.updated_at.is_none()) {
                 let cached = self
                     .cache
@@ -121,12 +155,18 @@ impl Service {
                     self.publish();
                 }
             }
-            let full=full_catalog(&query.category);
+            let full = full_catalog(&query.category);
             let (mut courses, complete) = if full {
-                (client.catalog_all(&state.context,&query)?,true)
-            }else{client.catalog(&state.context,&query)?};
+                (client.catalog_all(&state.context, &query)?, true)
+            } else {
+                client.catalog(&state.context, &query)?
+            };
             if query.category != "TJKC" {
-                self.cache.lock().unwrap().mark_recommended(&state.context, &mut courses).map_err(Error::from)?;
+                self.cache
+                    .lock()
+                    .unwrap()
+                    .mark_recommended(&state.context, &mut courses)
+                    .map_err(Error::from)?;
             }
             if self.identity()?.student_id != student {
                 return Err(Error::new(Failure::Session, "账号已切换"));
@@ -135,7 +175,7 @@ impl Service {
             self.cache
                 .lock()
                 .unwrap()
-                .put(student,"catalog",&scope,&(&courses,complete,now))
+                .put(student, "catalog", &scope, &(&courses, complete, now))
                 .map_err(Error::from)?;
             {
                 let mut s = self.state.lock().unwrap();

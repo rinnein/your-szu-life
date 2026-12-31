@@ -19,7 +19,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, OnceLock,
+};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -33,6 +37,7 @@ pub mod commands;
 pub mod devices;
 mod derp;
 mod discovery;
+mod enrollment_peers;
 pub mod identity;
 mod management_rpc;
 pub mod node;
@@ -86,6 +91,10 @@ struct Running {
     api_port: u16,
     /// 对等接口的认证 token（由网络密钥派生）。
     token: Arc<str>,
+    student_id: Arc<str>,
+    network_name: Arc<str>,
+    enrollment_key: Arc<[u8; 32]>,
+    identity_generation: u64,
 }
 
 pub struct MeshStore {
@@ -95,6 +104,8 @@ pub struct MeshStore {
     campus_bridge: Mutex<Option<(Ipv4Addr, bridge::Bridge)>>,
     last_error: Mutex<Option<String>>,
     device_id: Mutex<Option<String>>,
+    identity_generation: AtomicU64,
+    enrollment_probe_started: Mutex<Option<(u64, Instant)>>,
     /// 系统默认名每进程解析一次，避免 JNI/hostname 被状态刷新反复调用。
     default_name: OnceLock<String>,
 }
@@ -108,6 +119,8 @@ impl MeshStore {
             campus_bridge: Mutex::new(None),
             last_error: Mutex::new(None),
             device_id: Mutex::new(None),
+            identity_generation: AtomicU64::new(0),
+            enrollment_probe_started: Mutex::new(None),
             default_name: OnceLock::new(),
         }
     }
@@ -238,11 +251,103 @@ impl MeshStore {
             .and_then(|guard| guard.as_ref().map(|running| running.token.clone()))
     }
 
+    fn invalidate_enrollment_identity(&self) -> u64 {
+        self.identity_generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn enrollment_identity_active(
+        &self,
+        student: &str,
+        network_name: &str,
+        key: &[u8; 32],
+    ) -> bool {
+        let generation = self.identity_generation.load(Ordering::Acquire);
+        let active = self
+            .lifecycle
+            .try_lock()
+            .ok()
+            .and_then(|guard| {
+                guard.as_ref().map(|running| {
+                    running.identity_generation == generation
+                        && running.student_id.as_ref() == student
+                        && running.network_name.as_ref() == network_name
+                        && running.enrollment_key.as_ref() == key
+                })
+            })
+            .unwrap_or(false);
+        active && generation == self.identity_generation.load(Ordering::Acquire)
+    }
+
+    fn enrollment_key_for(&self, student: &str) -> Option<Arc<[u8; 32]>> {
+        let generation = self.identity_generation.load(Ordering::Acquire);
+        let guard = self.lifecycle.try_lock().ok()?;
+        let running = guard.as_ref().filter(|running| {
+            running.identity_generation == generation && running.student_id.as_ref() == student
+        })?;
+        (generation == self.identity_generation.load(Ordering::Acquire))
+            .then(|| running.enrollment_key.clone())
+    }
+
+    fn enrollment_student_matches(&self, student: &str) -> Option<bool> {
+        let generation = self.identity_generation.load(Ordering::Acquire);
+        let guard = self.lifecycle.try_lock().ok()?;
+        let matches = guard.as_ref().is_some_and(|running| {
+            running.identity_generation == generation && running.student_id.as_ref() == student
+        });
+        (generation == self.identity_generation.load(Ordering::Acquire)).then_some(matches)
+    }
+
+    fn enrollment_discovery_settled(
+        &self,
+        generation: u64,
+        peer_observed: bool,
+        settle_after: Duration,
+    ) -> bool {
+        let Ok(mut started) = self.enrollment_probe_started.lock() else {
+            return false;
+        };
+        update_enrollment_probe(
+            &mut started,
+            generation,
+            peer_observed,
+            Instant::now(),
+            settle_after,
+        )
+    }
+
+    fn reset_enrollment_discovery(&self) {
+        if let Ok(mut started) = self.enrollment_probe_started.lock() {
+            *started = None;
+        }
+    }
+
     pub fn running(&self) -> bool {
         self.lifecycle
             .try_lock()
             .map(|guard| guard.is_some())
             .unwrap_or(true)
+    }
+}
+
+fn update_enrollment_probe(
+    started: &mut Option<(u64, Instant)>,
+    generation: u64,
+    peer_observed: bool,
+    now: Instant,
+    settle_after: Duration,
+) -> bool {
+    if peer_observed {
+        *started = None;
+        return false;
+    }
+    match *started {
+        Some((current_generation, since)) if current_generation == generation => {
+            now.duration_since(since) >= settle_after
+        }
+        _ => {
+            *started = Some((generation, now));
+            false
+        }
     }
 }
 
@@ -307,6 +412,7 @@ fn emit_status(app: &AppHandle, store: &MeshStore) {
 /// 启动时拉起常驻公共中继；主组网实例登录后常驻。
 /// 失败只记录日志并写进状态，不影响应用启动。
 pub fn initialize(app: &AppHandle) {
+    enrollment_peers::register(app);
     let store = app
         .try_state::<Arc<MeshStore>>()
         .map(|state| state.inner().clone());
@@ -337,12 +443,25 @@ pub async fn ensure_running(app: &AppHandle) {
     else {
         return;
     };
-    if store.running() || identity::profile_present() != Some(true) {
+    let Ok((current, generation)) = derive_current_identity(&store).await else {
         return;
-    }
-    if let Err(error) = start(app, &store).await {
+    };
+    if let Err(error) = start_with_identity(app, &store, current, generation).await {
         log::warn!("设备自组网启动失败: {error}");
     }
+}
+
+async fn derive_current_identity(
+    store: &MeshStore,
+) -> Result<(identity::MeshIdentity, u64), String> {
+    let generation = store.identity_generation.load(Ordering::Acquire);
+    let current = tokio::task::spawn_blocking(identity::derive_current)
+        .await
+        .map_err(|_| "读取账户资料失败".to_string())??;
+    if generation != store.identity_generation.load(Ordering::Acquire) {
+        return Err("账户状态已变化".into());
+    }
+    Ok((current, generation))
 }
 
 /// 登录/登出后重新评估功能实例要不要在跑。
@@ -351,6 +470,9 @@ fn listen_for_profile(app: AppHandle) {
 
     let event_app = app.clone();
     app.listen("auth-state-changed", move |_| {
+        let generation = event_app
+            .try_state::<Arc<MeshStore>>()
+            .map(|store| store.invalidate_enrollment_identity());
         let app = event_app.clone();
         tauri::async_runtime::spawn(async move {
             let Some(store) = app
@@ -359,10 +481,16 @@ fn listen_for_profile(app: AppHandle) {
             else {
                 return;
             };
-            match identity::profile_present() {
+            let present = tokio::task::spawn_blocking(identity::profile_present)
+                .await
+                .unwrap_or(None);
+            match present {
                 Some(true) => ensure_running(&app).await,
-                // 账户资料已经不存在（例如重新初始化），继续留在旧网络里没有意义。
-                Some(false) => stop(&app, &store).await,
+                Some(false) => {
+                    if let Some(generation) = generation {
+                        stop_if_profile_absent(&app, &store, generation).await;
+                    }
+                }
                 None => {}
             }
         });
@@ -370,43 +498,108 @@ fn listen_for_profile(app: AppHandle) {
 }
 
 pub async fn start(app: &AppHandle, store: &Arc<MeshStore>) -> Result<(), String> {
-    let mut guard = store.lifecycle.lock().await;
-    if guard.is_some() {
-        return Ok(());
-    }
-    store.set_error(None);
-    match start_inner(app, store).await {
-        Ok(running) => {
-            *guard = Some(running);
-            emit_status(app, store);
-            if enabled() {
-                // 节点启动/重新启用同步时补一次完整交换；即使定时循环还在睡眠也能立即跟上。
-                szu_core::settings_sync_signal::request_full();
-            }
-            Ok(())
-        }
-        Err(error) => {
-            store.set_error(Some(error.clone()));
-            store.clear_devices();
-            emit_status(app, store);
-            Err(error)
-        }
-    }
+    let (current, generation) = derive_current_identity(store).await?;
+    start_with_identity(app, store, current, generation).await
 }
 
-async fn start_inner(app: &AppHandle, store: &Arc<MeshStore>) -> Result<Running, String> {
-    let identity = identity::derive_current()?;
+async fn start_with_identity(
+    app: &AppHandle,
+    store: &Arc<MeshStore>,
+    mut identity: identity::MeshIdentity,
+    mut generation: u64,
+) -> Result<(), String> {
+    for _ in 0..3 {
+        if generation != store.identity_generation.load(Ordering::Acquire) {
+            (identity, generation) = derive_current_identity(store).await?;
+        }
+        let mut guard = store.lifecycle.lock().await;
+        if generation != store.identity_generation.load(Ordering::Acquire) {
+            drop(guard);
+            (identity, generation) = derive_current_identity(store).await?;
+            continue;
+        }
+        if let Some(running) = guard.as_mut() {
+            if enrollment_peers::matches_identity(
+                &identity,
+                &running.student_id,
+                &running.network_name,
+                running.enrollment_key.as_ref(),
+            ) {
+                running.identity_generation = generation;
+                return Ok(());
+            }
+            if let Some(previous) = guard.take() {
+                stop_running(previous).await;
+            }
+            store.clear_devices();
+            campus::clear(store);
+            drop(guard);
+            (identity, generation) = derive_current_identity(store).await?;
+            continue;
+        }
+
+        store.set_error(None);
+        match start_inner(app, store, identity.clone(), generation).await {
+            Ok(running) if generation == store.identity_generation.load(Ordering::Acquire) => {
+                *guard = Some(running);
+                emit_status(app, store);
+                if enabled() {
+                    szu_core::settings_sync_signal::request_full();
+                }
+                return Ok(());
+            }
+            Ok(previous) => {
+                stop_running(previous).await;
+                store.clear_devices();
+                campus::clear(store);
+                drop(guard);
+                (identity, generation) = derive_current_identity(store).await?;
+            }
+            Err(error) if generation != store.identity_generation.load(Ordering::Acquire) => {
+                drop(guard);
+                (identity, generation) = derive_current_identity(store).await?;
+                log::debug!("账户状态变化后丢弃过期组网启动: {error}");
+            }
+            Err(error) => {
+                store.set_error(Some(error.clone()));
+                store.clear_devices();
+                emit_status(app, store);
+                return Err(error);
+            }
+        }
+    }
+    Err("账户状态连续变化，设备组网启动已取消，请重试".into())
+}
+
+async fn stop_running(running: Running) {
+    for task in running.tasks {
+        task.abort();
+    }
+    running.node.stop().await;
+}
+
+async fn start_inner(
+    app: &AppHandle,
+    store: &Arc<MeshStore>,
+    identity: identity::MeshIdentity,
+    identity_generation: u64,
+) -> Result<Running, String> {
     let device_id = store.device_id()?;
     let device_name = store.device_name();
     let node = Arc::new(node::Node::start(&identity, &device_name).await?);
 
     let token: Arc<str> = api::derive_token(&identity.network_secret).into();
+    let enrollment_key: Arc<[u8; 32]> =
+        Arc::new(enrollment_peers::derive_key(&identity.network_secret));
     let state = api::ApiState {
         token: token.clone(),
         app: app.clone(),
         node: node.clone(),
         device_id: device_id.into(),
         device_name: device_name.clone().into(),
+        student_id: identity.student_id.clone().into(),
+        network_name: identity.network_name.clone().into(),
+        enrollment_key: enrollment_key.clone(),
     };
 
     let (listener, allocation) = szu_core::ports::bind_loopback(szu_core::ports::PortService::Mesh, None)
@@ -456,16 +649,38 @@ async fn start_inner(app: &AppHandle, store: &Arc<MeshStore>) -> Result<Running,
         tasks,
         api_port,
         token,
+        student_id: identity.student_id.into(),
+        network_name: identity.network_name.into(),
+        enrollment_key,
+        identity_generation,
     })
 }
 
+async fn stop_if_profile_absent(app: &AppHandle, store: &Arc<MeshStore>, generation: u64) {
+    let mut guard = store.lifecycle.lock().await;
+    if generation != store.identity_generation.load(Ordering::Acquire) {
+        return;
+    }
+    let present = tokio::task::spawn_blocking(identity::profile_present)
+        .await
+        .unwrap_or(None);
+    if present != Some(false) || generation != store.identity_generation.load(Ordering::Acquire) {
+        return;
+    }
+    if let Some(running) = guard.take() {
+        stop_running(running).await;
+    }
+    store.clear_devices();
+    campus::clear(store);
+    store.set_error(None);
+    emit_status(app, store);
+}
+
 pub async fn stop(app: &AppHandle, store: &Arc<MeshStore>) {
+    store.invalidate_enrollment_identity();
     let mut guard = store.lifecycle.lock().await;
     if let Some(running) = guard.take() {
-        for task in running.tasks {
-            task.abort();
-        }
-        running.node.stop().await;
+        stop_running(running).await;
     }
     store.clear_devices();
     campus::clear(store);
@@ -480,10 +695,17 @@ pub async fn set_switches(
     sync_enabled: bool,
     campus_access: bool,
 ) -> Result<(), String> {
+    let previous_sync_enabled =
+        szu_core::preferences::load::<bool>(szu_core::preferences::SYNC_ENABLED)
+            .ok()
+            .flatten();
     szu_core::preferences::save(szu_core::preferences::SYNC_ENABLED, &sync_enabled)
         .map_err(|error| format!("保存同步开关失败: {error}"))?;
     szu_core::preferences::save(szu_core::preferences::SYNC_CAMPUS_ACCESS, &campus_access)
         .map_err(|error| format!("保存校园网共享开关失败: {error}"))?;
+    if previous_sync_enabled != Some(sync_enabled) {
+        store.reset_enrollment_discovery();
+    }
     ensure_running(app).await;
     if let Some(node) = store.node() {
         campus::refresh(store, &node);
@@ -539,6 +761,68 @@ mod tests {
         assert!(resolve_share_enabled(None));
         assert!(resolve_share_enabled(Some(true)));
         assert!(!resolve_share_enabled(Some(false)));
+    }
+
+    #[test]
+    fn empty_enrollment_discovery_waits_for_a_stable_window() {
+        let start = Instant::now();
+        let settle = Duration::from_secs(15);
+        let mut probe = None;
+        assert!(!update_enrollment_probe(
+            &mut probe, 1, false, start, settle
+        ));
+        assert!(!update_enrollment_probe(
+            &mut probe,
+            1,
+            false,
+            start + Duration::from_secs(14),
+            settle,
+        ));
+        assert!(update_enrollment_probe(
+            &mut probe,
+            1,
+            false,
+            start + settle,
+            settle,
+        ));
+    }
+
+    #[test]
+    fn peer_observation_and_identity_change_restart_the_empty_window() {
+        let start = Instant::now();
+        let settle = Duration::from_secs(15);
+        let mut probe = None;
+        assert!(!update_enrollment_probe(
+            &mut probe, 1, false, start, settle
+        ));
+        assert!(!update_enrollment_probe(
+            &mut probe,
+            1,
+            true,
+            start + settle,
+            settle,
+        ));
+        assert!(!update_enrollment_probe(
+            &mut probe,
+            1,
+            false,
+            start + settle + Duration::from_secs(1),
+            settle,
+        ));
+        assert!(!update_enrollment_probe(
+            &mut probe,
+            2,
+            false,
+            start + settle + Duration::from_secs(20),
+            settle,
+        ));
+        assert!(update_enrollment_probe(
+            &mut probe,
+            2,
+            false,
+            start + settle + Duration::from_secs(35),
+            settle,
+        ));
     }
 
     #[test]

@@ -157,6 +157,93 @@ fn historical_manual_batches_skip_selected_result_reconciliation() {
 }
 
 #[test]
+fn resume_after_auth_is_bound_to_its_account() {
+    let resume = super::ResumeAfterAuth::default();
+    resume.mark("student-a");
+
+    assert!(resume.is_for("student-a"));
+    assert!(!resume.is_for("student-b"));
+    assert!(!resume.take_for("student-b"));
+    assert!(resume.is_for("student-a"));
+    assert!(resume.take_for("student-a"));
+    assert!(!resume.is_for("student-a"));
+}
+
+#[test]
+fn query_results_require_the_captured_account_mode_and_context() {
+    let context = Context {
+        student: "student-a".into(),
+        term: "term".into(),
+        batch: "batch".into(),
+        campus: "01".into(),
+    };
+    let state = Snapshot {
+        mode: Mode::Campus,
+        context: context.clone(),
+        ..Default::default()
+    };
+    assert!(super::query_scope_current(
+        &state,
+        &context,
+        Mode::Campus,
+        "student-a"
+    ));
+    assert!(!super::query_scope_current(
+        &state,
+        &context,
+        Mode::Campus,
+        "student-b"
+    ));
+
+    let mut changed = state.clone();
+    changed.context.batch = "other-batch".into();
+    assert!(!super::query_scope_current(
+        &changed,
+        &context,
+        Mode::Campus,
+        "student-a"
+    ));
+    changed = state;
+    changed.mode = Mode::Webvpn;
+    assert!(!super::query_scope_current(
+        &changed,
+        &context,
+        Mode::Campus,
+        "student-a"
+    ));
+}
+
+#[test]
+fn unresolved_plan_write_blocks_switching_from_a_writable_batch() {
+    let pending = super::plan::Change {
+        course: Course {
+            id: "pending".into(),
+            ..Default::default()
+        },
+        drop: false,
+    };
+    let active = Snapshot {
+        plan: super::plan::Plan {
+            pending: Some(pending.clone()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(!super::can_switch_context(&active));
+
+    let historical = Snapshot {
+        manual_batch: true,
+        closed: true,
+        plan: super::plan::Plan {
+            pending: Some(pending),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(super::can_switch_context(&historical));
+}
+
+#[test]
 fn historical_pending_tasks_do_not_block_switching_to_current_batch() {
     let mut pending_task = task();
     pending(&mut pending_task, Phase::Selecting, true);

@@ -148,7 +148,9 @@ impl Client {
         self.batch_info(student).map(|(ctx, _)| ctx)
     }
     pub fn batch_info(&self, student: &str) -> Result<(Context, Value)> {
-        let value = self.student_info(student)?;
+        Self::batch_from_student(student, self.student_info(student)?)
+    }
+    pub(super) fn batch_from_student(student: &str, value: Value) -> Result<(Context, Value)> {
         let data = &value;
         let batch = &data["electiveBatch"];
         let batch_id = protocol::text(&batch["code"]);
@@ -226,7 +228,10 @@ impl Client {
                     if let (Some(m), Some(c)) = (merged.as_object_mut(), class.as_object()) {
                         m.extend(c.clone());
                         // 教学班经常把父课程的性质覆盖为 null。
-                        if protocol::text(&merged["courseNatureName"]).trim().is_empty() {
+                        if protocol::text(&merged["courseNatureName"])
+                            .trim()
+                            .is_empty()
+                        {
                             merged["courseNatureName"] = row["courseNatureName"].clone();
                         }
                     }
@@ -238,19 +243,30 @@ impl Client {
                 courses.push(c);
             }
         }
-        let total=v["totalCount"].as_u64().or_else(||v["totalCount"].as_str()?.parse().ok());
-        let complete=total.map_or(rows.len()<10,|total|(q.page as u64+1).saturating_mul(10)>=total);
-        Ok((courses,complete))
+        let total = v["totalCount"]
+            .as_u64()
+            .or_else(|| v["totalCount"].as_str()?.parse().ok());
+        let complete = total.map_or(rows.len() < 10, |total| {
+            (q.page as u64 + 1).saturating_mul(10) >= total
+        });
+        Ok((courses, complete))
     }
-    pub fn catalog_all(&self,c:&Context,q:&Query)->Result<Vec<Course>>{
-        let mut all=Vec::new();
-        for page in 0..10_000u32{
-            let mut query=q.clone();query.page=page;query.keyword.clear();
-            let (courses,complete)=self.catalog(c,&query)?;
+    pub fn catalog_all(&self, c: &Context, q: &Query) -> Result<Vec<Course>> {
+        let mut all = Vec::new();
+        for page in 0..10_000u32 {
+            let mut query = q.clone();
+            query.page = page;
+            query.keyword.clear();
+            let (courses, complete) = self.catalog(c, &query)?;
             all.extend(courses);
-            if complete{return Ok(all);}
+            if complete {
+                return Ok(all);
+            }
         }
-        Err(Error::new(Failure::Protocol,"课程目录超过安全分页上限，保留已有缓存"))
+        Err(Error::new(
+            Failure::Protocol,
+            "课程目录超过安全分页上限，保留已有缓存",
+        ))
     }
     pub fn selected(&self, c: &Context) -> Result<Vec<Course>> {
         let v = self.post(

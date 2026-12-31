@@ -6,7 +6,15 @@ import { useEnrollment } from "./use-enrollment";
 import { useWebvpnGate } from "./webvpn-gate";
 import { defaultMode, type Probe } from "./model";
 import { OperationError } from "./shared";
-export default function AccessModes({ autoSelect = false }: { autoSelect?: boolean }) {
+export default function AccessModes({
+  autoSelect = false,
+  enabled = true,
+  canChoose = enabled,
+}: {
+  autoSelect?: boolean;
+  enabled?: boolean;
+  canChoose?: boolean;
+}) {
   const { snapshot: s, run, pending, errors } = useEnrollment();
   const gate = useWebvpnGate();
   const [probes, setProbes] = useState<Probe[]>([]);
@@ -16,7 +24,7 @@ export default function AccessModes({ autoSelect = false }: { autoSelect?: boole
   current.current = s;
   useEffect(() => {
     let live = true;
-    if (!s) return;
+    if (!enabled || !s) return;
     void run<Probe[]>({ type: "probe" }).then((p) => {
       if (!live || !p) return;
       setProbes(p);
@@ -25,6 +33,7 @@ export default function AccessModes({ autoSelect = false }: { autoSelect?: boole
         !manual.current &&
         !current.current?.loggedIn &&
         !current.current?.running &&
+        !current.current?.plan?.pending &&
         !current.current?.tasks.some((t) => t.pending)
       ) {
         const mode = defaultMode(p);
@@ -34,7 +43,7 @@ export default function AccessModes({ autoSelect = false }: { autoSelect?: boole
     return () => {
       live = false;
     };
-  }, [!!s, s?.message === "认证成功", autoSelect, run]);
+  }, [!!s, s?.message === "认证成功", autoSelect, enabled, run]);
   const choose = async (mode: "campus" | "webvpn") => {
     if (choosing.current) return;
     choosing.current = true;
@@ -62,14 +71,16 @@ export default function AccessModes({ autoSelect = false }: { autoSelect?: boole
           const p = probes.find((p) => p.mode === mode);
           const Icon = mode === "campus" ? LuSchool : LuGlobe;
           const isSelected = s?.mode === mode;
-          const isDisabled = !!pending.mode;
+          const isDisabled = !canChoose || !!pending.mode;
           return (
             <label
               key={mode}
               role="radio"
               aria-checked={isSelected}
+              aria-disabled={isDisabled}
               aria-label={mode === "campus" ? "校内访问" : "WebVPN访问"}
               tabIndex={isDisabled ? -1 : 0}
+              data-disabled={isDisabled ? "" : undefined}
               className="block w-full cursor-pointer rounded-2xl outline-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent data-[disabled]:cursor-wait data-[disabled]:opacity-60"
               onClick={() => {
                 if (!isDisabled) void choose(mode);
@@ -98,13 +109,17 @@ export default function AccessModes({ autoSelect = false }: { autoSelect?: boole
                     {mode === "campus" ? "校内访问" : "WebVPN访问"}
                   </span>
                   <p className="text-sm text-muted">
-                    {p?.needs2fa
-                      ? "需2FA验证"
-                      : p?.latency != null
-                        ? `${p.latency} ms`
-                        : pending.probe
-                          ? "正在测试连接…"
-                          : p?.message || "尚未测试"}
+                    {!enabled
+                      ? canChoose
+                        ? "可手动切换访问源"
+                        : "等待已有会话检查"
+                      : p?.needs2fa
+                        ? "需2FA验证"
+                        : p?.latency != null
+                          ? `${p.latency} ms`
+                          : pending.probe
+                            ? "正在测试连接…"
+                            : p?.message || "尚未测试"}
                   </p>
                 </div>
               </Card>
